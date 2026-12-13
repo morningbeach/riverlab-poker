@@ -3181,3 +3181,10 @@ nav button[data-do='nav:drill']:not(.selected) {
 .riverTransfer .coachActions button { min-width: 100px; padding-inline: 10px; }
 #previewResult [role="alert"] { color: #ffcdad; }
 #previewResult > button { margin-block: 10px; }
+
+#blindHome .riverTransfer { flex-basis: 100%; border-top: 1px solid var(--edge); padding-top: 8px; }
+.weightLab { border: 1px solid #476a5a; border-radius: 12px; padding: 12px; background: #152621; }
+.weightLab summary { cursor: pointer; font-weight: 600; color: var(--green); }
+.weightLab p, .weightLab label { display: block; margin-top: 8px; font-size: 14px; }
+.weightLab input { width: 100%; min-height: 44px; margin: 0; accent-color: var(--green); }
+#blindFile { width: 100%; min-width: 0; margin: 12px 0; }

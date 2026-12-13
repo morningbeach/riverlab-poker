@@ -109,3 +109,30 @@ test('ICM duel handles winner-take-all, paid eliminations, and equal payouts', (
   assert.equal(S.bubble([10, 10], [50, 50]).need, null)
   assert.ok(S.bubble([40, 30, 20, 10], [50, 30, 20]).need > 0.5)
 })
+
+test('river-weight-1 crosses exactly at 3/8 and agrees with enumeration for equal weights', () => {
+  const sample = range => S.river(['Ts', 'Th'], ['2h','4d','6c','8s','9d'], range, E.evaluate)
+  const pairs = sample(['AA','KK','QQ']), ak = sample(['AKo','AKs'])
+  const calc = w => S.riverWeight(pairs, ak, w, 6, 2)
+  assert.equal(calc(0).ev, -2)
+  assert.equal(calc(0).crossing, 3/8)
+  assert.equal(calc(0).opposite, 200)
+  assert.equal(calc(100).opposite, 0)
+  close(calc(100).equity, sample(['AA','KK','QQ','AKo','AKs']).equity)
+  for (let i = 0; i <= 200; i++) close(calc(i).ev, 8 * 16*i / (1800 + 16*i) - 2)
+  assert.equal(S.riverWeight(pairs, ak, 75, 6, 4).ev, 0)
+  for (const w of [-1, 201, 0.5, NaN]) assert.throws(() => calc(w))
+})
+
+test('weighted river accounts for dead AK combinations and board ties', () => {
+  const sample = (hole, board, range) => S.river(hole, board, range, E.evaluate)
+  const r = cards => [sample(cards.slice(0,2), cards.slice(2), ['AA','KK','QQ']),
+    sample(cards.slice(0,2), cards.slice(2), ['AKo','AKs'])]
+  const blocked = r('As Ah Ac Ad 7s 9d 3h'.split(' '))
+  assert.equal(blocked[1].n, 0)
+  assert.deepEqual(S.riverWeight(...blocked, 0, 6, 2), S.riverWeight(...blocked, 200, 6, 2))
+  const tied = r('Ac Kd Ts Js Qs Ks As'.split(' '))
+  assert.equal(tied[1].n, 4)
+  assert.equal(S.riverWeight(...tied, 37, 6, 2).equity, 0.5)
+  assert.equal(S.riverWeight(...tied, 37, 6, 2).opposite, undefined)
+})

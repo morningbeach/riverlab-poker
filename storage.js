@@ -501,7 +501,7 @@ function blindStats(recent) {
 
 // Only the first exposure to each original decision can start a schedule.
 // An immediate retry or another visit from the archive cannot advance it.
-function blindReviews(rows, now = Date.now()) {
+function blindReviews(rows, now = Date.now(), accepted) {
   const seen = new Set(), waiting = new Map()
   const lowerEV = row => row.choice === 'call' ? row.callEV < -1e-7 : row.callEV > 1e-7
   const midnightAfter = (time, days) => {
@@ -518,11 +518,13 @@ function blindReviews(rows, now = Date.now()) {
       const item = waiting.get(key)
       if (!item || row.at < item.due || row.range !== item.original.range ||
           row.reviewOf !== item.original.at || row.stage !== item.stage) continue
+      accepted?.add(row)
       item.stage = lowerEV(row) ? 0 : item.stage + 1
       if (item.stage === 3) waiting.delete(key)
       else item.due = midnightAfter(row.at, [1, 3, 7][item.stage])
     }
   }
   const queue = [...waiting.values()].sort((a, b) => a.due - b.due)
-  return { due: queue.filter(item => item.due <= now).slice(0, 10), pending: queue.length }
+  const ready = queue.filter(item => item.due <= now)
+  return { due: ready.slice(0, 10), total: ready.length, pending: queue.length }
 }

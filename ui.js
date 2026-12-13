@@ -333,6 +333,7 @@ function render() {
           : page === 'history'
             ? historyPage()
             : statsPage()
+  if (page === 'coach') refreshBlindHome()
   let stream = $('#stream')
   if (stream) stream.scrollTop = stream.scrollHeight
   save()
@@ -711,22 +712,103 @@ function displayFrame(i) {
  ${!t.done && t.turn === 0 ? btn('retry:' + i, '從這裡重打', 'secondary wide') : ''}`,
   )
 }
+const blindFields = ['model', 'version', 'id', 'index', 'at', 'hole', 'board', 'hero', 'opponent',
+  'call', 'before', 'range', 'assumption', 'choice', 'retry', 'wins', 'ties', 'n', 'callEV', 'status', 'delayed', 'reviewOf', 'stage']
+// Check a standalone file in its original order, without borrowing missing
+// parents from local history. The export has no hidden cards or action log.
+async function auditBlind(file, active = () => true, progress = () => {}) {
+  if (!Array.isArray(file) || !file.length) throw Error('Not a blind journal')
+  const local = await readBlind()
+  if (!local.complete) throw Error('Local read failed')
+  const key = r => JSON.stringify([r.id, r.index, r.at])
+  const spot = r => JSON.stringify([r.hole, r.board, r.hero, r.opponent, r.before, r.call])
+  const known = new Map(), decisions = new Map(), seen = new Map()
+  const serialize = r => JSON.stringify(r, blindFields)
+  for (const r of local.rows) if (validBlind(r)) {
+    known.set(key(r), serialize(r))
+    decisions.set(JSON.stringify([r.id, r.index]), spot(r))
+  }
+  const result = { invalid: 0, conflict: 0, duplicate: 0, missing: 0, fresh: 0 }
+  const rows = [], originals = new Set(), accepted = new Set(), now = Date.now()
+  for (const [i, r] of file.entries()) {
+    if (i && i % 100 === 0) {
+      progress(i, file.length)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+    if (!active()) return null
+    if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
+        !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
+        !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
+        typeof r.version !== 'string' || !/^1[.]3[.][789]$/.test(r.version) ||
+        Object.keys(r).some(k => !blindFields.includes(k)) ||
+        JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
+        (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
+      result.invalid++
+      continue
+    }
+    const { n, wins, ties, equity } = Study.river(r.hole, r.board, riverRanges[r.range], evaluate)
+    const ev = equity * (r.before + r.call) - r.call
+    if (!Number.isFinite(ev) || r.n !== n || r.wins !== wins || r.ties !== ties ||
+        Math.abs(ev - r.callEV) > 1e-7) {
+      result.invalid++
+      continue
+    }
+    const id = key(r), decision = JSON.stringify([r.id, r.index]), value = serialize(r)
+    if ((decisions.has(decision) && decisions.get(decision) !== spot(r)) ||
+        (known.has(id) && known.get(id) !== value) || (seen.has(id) && seen.get(id) !== value)) {
+      result.conflict++
+      continue
+    }
+    if (seen.has(id)) {
+      result.duplicate++
+      continue
+    }
+    seen.set(id, value)
+    decisions.set(decision, spot(r))
+    if (!r.retry) originals.add(decision)
+    else if (!r.delayed && !originals.has(decision)) {
+      result.missing++
+      continue
+    }
+    rows.push(r)
+  }
+  blindReviews(rows, now, accepted)
+  for (const r of rows) {
+    if (r.delayed && !accepted.has(r)) result.missing++
+    else if (known.has(key(r))) result.duplicate++
+    else result.fresh++
+  }
+  return result
+}
+async function showBlindCheck(input) {
+  const file = input.files?.[0], output = $('#blindCheck')
+  if (!file || !output) return
+  const active = () => modal.open && output === $('#blindCheck') && input.files[0] === file
+  output.textContent = '正在本機核對…'
+  try {
+    const rows = JSON.parse(await file.text())
+    if (!active()) return
+    const result = await auditBlind(rows, active, (i, n) => { output.textContent = `已檢查 ${i} / ${n}` })
+    if (!active() || !result) return
+    const { fresh, duplicate, invalid, missing, conflict } = result
+    output.textContent = `共 ${rows.length} 筆。相符新紀錄 ${fresh}，重複 ${duplicate}，格式或算式異常 ${invalid}，複習或重試關聯異常 ${missing}，內容衝突 ${conflict}。未寫入資料。`
+  } catch {
+    if (active()) output.textContent = '無法辨識檔案或讀取本機紀錄。未寫入資料。'
+  }
+}
 async function blindHistory(download = false) {
   const data = await readBlind()
   const { rows, pending, complete } = data
   if (download) {
-    // Only explicitly listed decision fields belong in a public export.
-    const fields = ['model', 'version', 'id', 'index', 'at', 'hole', 'board', 'hero', 'opponent',
-      'call', 'before', 'range', 'assumption', 'choice', 'retry', 'wins', 'ties', 'n', 'callEV', 'status', 'delayed', 'reviewOf', 'stage']
-    const items = rows.map(r => JSON.stringify(r, fields))
+    const items = rows.map(r => JSON.stringify(r, blindFields))
     return downloadHands('riverlab-blind' + (complete ? '' : '-partial') + '.json', items)
   }
   const recent = blindFirst(rows), groups = blindStats(recent)
   pairedRiver = null
   const followUp = complete ? blindRecommendation(recent) : ''
-  const { due, pending: waiting } = blindReviews(rows)
+  const { due, total, pending: waiting } = blindReviews(rows)
   blindPlan = complete ? due : []
-  const reviewBox = complete && waiting ? `<section><b>間隔複習 · 排程中 ${waiting} 手</b>
+  const reviewBox = complete && waiting ? `<section><b>間隔複習 · 排程中 ${waiting} 手 · 到期 ${total} 手</b>
     <p>首答在假設下選了較低 EV 的動作，隔天再練。通過後隔 3、7 天再測，失誤回到隔天。只看原假設，當場重試不推進。</p>
     ${due.length ? btn('blindDue', '練到期題 · ' + due.length + ' 手 →', 'primary wide') : '<p>今天沒有到期題。</p>'}</section>` : ''
   show('河牌盲練紀錄', `<div class="riverWorkshop">
@@ -745,6 +827,10 @@ async function blindHistory(download = false) {
     <p>river-range-1 · 假設範圍內每個合法組合等權，逐組枚舉，比較跟注與棄牌。原牌 GTO 未評分。樣本與選題不同，不能推論長期進步。</p>
     ${pending ? btn('blindFlush', '重試寫入', 'secondary wide') : ''}
     ${rows.length ? btn('blindExport', complete ? '匯出所有盲練作答' : '僅匯出待存作答', 'secondary wide') : ''}
+    <details><summary>核對盲練備份 · 唯讀</summary>
+      <p>選擇 v1.3.7 至 v1.3.9 的 riverlab-blind.json。依可見牌與假設重算 EV，按本機日期核對複習。無法證明原牌真實性或檔案完整性。不合併，關閉即可取消。</p>
+      <input type="file" accept=".json,application/json" id="blindFile" aria-label="選擇盲練備份">
+      <p id="blindCheck" role="status"></p></details>
     ${btn('close', '關閉紀錄', 'primary wide')}</div>`)
 }
 let blindRun = null, blindPlan = []
@@ -797,7 +883,7 @@ function riverMatch({ hero, opponent, before, call }) {
   const ratio = call / (before - call)
   return hero === 'BB' && opponent === 'BTN' && [0.5, 0.75, 1, 1.5].includes(ratio) ? ratio : null
 }
-function blindRecommendation(recent) {
+function blindPick(recent) {
   const groups = new Map()
   for (const r of recent) {
     const ratio = riverMatch(r)
@@ -817,11 +903,64 @@ function blindRecommendation(recent) {
         pick = { example, n: set.length, count: misses.length }
     }
   }
-  if (!pick) return ''
-  const { example, n, count } = pick
+  return pick
+}
+function blindReason({ example, n, count }) {
   const action = example.choice === 'call' ? '跟注' : '棄牌'
-  return `<p>為什麼練這組？BB 對 BTN、下注 ${riverMatch(example) * 100}% 底池、假設 ${riverRanges[example.range].join('、')} 時，${n} 手首答有 ${count} 次選了 EV 較低的${action}。樣本僅供選題。</p>` +
-    riverTransfer(example, example.range, example.choice, example.callEV, true)
+  return `<p>為什麼練這組？BB 對 BTN、下注 ${riverMatch(example) * 100}% 底池、假設 ${riverRanges[example.range].join('、')} 時，${n} 手首答有 ${count} 次選了 EV 較低的${action}。樣本僅供選題。</p>`
+}
+function blindRecommendation(recent) {
+  const pick = blindPick(recent)
+  if (!pick) return ''
+  const { example } = pick
+  return blindReason(pick) + riverTransfer(example, example.range, example.choice, example.callEV, true)
+}
+function blindHomeCard({ rows, complete, pending }) {
+  const recent = blindFirst(rows)
+  const pick = complete && blindPick(recent)
+  const { total, due } = blindReviews(rows)
+  const status = !complete ? '未能讀取紀錄，暫停推薦。' :
+    `到期 ${total} 手 · 最近 ${recent.length} 手首答` + (pending ? ` · 待存 ${pending} 次` : '')
+  return `<div><b>五桌河牌盲練</b><p class="green">${status}</p>
+    <p>從封存練跟棄。原牌只比較假設範圍，GTO 未評分。</p></div>
+    <div class="coachActions">
+      ${complete && total ? btn('homeRiver:due', '複習 ' + due.length + ' 手 →', 'primary') : ''}
+      ${btn('blindLibrary', '挑選手牌', 'secondary')}${btn('blindHistory', '紀錄與複習', 'secondary')}</div>
+    ${pick ? `<div class="riverTransfer">${blindReason(pick)}
+      <p>同位置與比例的新題採 river-lp-1，BTN 全下，雙方各 6 組牌。</p>
+      <div class="coachActions">${btn('homeRiver:guide', '逐手練 5 手', 'primary')}${btn('homeRiver:test', '盲測 5 手', 'secondary')}</div></div>` : ''}`
+}
+let homeRequest = 0
+async function refreshBlindHome() {
+  const target = $('#blindHome')
+  if (!target || page !== 'coach') return
+  const request = ++homeRequest
+  const data = await readBlind()
+  if (request === homeRequest && target === $('#blindHome') && page === 'coach')
+    target.innerHTML = blindHomeCard(data)
+}
+async function startHomeRiver(action) {
+  const target = $('#blindHome')
+  if (!target || page !== 'coach' || modal.open) return
+  const data = await readBlind()
+  if (target !== $('#blindHome') || page !== 'coach' || modal.open) return
+  const pick = data.complete && blindPick(blindFirst(data.rows))
+  if (action === 'due' && data.complete) {
+    const { due } = blindReviews(data.rows)
+    if (due.length) return startBlindReviews(due)
+  } else if (pick && ['guide', 'test'].includes(action)) {
+    const { range, choice, callEV } = pick.example
+    return Coach.command('paired', { ratio: riverMatch(pick.example), range, choice, callEV,
+      fromHistory: true, blind: action === 'test' })
+  }
+  return refreshBlindHome()
+}
+function startBlindReviews(plan) {
+  blindPlan = []
+  blindRun = { origin: archiveView, plan, batch: {
+    offset: 0, rows: plan, ids: plan.map(item => item.original.id),
+  } }
+  return presentBlind(0)
 }
 function riverTransfer(spot, range, choice, callEV, fromHistory = false) {
   const ratio = riverMatch(spot)
@@ -831,6 +970,34 @@ function riverTransfer(spot, range, choice, callEV, fromHistory = false) {
   return `<section class="riverTransfer"><b>換新牌 · BB 對 BTN · ${ratio * 100}% 底池</b>
     <p>位置與比例相同。新題設定 BTN 全下，雙方各 6 組牌，用 river-lp-1 求解。原牌的假設範圍與分數不會帶入模型。</p>
     <div class="coachActions">${btn('paired:guide', '逐手練 5 手', 'primary')}${btn('paired:test', '盲測 5 手', 'secondary')}</div></section>`
+}
+function weightOutput({ pairs, ak, before, call }, weight) {
+  const { equity, ev, crossing, opposite, threshold } = Study.riverWeight(pairs, ak, weight, before, call)
+  const pct = n => (n * 100).toFixed(2) + '%'
+  const multiple = n => (n / 100).toFixed(2)
+  const credit = g => g.wins + g.ties / 2
+  const verdict = n => n === 0 ? '跟棄等值' : n > 0 ? '跟注較高' : '棄牌較高'
+  const money = n => Math.abs(n) > 0 && Math.abs(n) < 0.001 ? (n > 0 ? '正值，低於 0.001' : '負值，絕對值低於 0.001') : signed(+n.toFixed(3))
+  const alt = opposite == null ? null : Study.riverWeight(pairs, ak, opposite, before, call)
+  const contrast = alt ? `反例：改為 ${multiple(opposite)} 倍，跟注 EV ${money(alt.ev)} BB，${verdict(alt.ev)}。` :
+    ev === 0 ? '此處剛好打平。' : '在 0 到 2 倍內，沒有相反的嚴格優勢。'
+  return `<b>AK × ${multiple(weight)} · ${verdict(ev)}</b>
+    <p>權益 = (${credit(pairs)} + ${multiple(weight)} × ${credit(ak)}) ÷ (${pairs.n} + ${multiple(weight)} × ${ak.n}) = ${pct(equity)}。跟注門檻 ${pct(threshold)}。</p>
+    <p>跟注 EV = 權益 × ${before + call} − ${call} = <strong>${money(ev)} BB</strong>，棄牌 EV 0。</p>
+    <p>${crossing == null ? '' : '打平權重約 ' + crossing.toFixed(3) + ' 倍。'}${contrast}</p>`
+}
+function weightLab({ hole, board, before, call }, range) {
+  const pairs = Study.river(hole, board, riverRanges[0], evaluate)
+  const ak = Study.river(hole, board, ['AKs', 'AKo'], evaluate)
+  const describe = g => `${g.n} 組，贏 ${g.wins}、平 ${g.ties}、輸 ${g.losses}`
+  const data = { pairs, ak, before, call }
+  return `<details class="weightLab"><summary>調整 AK 比重 · 看跟棄何時翻轉</summary>
+    <p>扣除可見牌後，QQ+ 有 ${describe(pairs)}。AK 有 ${describe(ak)}。平手算半勝。</p>
+    <label>每組 QQ+ 固定 1 倍，AK 每組 0 至 2 倍
+    <input type="range" min="0" max="200" step="1" value="${range * 100}" data-weights="${esc(JSON.stringify(data))}" aria-valuetext="${range} 倍" ${ak.n ? '' : 'disabled'}></label>
+    ${ak.n ? '' : '<p>AK 全被阻擋，調整權重不影響權益。</p>'}
+    <div aria-live="polite">${weightOutput(data, range * 100)}</div>
+    <p>river-weight-1 · 相對下注權重，逐組枚舉後再四捨五入。僅試算，不改作答或 GTO 評分。</p></details>`
 }
 function riverWorkshop(index, range, choice) {
   const reviewItem = blindRun?.plan?.[blindRun.i]
@@ -892,12 +1059,14 @@ function riverWorkshop(index, range, choice) {
     ${run && answer ? `<b class="green">${feedback}</b><span>${original ? '首答 · ' + (original.choice === 'call' ? '跟注' : '棄牌') : '原牌動作 · ' + esc(reviewing.log[index].label)}　GTO 未評分</span>${next}<small id="blindSaved" role="status">儲存中…</small>` : ''}
     ${answer ? results + (original ? '' : btn(run ? cmd + '-' + (1 - range) : cmd, '換範圍再試', 'secondary wide')) : options + moves}
     <p>原牌 GTO 未評分。這裡只比較跟注與棄牌，不考慮加注。對手範圍是假設，扣除可見牌後逐組等權枚舉，EV 用完整權益計算。試算不計入成績。</p>
+    ${answer ? weightLab(spot, range) : ''}
     ${transfer}
     ${original || (run && !answer) ? '' : btn('retry:' + index, '從原決策重打', 'secondary wide') +
       btn('summary', run ? '看原牌覆盤' : '回到覆盤', 'secondary wide')}
     ${run ? btn('close', original ? '結束複習' : '回到原清單', 'secondary wide') : ''}
   </div>`)
   if (saved) {
+    if (page === 'coach') refreshBlindHome()
     const status = $('#blindSaved')
     return saved.then(() => {
       if (status && status === $('#blindSaved')) status.textContent = blindQueue.length ?
@@ -996,8 +1165,17 @@ async function dispatch(cmd, element) {
   switch (key) {
     case 'importHistory':
       return showImports()
+    case 'backupBeforeUndo': {
+      const note = $('#undoNote')
+      if (!modal.open || !note || backingUp) return
+      note.textContent = '正在準備備份…'
+      await backupDrills()
+      note.textContent = backupNote
+      return
+    }
     case 'undoImport':
-      return applyImport({ revision: i }, true)
+      if (modal.undoPlan?.revision === i && $('#undoNote')) return applyImport(modal.undoPlan, true)
+      return
     case 'mergeDrills':
       return applyImport($('#previewResult')?.restorePlan, false)
     case 'audit':
@@ -1163,15 +1341,11 @@ async function dispatch(cmd, element) {
       return archiveSelection(i)
     case 'archiveApply':
       return archiveSelection()
-    case 'blindDue': {
-      if (!modal.open || !blindPlan.length) return
-      const plan = blindPlan
-      blindPlan = []
-      blindRun = { origin: archiveView, plan, batch: {
-        offset: 0, rows: plan, ids: plan.map(item => item.original.id),
-      } }
-      return presentBlind(0)
-    }
+    case 'homeRiver':
+      return startHomeRiver(arg)
+    case 'blindDue':
+      if (modal.open && blindPlan.length) return startBlindReviews(blindPlan)
+      return
     case 'blindHistory':
       return blindHistory()
     case 'blindExport':
@@ -1303,7 +1477,15 @@ function setRaise(n, replace = true, el) {
     .querySelectorAll('.sizes button')
     .forEach((b) => b.classList.toggle('on', b === el && b.dataset.do.startsWith('size')))
 }
+window.addEventListener('focus', refreshBlindHome)
 document.addEventListener('input', (e) => {
+  if (e.target.matches?.('.weightLab input')) {
+    const slider = e.target
+    slider.setAttribute('aria-valuetext', +slider.value / 100 + ' 倍')
+    slider.closest('.weightLab').querySelector('[aria-live]').innerHTML =
+      weightOutput(JSON.parse(slider.dataset.weights), +slider.value)
+    return
+  }
   if (e.target.matches?.('.coachExperiment input')) return updateExperiment(e.target)
   if (page === 'history' && e.target.id?.startsWith('archive')) {
     archiveMessage('條件已變更。請按「套用篩選」更新下方結果。')
@@ -1312,6 +1494,7 @@ document.addEventListener('input', (e) => {
     setRaise(+e.target.value, e.target.id === 'slider')
 })
 document.addEventListener('change', (e) => {
+  if (e.target.id === 'blindFile') return showBlindCheck(e.target)
   if (e.target.id === 'previewFile') return showPreview(e.target)
   if (e.target.id === 'amount') setRaise(+e.target.value)
   if (['amount', 'slider'].includes(e.target.id)) save()

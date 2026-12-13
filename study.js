@@ -237,6 +237,24 @@ const Study = (() => {
     let n = wins + ties + losses
     return { n, wins, ties, losses, groups, equity: n ? (wins + 0.5 * ties) / n : null }
   }
+  // river-weight-1. Integer hundredths keep comparisons exact for half-BB amounts.
+  function riverWeight(pairs, ak, weight, before, call) {
+    if (!Number.isInteger(weight) || weight < 0 || weight > 200 ||
+        !Number.isFinite(before) || !Number.isFinite(call) || !(before > call && call > 0))
+      throw Error('河牌試算參數無效')
+    const total = before + call
+    const points = r => 2 * r.wins + r.ties
+    const edge = r => points(r) * total - 2 * r.n * call
+    const base = edge(pairs), slope = edge(ak)
+    const units = 100 * pairs.n + weight * ak.n
+    if (!units) throw Error('沒有可用組合')
+    const delta = 100 * base + weight * slope
+    const equity = (100 * points(pairs) + weight * points(ak)) / (2 * units)
+    const crossing = slope ? -base / slope : null
+    return { equity, ev: delta / (2 * units), threshold: call / total,
+      crossing: crossing !== null && crossing >= 0 && crossing <= 2 ? crossing : null,
+      opposite: [0, 200].find(w => (base * 100 + slope * w) * delta < 0) }
+  }
   // Compute exact placement probabilities via a subset dynamic program.
   function icm(stacks, prizes) {
     let n = stacks.length
@@ -300,6 +318,7 @@ const Study = (() => {
     grade,
     diagnose,
     river,
+    riverWeight,
     icm,
     bubble,
     pct,

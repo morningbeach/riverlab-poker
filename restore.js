@@ -134,6 +134,34 @@ const Restore = (() => {
     }
     return { s, rows, counts }
   }
+  async function undoPreview() {
+    const { s, rows, counts } = await localSnapshot()
+    const last = s.batches.at(-1)
+    const result = { revision: s.revision, batches: s.batches.length, at: last?.at,
+      count: last?.count, counts, manual: 0, delayed: 0 }
+    if (!last) return result
+    for (const id of streets) {
+      // combine retains references only for imported rows not shadowed by local answers.
+      const removed = new Set(last.rows[id])
+      const parents = new Set(), retained = new Set(), interrupted = new Set()
+      for (const r of rows[id]) {
+        if (r.status === 'unscored') continue
+        const key = r.at + '/' + keyOf(r.q)
+        parents.add(key)
+        if (!removed.has(r)) retained.add(key)
+        else if (!r.retry && r.loss > 0) interrupted.add(Drill.reviewKey(r))
+      }
+      for (const r of rows[id]) {
+        if (removed.has(r)) {
+          if (r.reviewKey) interrupted.add(r.reviewKey)
+        } else if (r.mode === 'manual') {
+          const key = r.retryOf + '/' + keyOf(r.q)
+          if (parents.has(key) && !retained.has(key)) result.manual++
+        } else if (r.reviewKey && interrupted.has(r.reviewKey)) result.delayed++
+      }
+    }
+    return result
+  }
   function overlapsCourse(rows) {
     const current = JSON.parse(localStorage.getItem('riverlab-coach-1') ?? 'null')
     return current && !current.ended && current.id &&
@@ -206,8 +234,8 @@ const Restore = (() => {
     writing = true
     try {
       const { s, counts } = await localSnapshot()
-      if (s.revision !== plan.revision || !safe() || (undo ? !s.batches.length :
-          streets.some(k => counts[k] !== plan.counts[k]))) throw Error('Stale preview')
+      if (s.revision !== plan.revision || !safe() || (undo && !s.batches.length) ||
+          ((!undo || plan.counts) && streets.some(k => counts[k] !== plan.counts[k]))) throw Error('Stale preview')
       if (!undo && overlapsCourse(plan.rows)) throw Error('Active course')
       const batches = s.batches.slice()
       if (undo) batches.pop()
@@ -217,19 +245,23 @@ const Restore = (() => {
       return next
     } finally { writing = false }
   }
-  return { state, combine, inspect, commit, safe }
+  return { state, combine, inspect, commit, safe, undoPreview }
 })()
 
 async function showImports() {
+  modal.undoPlan = null
   show('匯入紀錄', '<p id="importState">正在讀取…</p>')
   const target = $('#importState')
   try {
-    const { batches, revision } = await Restore.state()
+    const plan = await Restore.undoPreview()
     if (!modal.open || target !== $('#importState')) return
-    const last = batches.at(-1)
-    show('匯入紀錄', last ? `<p>已合併 ${batches.length} 批。最新一批於 ${new Date(last.at).toLocaleString('zh-TW')} 加入 ${last.count} 手。</p>
-      <p>撤回只移除最新匯入批次，保留原本及後來親自作答的手牌。相關重練可能失去來源。請保留備份檔，並先關閉其他訓練分頁。</p>
-      ${btn('undoImport:' + revision, '確認撤回最新 ' + last.count + ' 手', 'secondary wide')}
+    modal.undoPlan = plan
+    show('匯入紀錄', plan.batches ? `<p>已合併 ${plan.batches} 批。最新一批於 ${new Date(plan.at).toLocaleString('zh-TW')} 加入 ${plan.count} 手。</p>
+      <p><b>撤回後，${plan.manual} 手重練會失去直接來源，${plan.delayed} 手間隔作答會缺少首答或先前階段。</b></p>
+      <p>只移除最新匯入批次。親自作答的紀錄都會保留。請先關閉其他訓練分頁，保留原備份檔以便恢復關聯。</p>
+      ${btn('backupBeforeUndo', '先匯出四街備份', 'secondary wide')}
+      <p id="undoNote" role="status"></p>
+      ${btn('undoImport:' + plan.revision, '確認撤回最新 ' + plan.count + ' 手', 'secondary wide')}
       ${btn('close', '取消', 'primary wide')}` : '<p>尚無匯入批次。請從預覽備份選檔，核對後再合併。</p>')
   } catch {
     if (target === $('#importState')) target.textContent = '無法讀取匯入紀錄，請關閉其他分頁後重試。'

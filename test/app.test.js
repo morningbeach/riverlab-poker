@@ -112,6 +112,8 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
     preview: file => context.previewDrills(file),
     audit: (...args) => context.auditDrills(...args),
     restore: vm.runInContext('Restore', context),
+    auditBlind: (...args) => context.auditBlind(...args),
+    blindCard: async () => context.blindHomeCard(await context.readBlind()),
     dialog: () => select('#modal').innerHTML,
     inspect: (hand) => context.review(hand),
     html: () => select('#root').innerHTML,
@@ -2906,7 +2908,8 @@ test('import: atomic rollback, four-street reload, no duplicate, original record
   await restored.send('dr.answer:0')
   const later = structuredClone(db.entries)
   assert.equal(later.length, 2)
-  await restored.restore.commit(second, true)
+  await assert.rejects(restored.restore.commit(second, true))
+  await restored.restore.commit(await restored.restore.undoPreview(), true)
   assert.deepEqual(db.entries, later)
   const undone = app(new Map(), db)
   await undone.send('street:river')
@@ -3035,4 +3038,90 @@ test('import: undo affects only the last batch, keeps unscored rows isolated and
   assert.equal(file.streets.river.rows[0].loss, null)
   assert.equal(file.streets.river.rows[0].at, a.at)
   assert.equal(db.entries.length, 0)
+})
+
+test('coach home counts all due originals, serves ten at once, and refreshes after a review', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  await ui.send('nav:coach')
+  assert.match(await ui.blindCard(), /挑選手牌/)
+  assert.doesNotMatch(await ui.blindCard(), /homeRiver:/)
+  const t = buttonRiver(2.5)
+  for (let i = 0; i < 12; i++) db.blind.push({
+    model: 'river-range-1', at: Date.now() - 172800000 + i, id: [i,1,1,i],
+    index: 12, hero: 'BB', opponent: 'BTN', before: 5, call: 2.5, board: t.board,
+    hole: t.p[0].hole, range: 0, choice: 'call', retry: false, callEV: -2.5,
+  })
+  assert.match(await ui.blindCard(), /到期 12 手[\s\S]*複習 10 手[\s\S]*12 手首答有 12 次/)
+  await ui.send('homeRiver:due')
+  assert.match(ui.dialog(), /間隔複習 · 1 \/ 10/)
+  assert.doesNotMatch(ui.dialog(), /跟注門檻|首答 ·/)
+  await ui.send('workshop:12-0-fold')
+  await ui.send('close')
+  assert.match(await ui.blindCard(), /到期 11 手 · 最近 12 手首答/)
+  await ui.send('homeRiver:test')
+  assert.doesNotMatch(ui.html(), /blindHome|為什麼練這組|原牌試算/)
+  await ui.send('coach.answer:1')
+  await ui.send('coach.home')
+  assert.match(ui.html(), /繼續盲測 · 已答 1/)
+  assert.doesNotMatch(ui.html(), /blindHome|為什麼練這組|原牌試算/)
+})
+
+test('undo preview counts only retained dependents, allows backup and relinks on reimport', async () => {
+  const D = require('../drill'), db = drillDB(), ui = app(new Map(), db)
+  const at = Date.now() - 3 * 86400000
+  let row
+  for (let i = 0; i < 200 && !row?.loss; i++) row = importRow(D, at)
+  assert.ok(row.loss > 0)
+  const retry = { ...D.grade(row.q, 0), at: at + 1, mode: 'manual', retry: true, retryOf: at }
+  await ui.restore.commit(await ui.restore.inspect([row, retry]))
+  db.entries.push({ ...retry, at: at + 2 }, { ...D.grade(D.remix(row.q, 0), 0), at: at + 86400000,
+    mode: 'delayed', retry: true, reviewStage: 1, reviewKey: D.reviewKey(row) })
+  await ui.send('street:river')
+  await ui.send('dr.history')
+  await ui.send('importHistory')
+  assert.match(ui.dialog(), /1 手重練會失去直接來源，1 手間隔作答/)
+  const backup = await ui.download('backupBeforeUndo')
+  assert.equal(backup.total, 4)
+  await ui.send('undoImport:1')
+  assert.equal(db.entries.length, 2)
+  assert.equal(db.imports[0].batches.length, 0)
+  const plan = await ui.restore.inspect(backup)
+  assert.equal(plan.count, 2)
+  await ui.restore.commit(plan)
+  const restored = await ui.download('dr.backup')
+  assert.deepEqual(D.reviews(restored.streets.river.rows), D.reviews(backup.streets.river.rows))
+  assert.equal(restored.streets.river.rows.filter(r => !r.retry).length, 1)
+  const stale = await ui.restore.undoPreview()
+  db.entries.push({ ...retry, at: at + 3 })
+  await assert.rejects(ui.restore.commit(stale, true))
+})
+
+test('standalone blind check replays EV and due links without writing, including cancel and duplicate files', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  seedBlind(db, 1)
+  await openBlind(ui)
+  const at = Date.now() - 3 * 86400000
+  ui.setTime(at)
+  await ui.send('blindStart:0')
+  await ui.send('workshop:11-0-call')
+  ui.setTime(at + 86400000)
+  await ui.send('blindHistory')
+  await ui.send('blindDue')
+  await ui.send('workshop:11-0-fold')
+  const rows = await ui.download('blindExport')
+  assert.equal(rows.length, 2)
+  const other = drillDB(), target = app(new Map(), other)
+  assert.equal((await target.auditBlind(rows)).fresh, 2)
+  assert.equal((await ui.auditBlind(rows.concat(rows))).duplicate, 4)
+  const [r, review] = rows
+  assert.equal((await target.auditBlind([review])).missing, 1)
+  assert.equal((await target.auditBlind([r, {...review, stage: 2}])).missing, 1)
+  assert.equal((await target.auditBlind([r, {...r, choice: 'fold'}])).conflict, 1)
+  for (const changes of [{ callEV: 2 }, { hole: r.board.slice(0, 2) }, { wins: 99 },
+    { assumption: ['AA'] }, { status: 'scored' }, { version: 'future' }, { privateField: 1 }])
+    assert.equal((await target.auditBlind([{...r, ...changes}])).invalid, 1)
+  let active = true
+  assert.equal(await target.auditBlind(Array(200).fill(r), () => active, () => { active = false }), null)
+  assert.deepEqual(db.blind, rows)
+  assert.equal(other.blind.length, 0)
 })
