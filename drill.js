@@ -1,0 +1,177 @@
+// Heads-up river after BB checks. Both ranges are uniform over compatible pairs.
+// BTN can check back or shove; BB can fold or call. Payoffs exclude sunk chips.
+const Drill = (() => {
+  const { evaluate: score, DECK: deck } =
+    typeof module === 'undefined' ? { evaluate, DECK } : require('./engine')
+  const eps = 1e-9
+  const sum = (a) => a.reduce((x, y) => x + y, 0)
+  const clip = (x) => Math.max(0, Math.min(1, x))
+  // Maximize c·x subject to Ax <= b, x >= 0. All b >= 0, so slacks give
+  // an initial feasible basis. Bland's rule handles degenerate zero RHS rows.
+  function linear(A, b, c) {
+    const n = c.length,
+      m = b.length
+    const basis = A.map((_, i) => n + i)
+    const rows = A.map((a, i) => [...a, ...A.map((_, j) => +(i === j)), b[i]])
+    const obj = [...c.map((v) => -v), ...Array(m + 1).fill(0)]
+    for (let step = 0; step < 5000; step++) {
+      const col = obj.findIndex((v, j) => j < n + m && v < -eps)
+      if (col < 0) {
+        const primal = Array(n + m).fill(0)
+        rows.forEach((row, i) => (primal[basis[i]] = row.at(-1)))
+        return { primal, dual: obj.slice(n, -1) }
+      }
+      let best = -1,
+        ratio = Infinity
+      rows.forEach((row, i) => {
+        if (row[col] <= eps) return
+        const r = row.at(-1) / row[col]
+        if (r < ratio - eps || (Math.abs(r - ratio) < eps && basis[i] < basis[best])) {
+          best = i
+          ratio = r
+        }
+      })
+      if (best < 0) throw Error('Unbounded river game')
+      const pivot = rows[best],
+        divisor = pivot[col]
+      basis[best] = col
+      for (let k = 0; k < pivot.length; k++) pivot[k] /= divisor
+      for (const row of [...rows, obj])
+        if (row !== pivot) {
+          const z = row[col]
+          for (let k = 0; k < row.length; k++) row[k] -= z * pivot[k]
+        }
+    }
+    throw Error('Solver did not converge')
+  }
+  // W[i][j] is BTN showdown equity (null for a card conflict). Pot = 1.
+  // Each call column has a nonnegative cost z_j >= sum_i x_i (1 - called_ij).
+  // Its dual multiplier is BB's call frequency. Check both best-response gains.
+  function solve(W, b) {
+    const n = W.length,
+      m = W[0].length
+    const eye = (len, i) => Array.from({ length: len }, (_, j) => +(i === j))
+    const zero = (k) => Array(k).fill(0)
+    const called = (w) => w * (1 + 2 * b) - b
+    const A = W.map((_, i) => [...eye(n, i), ...zero(m)])
+    for (let j = 0; j < m; j++)
+      A.push([
+        ...W.map((row) => (row[j] == null ? 0 : 1 - called(row[j]))),
+        ...eye(m, j).map((v) => -v),
+      ])
+    const c = [
+      ...W.map((row) => sum(row.map((w) => (w == null ? 0 : 1 - w)))),
+      ...Array(m).fill(-1),
+    ]
+    const { primal, dual } = linear(A, [...Array(n).fill(1), ...zero(m)], c)
+    const x = primal.slice(0, n).map(clip),
+      y = dual.slice(n).map(clip)
+    let regret = 0,
+      pairs = 0
+    const attack = W.map((row, i) => {
+      const count = row.filter((w) => w != null).length
+      const check = sum(row),
+        bet = sum(row.map((w, j) => (w == null ? 0 : 1 + y[j] * (called(w) - 1))))
+      pairs += count
+      regret += Math.max(check, bet) - check - x[i] * (bet - check)
+      return [check / count, bet / count]
+    })
+    const defend = y.map((p, j) => {
+      let mass = 0,
+        gain = 0
+      W.forEach((row, i) => {
+        if (row[j] != null) {
+          mass += x[i]
+          gain += x[i] * (1 - called(row[j]))
+        }
+      })
+      regret += Math.max(0, gain) - p * gain
+      return mass > eps ? [0, gain / mass] : null
+    })
+    const gap = regret / pairs
+    if (!Number.isFinite(gap) || gap > 1e-8) throw Error('未通過均衡檢查')
+    return { x, y, attack, defend, gap: Math.max(0, gap) }
+  }
+  function analyze(q) {
+    const values = (range) => range.map((h) => score([...q.board, ...h]))
+    const a = values(q.btn),
+      d = values(q.bb)
+    return solve(
+      a.map((u, i) =>
+        d.map((v, j) =>
+          q.btn[i].some((c) => q.bb[j].includes(c)) ? null : u === v ? 0.5 : +(u > v),
+        ),
+      ),
+      q.bet / q.pot,
+    )
+  }
+  function deal(mode = 'mix', rng = Math.random) {
+    const pick = (a) => a[Math.floor(rng() * a.length)]
+    const role = mode === 'mix' ? pick(['bet', 'call']) : mode
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const cards = deck.slice()
+      const draw = () => cards.splice(Math.floor(rng() * cards.length), 1)[0]
+      const board = Array.from({ length: 5 }, draw)
+      const btn = Array.from({ length: 6 }, () => [draw(), draw()])
+      const bb = Array.from({ length: 6 }, (_, i) => [i < 2 ? btn[i][0] : draw(), draw()])
+      const pot = pick([8, 12, 16, 20, 24, 32]),
+        bet = pot * pick([0.5, 0.75, 1, 1.5])
+      const q = { model: 'river-lp-1', board, btn, bb, role, pot, bet }
+      const r = analyze(q)
+      const ids = btn.map((_, i) => i).filter((i) => role === 'bet' || r.defend[i])
+      if (ids.length) return { ...q, index: pick(ids) }
+    }
+    throw Error('無法產生練習，請再試一次')
+  }
+  function grade(q, choice) {
+    const r = analyze(q),
+      attack = q.role === 'bet'
+    const freq = (attack ? r.x : r.y)[q.index]
+    const ev = (attack ? r.attack : r.defend)[q.index].map((v) => v * q.pot)
+    const loss = Math.max(...ev) - ev[choice]
+    return {
+      q,
+      choice,
+      at: Date.now(),
+      freq,
+      frequency: choice ? freq : 1 - freq,
+      action: (attack ? ['check', 'shove'] : ['fold', 'call'])[choice],
+      deviationPP: (choice - freq) * 100,
+      hero: (attack ? q.btn : q.bb)[q.index],
+      ev,
+      loss: loss < 1e-7 ? 0 : loss,
+      gap: r.gap * q.pot,
+    }
+  }
+  function valid(row) {
+    const q = row?.q
+    if (
+      !q ||
+      q.model !== 'river-lp-1' ||
+      !['bet', 'call'].includes(q.role) ||
+      ![0, 1].includes(row.choice) ||
+      !Number.isInteger(q.index) ||
+      q.index < 0 ||
+      q.index > 5 ||
+      !Number.isFinite(row.at) ||
+      ![8, 12, 16, 20, 24, 32].includes(q.pot) ||
+      ![0.5, 0.75, 1, 1.5].includes(q.bet / q.pot) ||
+      !Array.isArray(q.board) ||
+      q.board.length !== 5 ||
+      ![q.btn, q.bb].every(
+        (range) =>
+          Array.isArray(range) &&
+          range.length === 6 &&
+          range.every((h) => Array.isArray(h) && h.length === 2) &&
+          new Set([...q.board, ...range.flat()]).size === 17 &&
+          [...q.board, ...range.flat()].every((c) => deck.includes(c)),
+      )
+    )
+      return false
+    return [row.loss, row.freq, row.frequency, row.gap, row.ev?.[0], row.ev?.[1]].every(
+      Number.isFinite,
+    )
+  }
+  return { deal, solve, analyze, grade, valid }
+})()
+if (typeof module !== 'undefined') module.exports = Drill

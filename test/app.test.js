@@ -49,6 +49,10 @@ function app(store = new Map(), indexedDB = journalDB()) {
   for (let match of read('index.html').matchAll(/<script src="([^"?]+)/g))
     vm.runInContext(read(match[1]), context)
   return {
+    async drillDownload() {
+      await context.dispatch('dr.export')
+      return JSON.parse(await blob.text())
+    },
     async download() {
       await context.dispatch('export')
       return JSON.parse(await blob.text())
@@ -181,7 +185,12 @@ test('invalid or newer game data cannot be overwritten, previous snapshot can be
   let ui = app(store)
   await ui.send('select:3')
   await ui.send('select:1')
-  for (const broken of ['{', 'null', '{"tables":[]}', JSON.stringify({ ...ui.game(), schema: 100 })]) {
+  for (const broken of [
+    '{',
+    'null',
+    '{"tables":[]}',
+    JSON.stringify({ ...ui.game(), schema: 100 }),
+  ]) {
     store.set('riverlab2', broken)
     const reading = app(store)
     assert.match(reading.html(), /牌桌 04/)
@@ -390,4 +399,91 @@ test('a full journal keeps 500 recent hands without duplicating the existing one
     [...db.rows.values()].slice(-2).map((r) => r.table),
     [1, 2],
   )
+})
+
+function drillDB(abort = false) {
+  const general = journalDB(),
+    entries = []
+  return {
+    entries,
+    open(name, version) {
+      if (name !== 'riverlab-drill') return general.open(name, version)
+      const tx = {
+        objectStore() {
+          return {
+            getAll() {
+              return { result: structuredClone(entries) }
+            },
+            add(r) {
+              if (!abort) entries.push(structuredClone(r))
+              return { result: entries.length }
+            },
+          }
+        },
+      }
+      const request = {
+        result: {
+          close() {},
+          transaction() {
+            return tx
+          },
+        },
+      }
+      queueMicrotask(() => {
+        request.onsuccess()
+        queueMicrotask(() => (abort ? tx.onabort() : tx.oncomplete()))
+      })
+      return request
+    },
+  }
+}
+test('continuous GTO: grade once, reload beyond 500, filter, retry, export, isolate tables', async () => {
+  const db = drillDB(),
+    store = new Map()
+  let ui = app(store, db)
+  const before = ui.game()
+  await ui.send('nav:drill')
+  await ui.send('dr.mode:call')
+  assert.match(ui.html(), /BB 防守/)
+  assert.doesNotMatch(ui.html(), /所選動作頻率/)
+  await Promise.all([ui.send('dr.answer:1'), ui.send('dr.answer:0')])
+  assert.match(ui.html(), /所選動作頻率/)
+  assert.equal(db.entries.length, 1)
+  await ui.send('dr.next')
+  await ui.send('dr.mode:bet')
+  await ui.send('dr.answer:0')
+  assert.equal(db.entries.length, 2)
+  for (let n = 0; n < 499; n++) db.entries.push(structuredClone(db.entries[1]))
+  ui = app(store, db)
+  await ui.send('nav:drill')
+  await ui.send('dr.history')
+  assert.match(ui.html(), /501/)
+  await ui.send('dr.filter:call')
+  assert.match(ui.html(), /跟注 · 1 手/)
+  await ui.send('dr.open:500')
+  await ui.send('dr.retry')
+  await ui.send('dr.answer:0')
+  assert.equal(db.entries.length, 502)
+  assert.deepEqual(db.entries[501].q, db.entries[0].q)
+  assert.equal(db.entries[501].retry, true)
+  await ui.send('dr.history')
+  await ui.send('dr.sample:retry')
+  assert.match(ui.html(), /跟注 · 1 手/)
+  assert.match(ui.html(), /各下注尺度的偏離/)
+  await ui.send('dr.filter:bet')
+  assert.match(ui.html(), /沒有符合的手牌/)
+  await ui.send('dr.sample:first')
+  assert.match(ui.html(), /全下 · 500 手/)
+  const rows = await ui.drillDownload()
+  assert.equal(rows.length, 502)
+  assert.equal(rows[0].choice, 0)
+  assert.equal(rows[501].choice, 1)
+  assert.deepEqual(ui.game(), before)
+})
+test('continuous GTO: transaction failure warns and leaves export available', async () => {
+  const ui = app(new Map(), drillDB(true))
+  await ui.send('nav:drill')
+  await ui.send('dr.answer:1')
+  assert.match(ui.html(), /寫入失敗/)
+  assert.equal((await ui.drillDownload()).length, 1)
 })

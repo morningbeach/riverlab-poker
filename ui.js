@@ -84,7 +84,8 @@ let journalWarning = '',
   syncedHand = null,
   syncing = false
 function save() {
-  if (gameSlot.write({ schema: 1, tables, focus, records, config, started, tableDepths })) syncJournal()
+  if (gameSlot.write({ schema: 1, tables, focus, records, config, started, tableDepths }))
+    syncJournal()
   storageStatus()
 }
 function syncJournal() {
@@ -148,6 +149,7 @@ const current = () => tables[focus],
 function topBar() {
   document.body.classList.toggle('four', config.colors)
   $('#nav').innerHTML = [
+    ['drill', 'chip', '連續練牌'],
     ['play', 'table', '訓練桌'],
     ['lab', 'bolt', '專項訓練'],
     ['history', 'history', '手牌紀錄'],
@@ -270,15 +272,17 @@ function mosaic() {
 function render() {
   topBar()
   root.innerHTML =
-    page === 'play'
-      ? grid
-        ? mosaic()
-        : training()
-      : page === 'lab'
-        ? Academy.renderPage()
-        : page === 'history'
-          ? historyPage()
-          : statsPage()
+    page === 'drill'
+      ? Trainer.view()
+      : page === 'play'
+        ? grid
+          ? mosaic()
+          : training()
+        : page === 'lab'
+          ? Academy.renderPage()
+          : page === 'history'
+            ? historyPage()
+            : statsPage()
   let stream = $('#stream')
   if (stream) stream.scrollTop = stream.scrollHeight
   save()
@@ -364,8 +368,9 @@ function statsPage() {
     total = pool.reduce((sum, r) => sum + r.net, 0)
   function percentage(fn) {
     return n
-      ? ((pool.filter((t) => t.log.some((a) => !a.i && !a.s && fn(a))).length * 100) / n).toFixed(1) +
-          '%'
+      ? ((pool.filter((t) => t.log.some((a) => !a.i && !a.s && fn(a))).length * 100) / n).toFixed(
+          1,
+        ) + '%'
       : '—'
   }
   let series = [0]
@@ -435,7 +440,14 @@ function summary(t) {
     board: t.board,
     initialBB: t.p.map((p) => [pos(t, p.id), p.initial]),
     netBB: t.net,
-    actions: t.log.map((a) => [streets[a.s], pos(t, a.i), a.label, a.amount, 'potBefore', a.before]),
+    actions: t.log.map((a) => [
+      streets[a.s],
+      pos(t, a.i),
+      a.label,
+      a.amount,
+      'potBefore',
+      a.before,
+    ]),
     showdown: t.show ? live(t).map((p) => [pos(t, p.id), p.hole]) : [],
   }
 }
@@ -528,6 +540,7 @@ async function dispatch(cmd, element) {
   let [key, arg] = cmd.split(':'),
     i = Number(arg),
     t = current()
+  if (key.startsWith('dr.')) return Trainer.command(key.slice(3), arg)
   if (key.startsWith('lab.')) {
     const from = page
     Academy.handle(key.slice(4), arg)
@@ -538,7 +551,18 @@ async function dispatch(cmd, element) {
     case 'close':
       return modal.close()
     case 'nav':
+      Trainer.pause()
       page = arg
+      if (
+        typeof history !== 'undefined' &&
+        location.protocol !== 'file:' &&
+        (!location.hash || location.hash === '#drill')
+      ) {
+        const hash = arg === 'drill' ? '#drill' : ''
+        if (hash !== location.hash)
+          history.replaceState(null, '', location.pathname + (location.search || '') + hash)
+      }
+      if (page === 'drill') await Trainer.load()
       window.scrollTo(0, 0)
       break
     case 'scope':
@@ -714,7 +738,7 @@ async function dispatch(cmd, element) {
 }
 function archive(t) {
   t.completedAt = Date.now()
-  t.version = '1.2.0'
+  t.version = '1.2.1'
   records.unshift(t)
   records.length = Math.min(500, records.length)
 }
@@ -731,7 +755,8 @@ function setRaise(n, replace = true, el) {
     .forEach((b) => b.classList.toggle('on', b === el && b.dataset.do.startsWith('size')))
 }
 document.addEventListener('input', (e) => {
-  if (['amount', 'slider'].includes(e.target.id)) setRaise(+e.target.value, e.target.id === 'slider')
+  if (['amount', 'slider'].includes(e.target.id))
+    setRaise(+e.target.value, e.target.id === 'slider')
 })
 document.addEventListener('change', (e) => {
   if (e.target.id === 'amount') setRaise(+e.target.value)
@@ -742,6 +767,22 @@ document.addEventListener('click', (e) => {
   if (b && !b.disabled) dispatch(b.dataset.do, b).catch((err) => toast(err.message))
 })
 document.addEventListener('keydown', (e) => {
+  if (
+    page === 'drill' &&
+    !modal.open &&
+    !e.repeat &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)
+  ) {
+    const action = { 1: 'dr.answer:0', 2: 'dr.answer:1', ' ': 'dr.next' }[e.key]
+    if (action) {
+      e.preventDefault()
+      dispatch(action).catch((err) => toast(err.message))
+    }
+    return
+  }
   if (
     e.repeat ||
     e.metaKey ||
@@ -762,7 +803,8 @@ document.addEventListener('keydown', (e) => {
     dispatch(action + ':' + focus)
   }
 })
-render()
+if (location.hash === '#drill') dispatch('nav:drill')
+else render()
 refresh().then(() => {
   if (local && location.search) {
     let ok = location.search === '?login=ok'

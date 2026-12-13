@@ -1983,3 +1983,508 @@ dialog:has(.replayField) {
   padding: 10px 4vw;
   text-align: center;
 }
+
+/* Continuous river trainer */
+.dr {
+  max-width: 1240px;
+  margin: auto;
+  --edge: #2c3638;
+  --muted: #acbdbc;
+}
+.drHead,
+.drLine,
+.drMoves,
+.drMetrics,
+.drVillain,
+.drPot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.drHead {
+  margin: 0 0 18px;
+}
+.drHead small {
+  color: var(--green);
+  font:
+    600 10px/1.5 ui-monospace,
+    monospace;
+  letter-spacing: 1.6px;
+}
+.drHead h2 {
+  font-size: 25px;
+  margin-top: 2px;
+}
+.drHead button,
+.drSetup button {
+  font-size: 14px;
+  min-height: 36px;
+  padding: 0 14px;
+  color: #abb9ba;
+}
+.dr button.active {
+  color: var(--lime);
+  background: #293428;
+}
+.drHead button.active {
+  box-shadow: inset 0 0 0 1px #425538;
+}
+.drGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(355px, 1fr);
+  gap: 18px;
+}
+.drDesk,
+.drSide > div,
+.drLog {
+  background: #171e21;
+  border: 1px solid var(--edge);
+  border-radius: 18px;
+  overflow: hidden;
+}
+.drDesk {
+  display: flex;
+  flex-direction: column;
+  background: #10191b;
+}
+.drSetup {
+  padding: 12px 16px;
+  gap: 4px;
+}
+.drFelt {
+  isolation: isolate;
+  position: relative;
+  overflow: hidden;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 410px;
+  padding: 24px 5px;
+  gap: 15px;
+  background: radial-gradient(ellipse at 50% 55%, #195d4e 0%, #104337 55%, #082c27 90%);
+  border-block: 1px solid #456c59;
+}
+.drFelt:before,
+.drFelt:after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+.drFelt:before {
+  inset: -10% 3%;
+  border: 1px solid #92c59f38;
+  border-radius: 46%;
+  box-shadow:
+    0 0 0 13px #133d350c,
+    0 0 0 14px #92c59f18,
+    0 0 0 33px #021c1c4d,
+    0 0 0 36px #a38a5c55,
+    0 0 0 58px #102627;
+}
+.drFelt:after {
+  inset: 0;
+  background:
+    repeating-linear-gradient(33deg, #fff1 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(-33deg, #0001 0 1px, transparent 1px 3px);
+  opacity: 0.28;
+}
+.drVillain {
+  font-weight: 600;
+  font-size: 14px;
+  color: #e0efe8;
+  gap: 0;
+}
+.drVillain i {
+  width: 23px;
+  height: 31px;
+  border-radius: 3px;
+  border: 2px solid #eee9dc;
+  background: repeating-linear-gradient(45deg, #372f45 0 2px, #655672 2px 4px);
+  transform: rotate(-10deg);
+  box-shadow: 0 2px 5px #0006;
+}
+.drVillain i + i {
+  transform: rotate(8deg);
+  margin: 0 12px 0 -9px;
+}
+.drPot {
+  font-size: 14px;
+  color: #d6eadf;
+}
+.drPot strong {
+  font:
+    700 22px/1.2 ui-rounded,
+    system-ui;
+  color: white;
+}
+.drPot > span {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, #dcab5e 47%, #8b6031 49% 54%, transparent 55%),
+    repeating-conic-gradient(#fae7b5 0 24deg, #b48236 24deg 60deg);
+  box-shadow:
+    0 2px #825023,
+    0 4px #f5bd67,
+    0 6px #805125,
+    0 8px 6px #072a23;
+}
+.drInfo,
+.drYou {
+  color: #c6dfd5;
+  font-size: 13px;
+  letter-spacing: 0.5px;
+}
+.drYou {
+  font-weight: 650;
+  color: #f3f5e9;
+}
+.drFelt .cards {
+  font-size: clamp(19px, 2.55vw, 35px);
+  gap: 0.29em;
+}
+.drFelt .drHole {
+  margin-top: 8px;
+  font-size: clamp(25px, 3vw, 39px);
+  gap: 0;
+}
+.drHole .card:first-child {
+  transform: rotate(-6deg) translateX(4%);
+  transform-origin: bottom;
+}
+.drHole .card:last-child {
+  transform: rotate(6deg) translateX(-4%);
+  transform-origin: bottom;
+}
+.drMoves {
+  padding: 18px;
+  gap: 12px;
+}
+.drMoves button {
+  position: relative;
+  flex: 1;
+  height: 56px;
+  font-size: 17px;
+}
+.drSide {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.drSide > div,
+.drLog {
+  padding: 19px;
+}
+.drMetrics {
+  font-size: 12px;
+  color: var(--muted);
+  justify-content: space-between;
+}
+.drMetrics > div {
+  flex: 1;
+  white-space: nowrap;
+}
+.drMetrics > div + div {
+  border-left: 1px solid #ffffff1f;
+  padding-left: 14px;
+}
+.drMetrics b {
+  display: block;
+  color: #fff;
+  font-size: 23px;
+  margin-top: 4px;
+}
+.drMetrics b small {
+  font-size: 12px;
+}
+.drQuestion h3 {
+  margin: 7px 0;
+}
+.drSide p,
+.drRanges small,
+.drLog small,
+.drFeedback small {
+  font-size: 13px;
+  color: var(--muted);
+}
+.drQuestion > small,
+.drRange strong {
+  color: var(--green);
+}
+.drRanges {
+  flex: 1;
+}
+.drRange > small {
+  float: right;
+}
+.drRange > div {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 10px 0 18px;
+}
+.drRange > div > span {
+  border: 1px solid #344144;
+  background: #101619;
+  border-radius: 8px;
+  padding: 7px 1px;
+  text-align: center;
+  font:
+    600 15px/1.5 ui-monospace,
+    monospace;
+}
+.drRange > div .mine {
+  border-color: var(--lime);
+  background: #2a3826;
+}
+.drRange > div small,
+.drRows small {
+  display: block;
+  font: 400 12px/1.5 system-ui;
+}
+.suit-h,
+.suit-d {
+  color: #ff9095;
+}
+.four .suit-d {
+  color: #82bdff;
+}
+.four .suit-c {
+  color: #69e4ab;
+}
+.drFeedback .drLine {
+  justify-content: space-between;
+}
+.drResult {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 60px 1fr 60px 76px;
+  text-align: right;
+  gap: 6px;
+  margin: 12px 0;
+}
+.drResult b:first-child {
+  text-align: left;
+}
+.drResult span {
+  background: #344347;
+  height: 8px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.drResult i {
+  display: block;
+  background: var(--lime);
+  height: 100%;
+}
+.drResult:nth-child(2) i {
+  background: #74c6cc;
+}
+.drHelp {
+  font-size: 13px;
+  color: var(--muted);
+  padding: 16px 2px;
+}
+.drHelp summary {
+  cursor: pointer;
+}
+.drHelp p {
+  max-width: 840px;
+  margin-top: 10px;
+}
+.drLog .drSetup {
+  padding: 0;
+  flex-wrap: wrap;
+}
+.drLog .drMetrics {
+  margin: 18px 0;
+}
+.drRows {
+  margin: 18px 0;
+}
+.drRows button {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 1fr 2fr 1.2fr 1fr 15px;
+  text-align: left;
+  border-top: 1px solid #ffffff15;
+  border-radius: 0;
+  padding: 12px 6px;
+  white-space: normal;
+}
+.drRows b {
+  text-align: right;
+}
+nav button[data-do='nav:drill']:not(.selected) {
+  color: var(--green);
+}
+@media (max-width: 1030px) {
+  nav button {
+    padding: 0 2px;
+    gap: 4px;
+  }
+  nav {
+    gap: 8px;
+  }
+  .bar {
+    gap: 10px;
+  }
+}
+@media (max-width: 950px) {
+  nav svg {
+    display: none;
+  }
+  .drGrid {
+    grid-template-columns: minmax(0, 1fr) 340px;
+  }
+  .drSide > div {
+    padding: 14px;
+  }
+}
+@media (max-width: 810px) {
+  .drGrid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .drFelt {
+    min-height: 0;
+    padding: 16px 0;
+    gap: 10px;
+  }
+  .drFelt .cards {
+    font-size: clamp(18px, 6.5vw, 30px);
+  }
+  .drFelt .drHole {
+    font-size: clamp(21px, 7.5vw, 34px);
+  }
+  .drDesk,
+  .drSide > div,
+  .drLog {
+    border-radius: 13px;
+  }
+  .drSide .drFeedback,
+  .drSide .drQuestion {
+    order: -1;
+  }
+  .drHead {
+    margin: 0 4px 10px;
+    gap: 3px;
+  }
+  .drHead h2 {
+    font-size: 19px;
+  }
+  .drHead small {
+    font-size: 9px;
+    letter-spacing: 0.7px;
+  }
+  .drHead button,
+  .drSetup button {
+    font-size: 13px;
+    padding: 0 8px;
+    min-height: 34px;
+  }
+  .drSetup,
+  .drMoves,
+  .drLog {
+    padding: 10px;
+  }
+  .drMoves button {
+    height: 48px;
+    font-size: 15px;
+  }
+  .drResult {
+    margin: 8px 0;
+  }
+  .drInfo,
+  .drYou {
+    font-size: 12px;
+  }
+  .drRows button {
+    grid-template-columns: 1fr 1.4fr 1.1fr 1fr;
+    font-size: 12px;
+    padding: 10px 0;
+    gap: 3px;
+  }
+  .drRows button {
+    font-size: 0;
+  }
+  .drRows button > * {
+    font-size: 12px;
+  }
+  .drRows small {
+    font-size: 10px;
+  }
+}
+@media (max-width: 430px) {
+  nav {
+    gap: 1px;
+  }
+  nav button {
+    font-size: 12px;
+    padding: 0;
+  }
+  .drHead button,
+  .drSetup button {
+    padding: 0 6px;
+  }
+  .drLog .drSetup {
+    gap: 1px;
+  }
+}
+.drBreakdown {
+  margin: 14px 0;
+  color: #dbe7e5;
+}
+.drBreakdown summary {
+  cursor: pointer;
+  color: var(--green);
+}
+.drBreakdown > div {
+  display: grid;
+  grid-template-columns: 1.2fr 0.6fr 1fr 1.3fr;
+  padding: 10px 0;
+  gap: 5px;
+  border-bottom: 1px solid var(--line);
+}
+.drLog .drSetup + .drSetup {
+  margin-top: 8px;
+}
+@media (max-width: 580px) {
+  .drBreakdown > div {
+    grid-template-columns: 1fr 1fr;
+    font-size: 13px;
+  }
+  .drBreakdown > div span:nth-child(even) {
+    text-align: right;
+  }
+  .drSide > div {
+    padding: 12px;
+  }
+  .drFelt {
+    gap: 8px;
+    padding: 12px 0;
+  }
+  .drMetrics {
+    gap: 4px;
+    font-size: 11px;
+  }
+  .drMetrics > div + div {
+    padding-left: 8px;
+  }
+  .drMetrics b {
+    font-size: 18px;
+  }
+  .drFeedback .drLine {
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+  .drResult {
+    grid-template-columns: 54px 1fr 52px 73px;
+    font-size: 13px;
+  }
+}
