@@ -2321,7 +2321,7 @@ test('coach: a new blind group freezes only the previous matching spot as its ba
     await ui.send('coach.answer:0')
     await ui.send('coach.next')
   }
-  const base = require('../coach-plan').score(db.turns)
+  const base = require('../coach-plan').score(db.turns.slice().reverse())
   await ui.send('coach.test')
   const lesson = () => JSON.parse(store.get('riverlab-coach-1'))
   assert.deepEqual(lesson().baseline, base)
@@ -2336,4 +2336,140 @@ test('coach: a new blind group freezes only the previous matching spot as its ba
   assert.match(ui.html(), /本組 5 手/)
   assert.equal(db.turns.length, 10)
   assert.equal(new Set(db.turns.map(r => JSON.stringify(r.q))).size, 10)
+})
+
+// Keep each block on one local date and give every decision its own timestamp.
+// The two blocks straddle midnight by seconds, not a rolling 24-hour interval.
+async function completeCoachBlock(ui, start, at) {
+  ui.setTime(at)
+  await ui.send(start)
+  for (let i = 0; i < 5; i++) {
+    ui.setTime(at + 1000 * (i + 1))
+    await ui.send('coach.answer:' + (i % 2))
+    await ui.send('coach.next')
+  }
+  assert.match(ui.html(), /本組回顧/)
+}
+
+test('coach: a local midnight makes a practiced spot due and a fresh blind block clears it across reloads', async () => {
+  const store = new Map(), db = drillDB(), ui = app(store, db)
+  const before = +new Date(2027, 2, 14, 23, 59, 50)
+  const after = +new Date(2027, 2, 15, 0, 0, 1)
+  ui.setTime(before)
+  await ui.send('nav:coach')
+  await completeCoachBlock(ui, 'coach.start:river', before)
+  await ui.send('coach.home')
+  assert.match(ui.html(), /學習紀錄/)
+  assert.match(ui.html(), /data-do="coach.retest:river-call-0.5"/)
+  assert.doesNotMatch(ui.html(), /隔日驗收 ·/)
+  assert.equal(db.entries.length, 5)
+  const original = structuredClone(db.entries)
+  const first = original[0].coachId
+  assert.ok(original.every(r => r.coachId === first && !r.blind))
+  ui.setTime(after)
+  await ui.send('nav:coach')
+  assert.match(ui.html(), /隔日驗收 ·/)
+  await completeCoachBlock(ui, 'coach.retest:river-call-0.5', after)
+  assert.match(ui.html(), /盲測比較/)
+  assert.match(ui.html(), /先前 5 手/)
+  assert.deepEqual(db.entries.slice(0, 5), original)
+  const fresh = db.entries.slice(5)
+  assert.deepEqual(fresh.map(r => r.coachIndex), [0, 1, 2, 3, 4])
+  assert.ok(fresh.every(r => r.blind && !r.retry && r.coachId === fresh[0].coachId &&
+    r.coachId !== first && r.q.role === 'call' && r.q.bet / r.q.pot === 0.5))
+  assert.equal(new Set(db.entries.map(r => JSON.stringify(r.q))).size, 10)
+  await ui.send('coach.home')
+  assert.match(ui.html(), /學習紀錄/)
+  assert.doesNotMatch(ui.html(), /隔日驗收 ·/)
+  const restored = app(store, db)
+  restored.setTime(after + 10000)
+  await restored.send('nav:coach')
+  assert.match(restored.html(), /學習紀錄/)
+  assert.match(restored.html(), /逐手練習 · 1 組/)
+  assert.match(restored.html(), /盲測 · 1 組/)
+  assert.doesNotMatch(restored.html(), /隔日驗收 ·|待驗收/)
+  await restored.send('coach.resume')
+  assert.match(restored.html(), /盲測比較/)
+  assert.equal(db.entries.length, 10)
+})
+
+test('coach: a retest requires a completed matching spot and cannot replace an unfinished lesson', async () => {
+  const store = new Map(), db = drillDB(), ui = app(store, db)
+  const at = +new Date(2027, 10, 7, 10)
+  ui.setTime(at)
+  await ui.send('nav:coach')
+  await completeCoachBlock(ui, 'coach.start:river', at)
+  await ui.send('coach.home')
+  const saved = () => store.get('riverlab-coach-1')
+  const done = saved()
+  for (const id of ['river-call-0.75', 'river-bet-0.5', 'flop-bet-1', 'river-call-0.5-extra', 'no-such-spot']) {
+    await ui.send('coach.retest:' + id)
+    assert.equal(saved(), done)
+  }
+  ui.setTime(at + 10000)
+  await ui.send('coach.start:turn')
+  await ui.send('coach.answer:0')
+  await ui.send('coach.next')
+  await ui.send('coach.home')
+  const pending = saved()
+  assert.match(ui.html(), /data-do="coach.resume"/)
+  assert.doesNotMatch(ui.html(), /data-do="coach\.(start|retest|blind)(:|")/)
+  for (const command of ['coach.retest:river-call-0.5', 'coach.start:push', 'coach.blind']) {
+    await ui.send(command)
+    assert.equal(saved(), pending)
+  }
+  await ui.send('coach.resume')
+  await ui.send('coach.answer:1')
+  assert.equal(db.entries.length, 5)
+  assert.deepEqual(db.turns.map(r => r.coachIndex), [0, 1])
+  assert.equal(db.turns[0].coachId, db.turns[1].coachId)
+})
+
+test('coach: a manual retry cannot satisfy tomorrow’s blind retest or increase the comparison baseline', async () => {
+  const store = new Map(), db = drillDB(), ui = app(store, db)
+  const day = +new Date(2027, 10, 6, 12), next = +new Date(2027, 10, 7, 12)
+  ui.setTime(day)
+  await ui.send('nav:coach')
+  await completeCoachBlock(ui, 'coach.start:river', day)
+  const base = require('../coach-plan').score(db.entries.slice().reverse(), day + 6000)
+  ui.setTime(next)
+  await ui.send('coach.retry:0')
+  await ui.send('dr.answer:1')
+  await ui.send('dr.next')
+  assert.equal(db.entries[5].mode, 'manual')
+  assert.equal(db.entries[5].retry, true)
+  await ui.send('nav:coach')
+  assert.match(ui.html(), /隔日驗收 ·/)
+  await ui.send('coach.retest:river-call-0.5')
+  assert.match(ui.html(), /盲測中/)
+  const cursor = JSON.parse(store.get('riverlab-coach-1'))
+  assert.equal(cursor.blind, true)
+  assert.deepEqual(cursor.baseline, base)
+  assert.equal(cursor.baseline.n, 5)
+})
+
+test('coach: direction-specific reminders require missed EV in two distinct blind groups', async () => {
+  const D = require('../drill'), db = drillDB(), at = Date.now() - 60000
+  let seed = 40266
+  const rng = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32
+  const block = (id, blind, count) => {
+    let index = 0
+    for (let n = 0; n < 200 && index < 5; n++) {
+      const row = D.grade(D.deal('call', rng, 0.5), 1)
+      if ((row.loss > 0) !== (index < count)) continue
+      db.entries.push({ ...row, at: at + db.entries.length * 50, mode: 'coach', retry: false,
+        coachId: id, coachIndex: index++, blind })
+    }
+    assert.equal(index, 5)
+  }
+  block('lesson-1', true, 2)
+  block('lesson-2', false, 3)
+  const ui = app(new Map(), db)
+  await ui.send('nav:coach')
+  assert.doesNotMatch(ui.html(), /手選了跟注而損失/)
+  block('lesson-3', true, 1)
+  const next = app(new Map(), db)
+  await next.send('nav:coach')
+  assert.match(next.html(), /最近 2 組盲測的 10 手已評分決策中，有 3 手選了跟注而損失 EV/)
+  assert.match(next.html(), /先排除對手不會全下的牌/)
 })

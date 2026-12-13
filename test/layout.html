@@ -56,7 +56,7 @@
         '.drSide', '.streetSwitch', '.drCross', '.drBackup', '.drWindows', '.journalActions',
         '.drLine', '.drRange', '.runoutGrid', '.drFeedback', '.coachHome', '.coachHome section',
         '.coachReason', '.coachReason details', '.coachReason summary', '.coachReason li',
-        '.coachReport', '.coachReport section',
+        '.coachReport', '.coachReport section', '.coachLog', '.coachColumns', '.coachColumns > div', '.blindReview',
       ].join(', '))
       const over = [...elements].filter(e => e.offsetWidth > 0 && e.scrollWidth > e.clientWidth + 2)
       if (over.length || document.documentElement.scrollWidth > innerWidth + 1)
@@ -146,6 +146,25 @@
       requireCount('.coachHome', 1)
       requireCount('.coachReport', 0)
       fits('返回教練首頁')
+      const log = document.querySelector('.coachLog details')
+      if (!log) throw Error('缺少學習紀錄')
+      log.open = true
+      fits('學習紀錄')
+      const again = log.querySelector('button')
+      if (!again) throw Error('缺少驗收入口')
+      await dispatch(again.dataset.do)
+      for (let i = 0; i < 5; i++) {
+        await dispatch('coach.answer:1')
+        requireCount('.drFeedback, .coachReason, .coachExperiment', 0)
+        fits('盲測')
+        await dispatch('coach.next')
+      }
+      requireCount('.blindReview', 1)
+      fits('盲測比較')
+      await dispatch('coach.home')
+      document.querySelector('.coachLog details').open = true
+      requireCount('.coachColumns table', 2)
+      fits('兩種課程紀錄')
     } catch (error) {
       status = '失敗 · ' + error.message
     }

@@ -74,6 +74,71 @@ const CoachPlan = (() => {
     return metrics(history(journals, now).get(key(street, role, ratio)) || [])
   }
 
+  function lessonAnswer(row, street, now) {
+    if (row.mode !== 'coach' || typeof row.blind !== 'boolean' ||
+        !Number.isFinite(row.at) || !Number.isFinite(new Date(row.at).getTime()) ||
+        !Number.isInteger(row.coachIndex) || row.coachIndex < 0 || row.coachIndex > 4) return false
+    if (row.status !== 'unscored') return eligible(row, street, null, now)
+    // Validate the decision and model with the shared predicate. These
+    // placeholders are only used for validation, never for the score.
+    return row.loss === null && row.ev == null && row.freq == null &&
+      eligible({ ...row, status: 'scored', loss: 0, freq: 0 }, street, null, now)
+  }
+
+  function timeline(journals, now = Date.now()) {
+    const midnight = at => new Date(at).setHours(0, 0, 0, 0)
+    const today = midnight(now)
+    if (!Number.isFinite(now) || !Number.isFinite(today)) throw RangeError('Invalid date')
+    const lessons = new Map(), spots = new Map()
+    for (const street of streets) {
+      if (!Array.isArray(journals?.[street])) continue
+      for (const row of journals[street]) {
+        const id = row?.coachId
+        if (typeof id !== 'string' || !id.trim()) continue
+        const lesson = lessons.get(id)
+        if (lesson === null) continue
+        // A conflicting row invalidates the entire ID, even when five
+        // otherwise valid answers happen to be present.
+        if (!lessonAnswer(row, street, now) ||
+            (lesson && (lesson.street !== street || lesson.rows[row.coachIndex]))) {
+          lessons.set(id, null)
+          continue
+        }
+        const group = lesson || { street, rows: [], count: 0 }
+        group.rows[row.coachIndex] = row
+        group.count++
+        if (!lesson) lessons.set(id, group)
+      }
+    }
+    for (const [id, lesson] of lessons) {
+      if (lesson?.count !== 5) continue
+      const { street, rows } = lesson
+      const { q, blind } = rows[0], role = q.role, ratio = ratioOf(q), at = rows[4].at
+      if (rows.some(r => r.blind !== blind || r.q.role !== role || ratioOf(r.q) !== ratio)) continue
+      const spot = key(street, role, ratio)
+      if (!spots.has(spot)) spots.set(spot, { street, role, ratio, lastAt: at, guided: [], blind: [] })
+      const group = spots.get(spot)
+      group.lastAt = Math.max(group.lastAt, at)
+      const graded = rows.filter(r => r.status !== 'unscored'), missed = [0, 0]
+      for (const r of graded) if (r.loss > 0) missed[r.choice]++
+      group[blind ? 'blind' : 'guided'].push({ id, at, ...metrics(graded), missed })
+    }
+    const groups = [...spots.values()].sort((a, b) => b.lastAt - a.lastAt)
+    const newest = (a, b) => b.at - a.at
+    for (const group of groups) {
+      group.guided.sort(newest)
+      group.blind.sort(newest)
+    }
+    // A same-day blind lesson is useful history but cannot verify recall
+    // on a later local date. Calendar days may be 23 or 25 hours long.
+    const due = groups.filter(({ guided, blind }) => {
+      if (!guided.length) return false
+      const day = midnight(guided[0].at)
+      return day < today && !blind.some(s => s.n > 0 && midnight(s.at) > day)
+    }).sort((a, b) => a.guided[0].at - b.guided[0].at)
+    return { groups, due }
+  }
+
   function suggest(journals, now = Date.now()) {
     const groups = history(journals, now)
     const spots = []
@@ -104,6 +169,6 @@ const CoachPlan = (() => {
     else reason = `近 30 天已練過全部 ${groups.size} 種情境。再練這一組，對照最近 ${n} 手首答。`
     return { street, role, ratio, reason, baseline: base, focus: focus[street][role] }
   }
-  return { suggest, baseline, score, focusFor: ({ street, role }) => focus[street][role] }
+  return { suggest, baseline, score, timeline, focusFor: ({ street, role }) => focus[street][role] }
 })()
 if (typeof module !== 'undefined') module.exports = CoachPlan

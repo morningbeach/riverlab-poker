@@ -103,8 +103,68 @@ const Coach = (() => {
       <div class="coachActions">${waiting.map(s =>
         btn('coach.due:' + s.street, streetNames[s.street] + ' ' + s.due.length + ' 手 →', 'secondary')).join('')}</div></section>`
   }
+  const spotKey = s => [s.street, s.role, s.ratio].join('-')
+  const retest = (s, text) => btn('coach.retest:' + spotKey(s), text + ' →', 'secondary')
+  const dayStamp = at => new Date(at).toLocaleDateString('zh-TW', { month: 'numeric', day: 'numeric' })
+  function followUp(due) {
+    if (!due.length) return ''
+    const first = due[0]
+    return `<section class="coachQueue coachDue">
+      <div><div class="coachLabel">${icon('book', 16)} 隔日驗收 · ${due.length} 個情境</div>
+        <b>${title(first)}</b>
+        <p>${dayStamp(first.guided[0].at)} 練過這一課。換五手新牌，試試不看提示能記住多少。</p></div>
+      ${retest(first, '開始驗收')}</section>`
+  }
+  // Use decisions that actually lost EV. Playing a mixed, equal-EV action
+  // more often than its target is not evidence of a repeated mistake.
+  function pattern(spot, sets) {
+    const recent = sets.filter(r => r.n).slice(0, 3)
+    if (recent.length < 2) return ''
+    const total = recent.reduce((n, s) => n + s.n, 0)
+    const repeated = [0, 1].filter(i => recent.filter(s => s.missed[i]).length >= 2)
+    if (!repeated.length) return ''
+    const misses = i => recent.reduce((n, s) => n + s.missed[i], 0)
+    const choice = repeated.sort((i, j) => misses(j) - misses(i))[0]
+    const action = trainer(spot.street).labels(spot)[choice]
+    const drill = spot.role === 'call'
+      ? choice ? '跟注前，先排除對手不會全下的牌，再算你的攤牌權益。'
+        : '棄牌前，先用跟注金額除以跟注後總池，看看需要多少權益。'
+      : spot.street === 'push'
+        ? choice ? '先估大盲的跟注範圍，再看被跟注時能分回多少籌碼。' : '先算直接贏得盲注的價值，再評估被跟注的代價。'
+        : choice ? '先估過牌能保留的價值，再算全下能多贏多少。' : '找找哪些較差的牌會跟注、較強的牌會棄牌。'
+    return `<p class="coachFocus">最近 ${recent.length} 組盲測的 ${total} 手已評分決策中，有 ${misses(choice)} 手選了${action}而損失 EV。${drill}</p>`
+  }
+  function logColumn(name, sets) {
+    const recent = sets.slice(0, 5)
+    return `<div><strong>${name} · ${sets.length} 組</strong>${!recent.length ? '<p>尚未完成</p>' :
+      `<table><thead><tr><th>日期</th><th>零損失 / 已評</th><th>平均損失</th></tr></thead>
+      <tbody>${recent.map(s => `<tr><td>${dayStamp(s.at)}</td><td>${s.clean} / ${s.n}</td><td>${fmt(s.loss, ' BB')}</td></tr>`).join('')}</tbody></table>`}</div>`
+  }
+  function learningLog({ groups, due }) {
+    if (!groups.length) return ''
+    return `<section class="coachLog"><h2>學習紀錄</h2>
+      <p>每種情境分開看最近五組。只列完整課程，重練和間隔複習不計入。</p>
+      ${groups.map(g => `<details><summary>${title(g)}${due.includes(g) ? '<small>待驗收</small>' : ''}</summary>
+        <div class="coachColumns">${logColumn('逐手練習', g.guided)}${logColumn('盲測', g.blind)}</div>
+        ${pattern(g, g.blind)}
+        ${retest(g, '同情境盲測')}</details>`).join('')}
+    </section>`
+  }
+  function compareBlind() {
+    const group = CoachPlan.timeline(journals()).groups.find(s => spotKey(s) === spotKey(lesson))
+    const index = group?.blind.findIndex(s => s.id === lesson.id) ?? -1
+    if (index < 0) return ''
+    const series = group.blind.slice(index)
+    const latest = series[0], previous = series.slice(1).find(s => s.n)
+    const detail = s => s.n ? `已評 ${s.n} 手，零損失 ${s.clean} 手，平均損失 ${fmt(s.loss, ' BB')}` : '本組未評分'
+    return `<section class="blindReview"><h2>盲測比較</h2>
+      <p>這次　${detail(latest)}</p>
+      <p>${previous ? dayStamp(previous.at) + ' 上一次　' + detail(previous) : '這個情境還沒有可對照的盲測成績。'}</p>
+      ${pattern(group, series)}</section>`
+  }
   function home() {
     const inProgress = lesson && !complete()
+    const timeline = inProgress ? null : CoachPlan.timeline(journals())
     const plan = inProgress ? lesson : CoachPlan.suggest(journals())
     const focus = CoachPlan.focusFor(plan)
     return `<div class="coachHome">
@@ -117,14 +177,17 @@ const Coach = (() => {
           (ending ? btn('coach.end', '保留紀錄並結束', 'secondary') + btn('coach.home', '取消', 'secondary') : btn('coach.stop', '結束這組', 'secondary'))
           : btn('coach.start', '開始練 5 手 →', 'primary') + btn('coach.blind', '盲測 5 手', 'secondary')}</div>
       </div></section>
+      ${timeline ? followUp(timeline.due) : ''}
       ${complete() ? `<section class="coachLast"><span>上一組　${title(lesson)}</span>${btn('coach.resume', '查看回顧 →', 'secondary')}</section>` : ''}
       ${inProgress && lesson.blind ? '' : queue()}
       ${inProgress ? '' : `<h2>自己選一課</h2><div class="coachCourses">${keys.map(k =>
         btn('coach.start:' + k, `<span><small>${streetNames[k]} · 5 手</small><b>${starters[k][0]}</b></span>${icon('chev')}`)
       ).join('')}</div>`}
+      ${timeline ? learningLog(timeline) : ''}
       <details class="drHelp"><summary>教練怎麼選題？練習和盲測有什麼不同？</summary>
       <p>逐手練習會顯示答案和算式。盲測隱藏提示與評分，五手結束再一起回看。兩種模式的首答都會加入該街連練紀錄。</p>
       <p>只看近 30 天、同一街與位置、相同深度或尺度的最近 20 手已評分首答。至少 2 手有損失，按損失手數 ÷（樣本數 + 5）排序。最近 5 手都無損失就先換題。沒有反覆失誤時先補足 5 手，再試較少練的情境。</p>
+      <p>隔日驗收以裝置當地日期計算。完整練完一組的隔天起，可用同情境新題自測。同日盲測會留下紀錄。完全未評分的盲測仍可重新驗收。跨日驗收和原牌複習分開安排。</p>
       <p>教練依本機紀錄與單挑模型選題，雙方各 6 組起手牌，動作受限。EV 是期望值，BB 是大盲。結果只適用於本題，無法代表多人實戰。紀錄留在這個瀏覽器，清除網站資料前可在連續練牌的「全部紀錄」備份。</p></details>
     </div>`
   }
@@ -170,6 +233,7 @@ const Coach = (() => {
       <section class="coachStats">${columns.join('')}
         <small>對照開課前 30 天同情境最多 20 手。偏差為動作頻率減均衡頻率的百分點。五手樣本小，尚不足以判定長期進步。</small>
       </section></div>
+      ${lesson.blind ? compareBlind() : ''}
       <h2>逐手回看</h2><section class="coachRows">${rows.map((r, i) =>
         btn('coach.open:' + i, `<span>${i + 1}</span><b>${hand(r.q)}</b><span>${trainer(lesson.street).labels(r.q)[r.choice]}</span>
         <span class="${r.loss > 0 ? 'red' : r.loss === 0 ? 'green' : ''}">${r.status === 'unscored' ? '未評分' : r.loss ? '損失 ' + fmt(r.loss, ' BB') : '零損失'}</span>${icon('chev', 15)}`)
@@ -251,6 +315,10 @@ const Coach = (() => {
       ending = false
       issue = ''
       t.revealRows()
+    } else if (k === 'retest' && screen === 'home' && (!lesson || complete())) {
+      const spot = CoachPlan.timeline(journals()).groups.find(s => spotKey(s) === arg)
+      if (!spot || !current() || trainer(spot.street).isSaving() || trainer(spot.street).hasUnsaved()) return
+      begin(spot, true)
     } else if (['start', 'blind'].includes(k) && screen === 'home' && (!lesson || complete())) {
       if (arg !== undefined && !keys.includes(arg)) return
       const spot = arg ? starter(arg) : CoachPlan.suggest(journals())
