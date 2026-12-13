@@ -1,0 +1,276 @@
+const $=s=>document.querySelector(s), root=$('#root'), modal=$('#modal')
+const paths={
+table:'M5 4h14a3 3 0 013 3v10a3 3 0 01-3 3H5a3 3 0 01-3-3V7a3 3 0 013-3ZM7 12h10M12 8v8',
+history:'M3 4v6h6M3 10a9 9 0 119 11 9 9 0 01-8-5M12 7v5l3 2',
+chart:'M4 20v-7m6 7V5m6 15V9m5 11V3',
+grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+focus:'M3 4h18v16H3zM15 4v16m0-8h6',
+sound:'M11 4 5 9H2v6h3l6 5zM15 8q4 4 0 8m3-11q7 7 0 14',
+mute:'M11 4 5 9H2v6h3l6 5zM16 9l6 6m0-6-6 6',
+settings:'M3 7h5m4 0h9M3 17h9m4 0h5M8 5h4v4H8zM12 15h4v4h-4z',
+person:'M16 8a4 4 0 11-8 0 4 4 0 018 0M4 21a8 7 0 0116 0',
+star:'M10 3q0 9 9 10-9 0-9 9 0-9-9-9 9-1 9-10ZM19 2v6m3-3h-6',
+x:'M6 6l12 12M6 18 18 6',arrow:'M5 12h14m-6-6 6 6-6 6',chev:'m9 6 6 6-6 6',
+more:'M5 12h14M12 5v14',down:'m6 9 6 6 6-6',book:'M6 3h12v18l-6-4-6 4z',help:'M22 12a10 10 0 11-20 0 10 10 0 0120 0M9 9a3 3 0 115 2q-2 1-2 3m0 3h.01',
+chip:'M22 12a10 10 0 11-20 0 10 10 0 0120 0M18 12a6 6 0 11-12 0 6 6 0 0112 0M12 2v4m0 12v4M2 12h4m12 0h4',
+bolt:'M14 2 4 14h7l-1 8 10-12h-7z'}
+const icon=(k,size=18)=>`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true"><path d="${paths[k]}"/></svg>`
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const btn=(cmd,label,cls='',title='',attrs='')=>`<button data-do="${cmd}" class="${cls}" ${title?'title="'+title+'" aria-label="'+title+'"':''} ${attrs}>${label}</button>`
+const pad=n=>String(n).padStart(2,'0'), signed=n=>(n>0?'+':'')+n
+const suits={h:'♥',d:'♦',c:'♣',s:'♠'}
+function card(c){
+ if(!c)return '<span class="card empty"></span>'
+ return `<span class="card ${c[1]}" aria-label="${c[0]+suits[c[1]]}"><b>${c[0]==='T'?'10':c[0]}</b><i>${suits[c[1]]}</i></span>`
+}
+const cards=a=>a.map(card).join('')
+// Original animal emblems, drawn in mirrored halves.
+function portrait(i){
+ const [fur,light,dark,bg]=[['#e39a47','#ffecc3','#542d25','#5b3630'],['#8094aa','#e1eced','#253148','#324761'],['#e4dbcc','#fffaf0','#282736','#745277'],['#de7139','#fff1c9','#562422','#814234'],['#a184cb','#efddff','#302542','#453264'],['#deb24f','#fff3c8','#423123','#736234']][i]
+ const round=i===2||i===5,cat=i===4
+ let half=`<path d="M50 70Q17 69 10 104H50" fill="#151f29"/><path d="M50 92 21 78 38 100H50" fill="${dark}"/>
+ ${round?`<circle cx="23" cy="28" r="15" fill="${dark}"/><circle cx="23" cy="28" r="9" fill="${fur}"/>`:`<path d="M14 48 8 6Q29 10 44 28" fill="${dark}"/><path d="M17 40 13 14 35 32" fill="${fur}"/>`}
+ <path d="M51 19Q21 17 16 46L9 60 20 58 16 68 51 86" fill="${fur}"/>
+ <path d="M50 82 23 68 14 58 26 60 19 43 41 54 50 66" fill="${light}"/>
+ ${i===2?'<ellipse cx="33" cy="49" rx="13" ry="17" transform="rotate(30 33 49)" fill="#25232c"/>':`<path d="M20 39 42 47 48 62 31 54Z" fill="${dark}"/>`}
+ <path d="M27 46 40 49Q34 57 27 46Z" fill="#ffe791"/><path d="M34 48v3" stroke="#151518" stroke-width="3"/>
+ <path d="M51 55Q24 71 51 77" fill="${light}"/><path d="M50 67q-3 5-8 2" stroke="${dark}" stroke-width="1.8" fill="none"/>
+ ${i===0||i===5?`<path d="m35 21 8 17 1-18M18 50l8 6-10-1M20 60l10 4-7 2" fill="${dark}"/>`:''}
+ ${cat?'<path d="M30 62 5 59M31 64 7 67" stroke="#fff"/>':''}`
+ return `<svg class="avatar" viewBox="0 0 100 100"><rect width="100" height="100" fill="${bg}"/>${half}<g transform="translate(100)scale(-1 1)">${half}</g><path d="M42 61Q50 58 58 61L50 69Z" fill="#211d24"/>${i===0?'<path d="M20 43h60l-5 14H56l-6-9-6 9H25Z" fill="#181d20"/><path d="M29 54l7-7m24 7 7-7" stroke="#636e77" stroke-width="4"/>':''}</svg>`
+}
+let config={count:5,depth:100,sound:false,colors:false,auto:false},tables=[],records=[],page='play',focus=0,grid=false,account={},started=Date.now(),raiseTo=0,onlyStar=false
+try{
+ let saved=JSON.parse(localStorage.getItem('riverlab2'))
+ if(saved){({config,tables,records,focus,started}=saved)}
+}catch{}
+if(!tables.length)tables=seats.slice(0,5).map((_,i)=>exercise(i))
+function save(){
+ try{localStorage.setItem('riverlab2',JSON.stringify({tables,focus,records,config,started}))}catch{toast('儲存空間不足，目前僅保留在記憶體。')}
+}
+let timer
+function toast(msg){$('#notice').textContent=msg;$('#notice').className='show';clearTimeout(timer);timer=setTimeout(()=>$('#notice').className='',3600)}
+function clickTone(){
+ if(!config.sound)return
+ try{const ctx=clickTone.ctx??=new AudioContext(),o=ctx.createOscillator(),g=ctx.createGain()
+ o.connect(g);g.connect(ctx.destination);o.frequency.value=570;g.gain.value=.055;g.gain.exponentialRampToValueAtTime(.0001,ctx.currentTime+.11);o.start();o.stop(ctx.currentTime+.12)}catch{}
+}
+const current=()=>tables[focus],activeTables=()=>tables.slice(0,config.count)
+function topBar(){
+ document.body.classList.toggle('four',config.colors)
+ $('#nav').innerHTML=[['play','table','訓練桌'],['history','history','手牌紀錄'],['stats','chart','數據分析']].map(([id,img,name])=>btn('nav:'+id,icon(img)+name,page===id?'selected':'')).join('')
+ $('#tools').innerHTML=btn('sound',icon(config.sound?'sound':'mute'),'square','音效')+btn('settings',icon('settings'),'square','訓練設定')+btn('account',icon('person')+(account.email?'我的帳號':'登入'),'login')
+}
+function chips(n){return `<span class="chips">${[1,2,3].map((x,i)=>`<i style="--z:${i===1?Math.min(7,Math.ceil(n/2)):Math.min(i+2,Math.ceil(n/5))}"></i>`).join('')}</span>`}
+function player(t,p){
+ let i=p.id,hero=i===0,show=t.show&&!p.fold,win=t.winners?.includes(i)
+ return `<div class="seat p${i} ${p.fold?'fold':''} ${win?'winner':''}">
+ ${!hero&&!p.fold&&!t.done?'<div class="backs"><i></i><i></i></div>':''}
+ ${hero||show?`<div class="hole cards">${cards(p.hole)}</div>`:''}
+ <div class="plate">${portrait(i)}<div><strong>${seats[i]} <small>${pos(t,i)}</small></strong><b>${p.stack} <span>BB</span></b></div></div>
+ ${pos(t,i)==='BTN'?'<em>D</em>':''}
+ ${!hero&&p.action?`<span class="action">${win?'勝出':p.action}</span>`:''}</div>
+ ${!t.done&&p.bet?`<div class="bet b${i}">${chips(p.bet)}${p.bet}</div>`:''}`
+}
+function felt(t){
+ return `<div class="stage"><div class="rail"><div class="felt"></div></div>
+ <div class="middle"><div class="pot">${chips(pot(t))}底池 <strong>${pot(t)} BB</strong></div>
+ <div class="board cards">${cards([...t.board,...Array(5-t.board.length)])}</div>
+ <div class="hand">${t.done?t.winners.map(i=>seats[i]).join('、')+' 勝出':t.board.length?hands[category([...t.p[0].hole,...t.board])]+' · '+streets[t.street]:'翻牌前'}</div></div>
+ ${t.p.map(p=>player(t,p)).join('')}</div>`
+}
+function calc(t,ratio){
+ let l=limits(t)
+ return Math.max(l.min,Math.min(l.max,half(ratio===0?l.max:t.price+(pot(t)+l.call)*ratio)))
+}
+function controls(t,small=false){
+ if(t.done)return `<div class="finished"><b class="${t.net>=0?'green':'red'}">${signed(t.net)} BB</b>${btn('review:'+t.id,'覆盤','secondary')}${btn('next:'+t.id,'下一手 '+icon('arrow'),'primary')}</div>`
+ let l=limits(t),id=t.id
+ if(!small)raiseTo=calc(t,.66)
+ return `<div class="controls">${small?'':`<div class="sizes">${l.raise?`
+ ${[.33,.5,.66,1,0].map((v,i)=>btn('size:'+v,['33%','50%','66%','底池','全下'][i],i===2?'on':'')).join('')}
+ <input aria-label="加注滑桿" type="range" id="slider" min="${l.min}" max="${l.max}" value="${raiseTo}" step="0.5">
+ <div class="amount">${btn('adjust:-0.5','−','','減少半個大盲')}<input type="number" aria-label="下注額" min="${l.min}" max="${l.max}" step=".5" value="${raiseTo}" id="amount"> BB${btn('adjust:0.5','+','','增加半個大盲')}</div>`:'對手已全下，或本輪加注權尚未重開。'}</div>`}
+ <div class="moves">${btn('fold:'+id,'棄牌'+(small?'':'<kbd>F</kbd>'),'foldBtn','',l.call?'':'disabled')}
+ ${btn('call:'+id,(l.call?'跟注 '+l.call+' BB':'過牌')+(small?'':'<kbd>C</kbd>'),'call')}
+ ${btn((small?'select:':'raise:')+id,small?'加注…':`<span id="raiseText">${raiseLabel(t)}</span><kbd>R</kbd>`,'primary','',l.raise?'':'disabled')}</div></div>`
+}
+function raiseLabel(t){return raiseTo===limits(t).max?'全下 '+raiseTo+' BB':(t.price?'加注至 ':'下注 ')+raiseTo+' BB'}
+function menuRow(t){
+ let l=limits(t)
+ return btn('select:'+t.id,`<div class="tableName"><b>${pad(t.id+1)}</b><small>${pos(t,0)}</small></div>
+ <span class="cards mini">${cards(t.p[0].hole)}</span><div class="info"><strong>${streets[t.street]}</strong><small>${pot(t)} BB</small></div>
+ <span class="status">${t.done?'已結束':l.call?'跟 '+l.call:'過牌'}</span>${icon('chev',14)}`,'row')
+}
+function timeline(t){
+ let last=-1
+ return t.log.map(a=>{
+ const header=last!==a.s?`<h4>${streets[a.s]} <span>${a.before} BB</span></h4>`:''
+ last=a.s
+ return header+`<div class="event ${a.i?'':'green'}"><b>${pos(t,a.i)}</b> ${seats[a.i]}<span>${a.label} ${a.amount?a.amount+' BB':''}</span></div>`
+ }).join('')
+}
+function training(){
+ let t=current()
+ return `<section class="workspace"><div class="desk">
+ <div class="title"><h2>牌桌 ${pad(focus+1)}</h2><span class="details">NLH · 6-MAX · ${t.depth} BB</span><div class="grow"></div>${btn('hint',icon('bolt',16)+'決策提示','hint','決策提示',t.done?'disabled':'')}${btn('bookmark',icon('book'),'square '+(t.star?'marked':''),'標記這手牌')}</div>
+ <div class="playfield">${felt(t)}</div>
+ ${controls(t)}</div>
+ <aside><div class="panel"><div class="heading"><strong>多桌管理</strong>${btn('settings',config.count+' 桌 '+icon('down',14),'count')}<div class="grow"></div>${btn('grid',icon('grid',17),'square','平鋪所有牌桌')}</div>
+ ${activeTables().map(m=>m.id===focus?'':menuRow(m)).join('')||btn('settings','＋ 新增牌桌','row')}
+ </div><div class="panel log"><div class="heading"><strong>行動紀錄</strong><small>#${String(t.num).padStart(4,'0')}</small><div class="grow"></div>${btn('log',icon('history',17),'square','完整紀錄')}</div><div id="stream">${timeline(t)}</div></div>
+ ${btn('coach',icon('star',21)+'<span>AI 覆盤教練<small>'+(account.model?esc(account.model.name):'ChatGPT')+'</small></span>'+icon('chev'),'coach')}</aside></section>`
+}
+function mosaic(){
+ return `<div class="title"><h2>多桌訓練</h2><div class="grow"></div>${btn('settings','桌數與設定','secondary')}${btn('grid',icon('focus')+' 聚焦模式','secondary')}</div><section class="mosaic">${activeTables().map(t=>`<article class="panel"><div class="heading">${btn('select:'+t.id,'牌桌 '+pad(t.id+1)+' · '+pos(t,0)+icon('chev'))}<div class="grow"></div>${streets[t.street]} · ${pot(t)} BB</div><button class="compact" data-do="select:${t.id}"><div class="cards">${cards([...t.board,...Array(5-t.board.length)])}</div><div class="cards">${cards(t.p[0].hole)}<b>${t.p[0].stack} BB</b></div></button>${controls(t,true)}</article>`).join('')}</section>`
+}
+function render(){
+ topBar()
+ root.innerHTML=page==='play'?(grid?mosaic():training()):page==='history'?historyPage():statsPage()
+ let stream=$('#stream');if(stream)stream.scrollTop=stream.scrollHeight
+ save()
+}
+function show(title,body){
+ modal.innerHTML=`<div class="heading"><h2>${title}</h2><div class="grow"></div>${btn('close',icon('x'),'square','關閉')}</div><div class="content">${body}</div>`
+ if(!modal.open)modal.showModal()
+ modal.scrollTop=0
+}
+function settings(){
+ let options=(k,v)=>v.map(n=>`<option ${config[k]===n?'selected':''}>${n}</option>`).join('')
+ show('訓練設定',`<form id="prefs">
+ <label>同時操作桌數<select name="count">${options('count',[1,2,3,4,5])}</select></label>
+ <label>下一手起始籌碼（BB）<select name="depth">${options('depth',[20,40,50,100,150,200])}</select></label>
+ ${[['colors','四色牌面'],['auto','行動後自動切換到下一桌'],['sound','按鍵音效']].map(([key,label])=>`<label>${label}<input type="checkbox" name="${key}" ${config[key]?'checked':''}></label>`).join('')}
+ <p>縮減桌數會保留各桌進度。首次開桌為 100 BB 指定練習情境，之後採隨機發牌，每手重置籌碼並輪換位置。</p>
+ <p>快捷鍵　1–5 切桌　F 棄牌　C 過牌或跟注　R 加注　G 平鋪　空白鍵 下一手</p>
+ <button class="primary wide">儲存設定</button></form>`)
+ $('#prefs').onsubmit=e=>{
+ e.preventDefault();let form=new FormData(e.target)
+ for(let key in config)config[key]=typeof config[key]==='boolean'?form.has(key):Number(form.get(key))
+ if(focus>=config.count)focus=0
+ modal.close();render()
+ }
+}
+function hint(){
+ const t=current(),l=limits(t),opp=live(t).length-1,hole=t.p[0].hole
+ let e=equity(hole,t.board,opp,3000)
+ show('決策提示',`<div class="cards">${cards(hole)}　${cards(t.board)}</div>
+ <div class="metrics"><div>估計權益<b>${(100*e).toFixed(1)}%</b></div><div>跟注門檻<b>${(l.odds*100).toFixed(1)}%</b></div><div>剩餘對手<b>${opp}</b></div></div>
+ <p>${l.call?`需補 ${l.call} BB。若此後不用再下注，跟注至少需要 ${(100*l.odds).toFixed(1)}% 權益。先想對手哪些牌會用這個尺度下注，再決定是否繼續。`:'可以免費看下一張牌或攤牌。若選擇下注，先找出哪些更差的牌會跟注，或哪些更好的牌會棄牌。'}</p>
+ <p>以 3,000 次模擬對上隨機手牌，平分底池按比例計算。未納入對手下注範圍、未來下注與邊池差異，不能直接當作跟注建議。</p>`)
+}
+const recordRow=(t,i)=>`<div class="entry">${btn('mark:'+i,icon('book'),'square '+(t.star?'marked':''),'標記')}${btn('record:'+i,`<span>桌 ${pad(t.id+1)} · #${t.num}</span><span class="cards mini">${cards(t.p[0].hole)}</span><strong>${pos(t,0)}</strong><span class="cards mini community">${cards(t.board)}</span><span class="grow"></span><b class="${t.net>=0?'green':'red'}">${signed(t.net)} BB</b>${icon('chev')}`,'row')}</div>`
+function historyPage(){
+ return `<section class="library"><div class="title"><h2>手牌紀錄</h2><div class="grow"></div>${btn('filter',onlyStar?'顯示全部':'只看標記','secondary')}${btn('export','匯出 JSON','secondary')}</div>
+ <div class="panel">${records.map((t,i)=>onlyStar&&!t.star?'':recordRow(t,i)).join('')||'<p>尚無符合的紀錄。完成一手後即可在此逐街覆盤。</p>'}</div><p>這台裝置保留最近 500 手。點選任一手可查看攤牌、行動與跟注門檻。</p></section>`
+}
+function statsPage(){
+ let n=records.length,total=records.reduce((sum,r)=>sum+r.net,0)
+ function percentage(fn){return n?(records.filter(t=>t.log.some(a=>!a.i&&!a.s&&fn(a))).length*100/n).toFixed(1)+'%':'—'}
+ let series=[0];for(let t of [...records].reverse())series.push(series.at(-1)+t.net)
+ let max=Math.max(...series),min=Math.min(...series),y=v=>180-160*(v-min)/(max-min||1)
+ let line=series.map((v,i)=>[i*800/(n||1),y(v)].join(',')).join(' ')
+ return `<section class="library"><div class="title"><h2>數據分析</h2></div>
+ <div class="metrics">${[['完成手數',n],['淨輸贏',signed(total)+' BB'],['VPIP 入池率',percentage(a=>a.amount>0)],['PFR 加注率',percentage(a=>a.action==='raise')]].map(([label,v])=>`<div>${label}<b>${v}</b></div>`).join('')}</div>
+ <div class="panel chart"><h3>累計輸贏 · BB</h3>${n?`<svg viewBox="0 0 800 200"><path d="M0 ${y(0)}h800" stroke="#525960" stroke-dasharray="5 5"/><polyline points="${line}" fill="none" stroke="#bfff55" stroke-width="3"/></svg>`:'<p>完成第一手即可查看折線圖。</p>'}
+ ${positions.map(p=>{let a=records.filter(t=>pos(t,0)===p);return `<div class="event"><b>${p}</b>${a.length} 手<span>${signed(a.reduce((s,r)=>s+r.net,0))} BB</span></div>`}).join('')}</div>
+ <p>統計採最近 500 手，含指定情境與模擬對手。首手的指定翻牌前動作亦計入，結果僅供訓練參考。</p></section>`
+}
+function summary(t){
+ return {position:pos(t,0),hero:t.p[0].hole,board:t.board,initialBB:t.p.map(p=>[pos(t,p.id),p.initial]),netBB:t.net,
+ actions:t.log.map(a=>[streets[a.s],pos(t,a.i),a.label,a.amount,'potBefore',a.before]),showdown:t.show?live(t).map(p=>[pos(t,p.id),p.hole]):[]}
+}
+let reviewing=null
+function review(t){
+ reviewing=t
+ const decisions=t.log.filter(a=>!a.i&&a.call)
+ show('手牌覆盤 · 桌 '+pad(t.id+1)+' / #'+t.num,`<div class="cards">${cards(t.p[0].hole)}　${cards(t.board)}</div>
+ <h3>${signed(t.net)} BB · ${t.winners.map(i=>seats[i]).join('、')} 勝出</h3>
+ ${t.show?live(t).map(p=>`<div class="event">${seats[p.id]}<div class="cards mini">${cards(p.hole)}</div><span>${hands[category(p.hole.concat(t.board))]}</span></div>`).join(''):'<p>其他玩家棄牌，未攤牌。</p>'}
+ ${decisions.map(a=>`<p>${streets[a.s]}面對 ${a.call} BB，當時底池 ${a.before} BB。若之後不再下注，跟注門檻為 ${(a.odds*100).toFixed(1)}%。你選擇${a.label}。</p>`).join('')}
+ <p>啟用 AI 時，僅送出這手的牌面、位置、籌碼、行動與結果，使用你的 ChatGPT 方案額度。</p>
+ ${btn(account.model?'analyze':'account',icon('star')+(account.model?'用 '+esc(account.model.name)+' 覆盤':'連接 ChatGPT 教練'),'primary wide')}
+ <div id="answer"></div>${timeline(t)}`)
+}
+const local=location.hostname==='127.0.0.1'&&location.protocol==='http:'
+async function api(path,body={}){
+ let r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Riverlab':'1'},body:JSON.stringify(body)})
+ let j=await r.json()
+ if(!r.ok)throw Error(j.error||'連線失敗')
+ return j
+}
+async function refresh(){if(!local)return;try{account=await api('status');topBar()}catch{toast('教練服務暫時離線')}}
+function login(){
+ show('ChatGPT 帳號',`<p>Riverlab 免費開源。連接後可用你的 ChatGPT 方案分析已完成的模擬牌局。模型和額度以帳號授權為準。一般訓練無需登入。</p>
+ ${!local?`<h3>目前為離線訓練版</h3><p>請下載 <a href="https://github.com/morningbeach/riverlab-poker" target="_blank" rel="noopener">GitHub 完整版</a>，在 Mac 執行 Start.command，或使用 Node.js 22 以上執行 npm start。於開啟的本機頁面選擇「登入」。</p>`:
+ account.email?`<h3>${esc(account.email)}</h3><p>${account.model?'使用模型 · '+esc(account.model.name):esc(account.issue||'此帳號未提供 GPT-6.3 Astra。')}</p>${btn('auth','重新授權','secondary')} ${btn('logout','登出','secondary')}`:
+ `${btn('auth','Continue with ChatGPT','auth wide')}${account.saved?btn('different','使用其他帳號','secondary wide'):''}`}
+ <p>登入由 OpenAI 處理。權杖保留在本機服務，牌局保留在目前瀏覽器，登出不會清除訓練紀錄。</p>`)
+}
+async function dispatch(cmd,element){
+ let [key,arg]=cmd.split(':'),i=Number(arg),t=current()
+ switch(key){
+ case 'close':return modal.close()
+ case 'nav':page=arg;break
+ case 'settings':return settings()
+ case 'account':return login()
+ case 'auth':case 'different':{
+ let {url}=await api('login',{different:key==='different'});location.assign(url);return}
+ case 'logout':{let r=await api('logout');await refresh();login();toast(r.revoked?'已登出':'本機已登出，請在 ChatGPT 設定確認撤銷狀態');return}
+ case 'coach':if(!records.length)return login();return review(records[0])
+ case 'analyze':{
+ let target=$('#answer');element.disabled=true;target.textContent='正在分析這手牌…'
+ try{let data=await api('review',{hand:summary(reviewing)});target.textContent=data.text}catch(e){target.textContent=e.message}finally{element.disabled=false}
+ return}
+ case 'hint':return hint()
+ case 'log':return show('行動紀錄',timeline(t))
+ case 'sound':config.sound=!config.sound;clickTone();break
+ case 'grid':grid=!grid;break
+ case 'select':focus=i;grid=false;break
+ case 'bookmark':t.star=!t.star;let found=records.find(r=>r.id===focus&&r.num===t.num);if(found)found.star=t.star;break
+ case 'mark':records[i].star=!records[i].star;let a=tables[records[i].id];if(a.num===records[i].num)a.star=records[i].star;break
+ case 'review':return review(tables[i])
+ case 'record':return review(records[i])
+ case 'filter':onlyStar=!onlyStar;break
+ case 'export':{
+ let link=document.createElement('a');link.download='riverlab.json';link.href=URL.createObjectURL(new Blob([JSON.stringify(records.map(summary),null,2)],{type:'application/json'}));link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);return}
+ case 'next':{
+ let old=tables[i];if(!old.done)return
+ tables[i]=untilHero(deal(i,old.num+1,config.depth,(old.btn+1)%6))
+ if(tables[i].done)archive(tables[i])
+ clickTone();break}
+ case 'size':case 'adjust':return setRaise(key==='size'?calc(t,i):raiseTo+i,true,element)
+ case 'fold':case 'call':case 'raise':{
+ let table=tables[i];if(table.done)return
+ if(key==='fold'&&!limits(table).call)return
+ if(key==='raise'&&(!limits(table).raise||grid||i!==focus))return
+ act(table,key,raiseTo);untilHero(table);clickTone()
+ if(table.done)archive(table)
+ if(config.auto&&!grid){
+ for(let k=1;k<config.count;k++){let candidate=(i+k)%config.count;if(!tables[candidate].done){focus=candidate;break}}
+ }
+ break}
+ default:return
+ }
+ render()
+}
+function archive(t){records.unshift(t);records.length=Math.min(500,records.length)}
+function setRaise(n,replace=true,el){
+ let l=limits(current());raiseTo=Math.max(l.min,Math.min(l.max,half(n)))
+ $('#slider').value=raiseTo
+ if(replace)$('#amount').value=raiseTo
+ $('#raiseText').textContent=raiseLabel(current())
+ document.querySelectorAll('.sizes button').forEach(b=>b.classList.toggle('on',b===el&&b.dataset.do.startsWith('size')))
+}
+document.addEventListener('input',e=>{if(['amount','slider'].includes(e.target.id))setRaise(+e.target.value,e.target.id==='slider')})
+document.addEventListener('change',e=>{if(e.target.id==='amount')setRaise(+e.target.value)})
+document.addEventListener('click',e=>{let b=e.target.closest('[data-do]');if(b&&!b.disabled)dispatch(b.dataset.do,b).catch(err=>toast(err.message))})
+document.addEventListener('keydown',e=>{
+ if(e.repeat||e.metaKey||e.ctrlKey||e.altKey||modal.open||page!=='play'||e.target.tagName==='INPUT')return
+ let k=e.key.toLowerCase(),action={f:'fold',r:'raise',c:'call',' ':'next'}[k]
+ if(k==='g')dispatch('grid')
+ if(+k>=1&&+k<=config.count)dispatch('select:'+(+k-1))
+ if(action&&!grid){e.preventDefault();dispatch(action+':'+focus)}
+})
+render()
+refresh().then(()=>{if(local&&location.search){let ok=location.search==='?login=ok';history.replaceState(null,'','/');if(ok)login();else toast('授權未完成，請再試一次。')}})
