@@ -1935,3 +1935,45 @@ input[type='checkbox'] {
     font-size: 9px;
   }
 }
+.tableOptions summary {
+  font-weight: 600;
+  color: var(--lime);
+  cursor: pointer;
+  margin-top: 16px;
+}
+dialog:has(.replayField) {
+  width: min(94vw, 780px);
+}
+.replayField {
+  height: min(52vh, 430px);
+  min-height: 240px;
+}
+.frameText {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: #afb9c4;
+  padding: 10px 0;
+}
+.frameText b {
+  color: var(--lime);
+}
+.frameButtons {
+  justify-content: center;
+}
+@media (max-width: 900px) {
+  .replayField {
+    height: min(52vw, 430px);
+  }
+  .replayField .stage {
+    width: min(99cqw, 165cqh);
+  }
+}
+@media (max-width: 680px) {
+  .replayField {
+    height: 72vw;
+  }
+  .replayField .stage {
+    width: 98cqw;
+  }
+}

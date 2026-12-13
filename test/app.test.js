@@ -117,3 +117,32 @@ test('all versioned static resources are served from the local allowlist', async
     assert.ok(content.length > 200)
   }
 })
+test('five bet drafts survive navigation and reload without crossing tables or decisions', async () => {
+  const store = new Map()
+  let ui = app(store)
+  for (let i = 0; i < 5; i++) {
+    await ui.send('select:' + i)
+    await ui.send('adjust:' + (i + 1))
+  }
+  const prev = ui.game()
+  for (let i = 0; i < 5; i++) {
+    ui = app(store)
+    await ui.send('select:' + i)
+    assert.ok(ui.html().includes('value="' + prev.tables[i].draft.value + '"'))
+    assert.equal(ui.game().tables[i].draft.step, prev.tables[i].log.length)
+  }
+  await ui.send('fold:4')
+  assert.equal(ui.game().tables[4].draft, undefined)
+  assert.equal(ui.game().records[0].version, '1.1.1')
+  assert.ok(ui.game().records[0].completedAt)
+  assert.equal(ui.game().records[0].log.findLast((a) => !a.i).hinted, false)
+  assert.deepEqual(ui.game().tables.slice(0, 4), prev.tables.slice(0, 4))
+})
+test('step replay navigates both directions, then restores a hero decision', async () => {
+  const ui = app()
+  await ui.send('fold:0')
+  await ui.send('record:0')
+  for (let n of [0, 4, 5, 4, ui.game().records[0].log.length, 9]) await ui.send('frame:' + n)
+  await ui.send('retry:9')
+  assert.equal(ui.game().tables[0].sourceStep, 9)
+})

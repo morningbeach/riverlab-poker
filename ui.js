@@ -63,6 +63,7 @@ function portrait(i) {
  ${cat ? '<path d="M30 62 5 59M31 64 7 67" stroke="#fff"/>' : ''}`
   return `<svg class="avatar" viewBox="0 0 100 100"><rect width="100" height="100" fill="${bg}"/>${half}<g transform="translate(100)scale(-1 1)">${half}</g><path d="M42 61Q50 58 58 61L50 69Z" fill="#211d24"/>${i === 0 ? '<path d="M20 43h60l-5 14H56l-6-9-6 9H25Z" fill="#181d20"/><path d="M29 54l7-7m24 7 7-7" stroke="#636e77" stroke-width="4"/>' : ''}</svg>`
 }
+let tableDepths = [0, 0, 0, 0, 0]
 let config = { count: 5, depth: 100, sound: false, colors: false, auto: false },
   tables = [],
   records = [],
@@ -77,12 +78,16 @@ try {
   let saved = JSON.parse(localStorage.getItem('riverlab2'))
   if (saved) {
     ;({ config, tables, records, focus, started } = saved)
+    if (saved.tableDepths?.length === 5) tableDepths = saved.tableDepths
   }
 } catch {}
 if (!tables.length) tables = seats.slice(0, 5).map((_, i) => exercise(i))
 function save() {
   try {
-    localStorage.setItem('riverlab2', JSON.stringify({ tables, focus, records, config, started }))
+    localStorage.setItem(
+      'riverlab2',
+      JSON.stringify({ tables, focus, records, config, started, tableDepths }),
+    )
   } catch {
     toast('儲存空間不足，目前僅保留在記憶體。')
   }
@@ -168,14 +173,18 @@ function controls(t, small = false) {
     return `<div class="finished"><b class="${t.net >= 0 ? 'green' : 'red'}">${signed(t.net)} BB</b>${btn('review:' + t.id, '覆盤', 'secondary')}${btn('next:' + t.id, '下一手 ' + icon('arrow'), 'primary')}</div>`
   let l = limits(t),
     id = t.id
-  if (!small) raiseTo = calc(t, 0.66)
+  if (!small)
+    raiseTo =
+      t.draft?.step === t.log.length && t.draft.value >= l.min && t.draft.value <= l.max
+        ? t.draft.value
+        : calc(t, 0.66)
   return `<div class="controls">${
     small
       ? ''
       : `<div class="sizes">${
           l.raise
             ? `
- ${[0.33, 0.5, 0.66, 1, 0].map((v, i) => btn('size:' + v, ['33%', '50%', '66%', '底池', '全下'][i], i === 2 ? 'on' : '')).join('')}
+ ${[0.33, 0.5, 0.66, 1, 0].map((v, i) => btn('size:' + v, ['33%', '50%', '66%', '底池', '全下'][i], (t.draft ? t.draft.preset === 'size:' + v : i === 2) ? 'on' : '')).join('')}
  <input aria-label="加注滑桿" type="range" id="slider" min="${l.min}" max="${l.max}" value="${raiseTo}" step="0.5">
  <div class="amount">${btn('adjust:-0.5', '−', '', '減少半個大盲')}<input type="number" aria-label="下注額" min="${l.min}" max="${l.max}" step=".5" value="${raiseTo}" id="amount"> BB${btn('adjust:0.5', '+', '', '增加半個大盲')}</div>`
             : '對手已全下，或本輪加注權尚未重開。'
@@ -264,7 +273,7 @@ function settings() {
     '訓練設定',
     `<form id="prefs">
  <label>同時操作桌數<select name="count">${options('count', [1, 2, 3, 4, 5])}</select></label>
- <label>下一手起始籌碼（BB）<select name="depth">${options('depth', [20, 40, 50, 100, 150, 200])}</select></label>
+ <label>預設起始籌碼（BB）<select name="depth">${options('depth', [20, 40, 50, 100, 150, 200])}</select></label>
  ${[
    ['colors', '四色牌面'],
    ['auto', '行動後自動切換到下一桌'],
@@ -275,6 +284,8 @@ function settings() {
        `<label>${label}<input type="checkbox" name="${key}" ${config[key] ? 'checked' : ''}></label>`,
    )
    .join('')}
+ <details class="tableOptions"><summary>各桌起始籌碼 · 下一手生效</summary>
+ ${tableDepths.map((d, i) => `<label>牌桌 ${pad(i + 1)}<select name="depth${i}">${[0, 20, 40, 50, 100, 150, 200].map((v) => `<option value="${v}" ${v === d ? 'selected' : ''}>${v ? v + ' BB' : '使用預設'}</option>`).join('')}</select></label>`).join('')}</details>
  <p>縮減桌數會保留各桌進度。首次開桌為 100 BB 指定練習情境，之後採隨機發牌，每手重置籌碼並輪換位置。</p>
  <p>快捷鍵　1–5 切桌　F 棄牌　C 過牌或跟注　R 加注　G 平鋪　空白鍵 下一手</p>
  <button class="primary wide">儲存設定</button></form>`,
@@ -284,6 +295,7 @@ function settings() {
     let form = new FormData(e.target)
     for (let key in config)
       config[key] = typeof config[key] === 'boolean' ? form.has(key) : Number(form.get(key))
+    tableDepths = tableDepths.map((_, i) => Number(form.get('depth' + i)))
     if (focus >= config.count) focus = 0
     modal.close()
     render()
@@ -294,6 +306,8 @@ function hint() {
     l = limits(t),
     opp = live(t).length - 1,
     hole = t.p[0].hole
+  t.hinted = true
+  save()
   let e = equity(hole, t.board, opp, 3000)
   show(
     '決策提示',
@@ -404,6 +418,19 @@ function summary(t) {
   }
 }
 let reviewing = null
+function displayFrame(i) {
+  const t = handFrame(reviewing, i),
+    size = reviewing.log.length,
+    last = t.log.at(-1)
+  const nextAction = t.done ? '結束' : pos(t, t.turn) + ' ' + seats[t.turn] + ' 行動'
+  show(
+    '逐步重播 · ' + i + ' / ' + size,
+    `<div class="playfield replayField">${felt(t)}</div>
+ <div class="frameText"><span>${last ? seats[last.i] + ' ' + last.label + (last.amount ? ' ' + last.amount + ' BB' : '') : '已投入大小盲'}</span><b>${nextAction}</b></div>
+ <div class="studyButtons frameButtons">${btn('frame:' + (i - 1), '上一步', 'secondary', '', i ? '' : 'disabled')}${btn('summary', '回到覆盤', 'secondary')}${btn('frame:' + (i + 1), '下一步', 'primary', '', i < size ? '' : 'disabled')}</div>
+ ${!t.done && t.turn === 0 ? btn('retry:' + i, '從這裡重打', 'secondary wide') : ''}`,
+  )
+}
 function review(t) {
   reviewing = t
   const streetActions = t.log.filter((a) => a.s === 3)
@@ -420,6 +447,7 @@ function review(t) {
   show(
     '手牌覆盤 · 桌 ' + pad(t.id + 1) + ' / #' + t.num,
     `<div class="cards">${cards(t.p[0].hole)}　${cards(t.board)}</div>
+ ${btn('frame:0', '逐步重播 ' + icon('arrow'), 'secondary wide')}
  <h3>${signed(t.net)} BB · ${t.winners.map((i) => seats[i]).join('、')} 勝出</h3>
  ${
    t.show
@@ -576,6 +604,10 @@ async function dispatch(cmd, element) {
       modal.close()
       break
     }
+    case 'frame':
+      return displayFrame(i)
+    case 'summary':
+      return review(reviewing)
     case 'review':
       return review(tables[i])
     case 'record':
@@ -587,7 +619,27 @@ async function dispatch(cmd, element) {
       let link = document.createElement('a')
       link.download = 'riverlab.json'
       link.href = URL.createObjectURL(
-        new Blob([JSON.stringify(records.map(summary), null, 2)], { type: 'application/json' }),
+        new Blob(
+          [
+            JSON.stringify(
+              records.map((t) => ({
+                ...summary(t),
+                table: t.id + 1,
+                number: t.num,
+                depth: t.depth,
+                source: t.replay ? 'retry' : t.exercise ? 'exercise' : 'random',
+                version: t.version || 'legacy',
+                completedAt: t.completedAt,
+                decisions: t.log.flatMap((a, index) =>
+                  a.i === 0 && a.at ? [{ index, at: a.at, hinted: a.hinted }] : [],
+                ),
+              })),
+              null,
+              2,
+            ),
+          ],
+          { type: 'application/json' },
+        ),
       )
       link.click()
       setTimeout(() => URL.revokeObjectURL(link.href), 1000)
@@ -596,14 +648,15 @@ async function dispatch(cmd, element) {
     case 'next': {
       let old = tables[i]
       if (!old.done) return
-      tables[i] = untilHero(deal(i, old.num + 1, config.depth, (old.btn + 1) % 6))
+      tables[i] = untilHero(deal(i, old.num + 1, tableDepths[i] || config.depth, (old.btn + 1) % 6))
       if (tables[i].done) archive(tables[i])
       clickTone()
       break
     }
     case 'size':
     case 'adjust':
-      return setRaise(key === 'size' ? calc(t, i) : raiseTo + i, true, element)
+      setRaise(key === 'size' ? calc(t, i) : raiseTo + i, true, element)
+      return save()
     case 'fold':
     case 'call':
     case 'raise': {
@@ -612,6 +665,11 @@ async function dispatch(cmd, element) {
       if (key === 'fold' && !limits(table).call) return
       if (key === 'raise' && (!limits(table).raise || grid || i !== focus)) return
       act(table, key, raiseTo)
+      const decision = table.log.at(-1)
+      decision.at = Date.now()
+      decision.hinted = !!table.hinted
+      delete table.draft
+      delete table.hinted
       untilHero(table)
       clickTone()
       if (table.done) archive(table)
@@ -632,12 +690,16 @@ async function dispatch(cmd, element) {
   render()
 }
 function archive(t) {
+  t.completedAt = Date.now()
+  t.version = '1.1.1'
   records.unshift(t)
   records.length = Math.min(500, records.length)
 }
 function setRaise(n, replace = true, el) {
   let l = limits(current())
   raiseTo = Math.max(l.min, Math.min(l.max, half(n)))
+  const table = current()
+  table.draft = { step: table.log.length, value: raiseTo, preset: el?.dataset?.do || '' }
   $('#slider').value = raiseTo
   if (replace) $('#amount').value = raiseTo
   $('#raiseText').textContent = raiseLabel(current())
@@ -650,6 +712,7 @@ document.addEventListener('input', (e) => {
 })
 document.addEventListener('change', (e) => {
   if (e.target.id === 'amount') setRaise(+e.target.value)
+  if (['amount', 'slider'].includes(e.target.id)) save()
 })
 document.addEventListener('click', (e) => {
   let b = e.target.closest('[data-do]')
@@ -663,7 +726,8 @@ document.addEventListener('keydown', (e) => {
     e.altKey ||
     modal.open ||
     page !== 'play' ||
-    e.target.tagName === 'INPUT'
+    ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) ||
+    e.target.isContentEditable
   )
     return
   let k = e.key.toLowerCase(),

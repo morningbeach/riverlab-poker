@@ -92,25 +92,46 @@ test('odd chip is awarded clockwise after the button', () => {
   assert.equal(t.p[1].win, 1.5)
   assert.equal(t.p[0].win, 1)
 })
-test('1000 hands: no stalls, negative stacks, or missing chips', () => {
-  for (let n = 0; n < 1000; n++) {
-    let t = deal(0, n + 1, [20, 40, 100, 200][n % 4], n % 6),
-      steps = 0
-    untilHero(t)
-    while (!t.done) {
-      assert.ok(++steps < 100)
-      assert.equal(t.turn, 0)
-      let l = limits(t),
-        r = Math.random()
-      if (l.raise && r < 0.4) act(t, 'raise', r < 0.15 ? l.max : l.min)
-      else act(t, l.call && r > 0.85 ? 'fold' : 'call')
+test('10000 seeded hands: no stalls, duplicate cards or lost chips and identical replays', (ctx) => {
+  let seed = 20271213
+  const real = Math.random
+  ctx.after(() => {
+    Math.random = real
+  })
+  Math.random = () => {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+    return seed / 4294967296
+  }
+  const { handFrame } = require('../engine')
+  for (let n = 0; n < 10000; n++) {
+    const initialSeed = seed
+    try {
+      let t = deal(0, n + 1, [20, 40, 100, 200][n % 4], n % 6),
+        steps = 0
       untilHero(t)
+      while (!t.done) {
+        assert.ok(++steps < 100)
+        assert.equal(t.turn, 0)
+        let l = limits(t),
+          r = Math.random()
+        if (l.raise && r < 0.4) act(t, 'raise', r < 0.15 ? l.max : l.min)
+        else act(t, l.call && r > 0.85 ? 'fold' : 'call')
+        untilHero(t)
+      }
+      assert.equal(new Set([...t.deck, ...t.board, ...t.p.flatMap((p) => p.hole)]).size, 52)
+      const end = handFrame(t, t.log.length)
+      assert.deepEqual(end.p, t.p)
+      assert.deepEqual(end.pots, t.pots)
+      assert.deepEqual(end.board, t.board)
+      assert.ok(t.p.every((p) => p.stack >= 0))
+      assert.equal(
+        t.p.reduce((s, p) => s + p.stack - p.initial, 0),
+        0,
+      )
+    } catch (e) {
+      e.message += ' (hand ' + n + ', seed ' + initialSeed + ')'
+      throw e
     }
-    assert.ok(t.p.every((p) => p.stack >= 0))
-    assert.equal(
-      t.p.reduce((s, p) => s + p.stack - p.initial, 0),
-      0,
-    )
   }
 })
 test('retry preserves original cards and actions up to the chosen decision', () => {

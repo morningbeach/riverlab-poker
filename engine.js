@@ -323,10 +323,21 @@ if (typeof module !== 'undefined')
   }
 
 // Reconstruct a hero decision without keeping duplicate snapshots of every street.
-function replayDecision(source, index, num) {
+function handFrame(source, index, num = source.num) {
   const t = structuredClone(source)
-  if (source.log[index]?.i !== 0) throw Error('Not a hero decision')
-  for (let key of ['net', 'pots', 'winners', 'show', 'star']) delete t[key]
+  if (!Number.isInteger(index) || index < 0 || index > source.log.length) throw Error('Invalid frame')
+  for (let key of [
+    'net',
+    'pots',
+    'winners',
+    'show',
+    'star',
+    'completedAt',
+    'draft',
+    'hinted',
+    'sourceStep',
+  ])
+    delete t[key]
   t.num = num
   t.log = []
   t.done = false
@@ -358,7 +369,13 @@ function replayDecision(source, index, num) {
     if (a.i !== t.turn || a.s !== t.street) throw Error('Replay diverged')
     act(t, a.action, a.amount)
   }
-  if (t.done || t.turn !== 0) throw Error('Replay diverged')
   return t
 }
-if (typeof module !== 'undefined') module.exports.replayDecision = replayDecision
+function replayDecision(source, index, num) {
+  if (source.log[index]?.i !== 0) throw Error('Not a hero decision')
+  const t = handFrame(source, index, num)
+  if (t.done || t.turn !== 0) throw Error('Replay diverged')
+  t.sourceStep = index
+  return t
+}
+if (typeof module !== 'undefined') Object.assign(module.exports, { handFrame, replayDecision })
