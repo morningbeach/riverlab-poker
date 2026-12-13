@@ -84,7 +84,18 @@ function createTrainer(Drill, street) {
     revealRows()
     return flush()
   }
-  const data = (row, preview) => answerJournal(dbName, row, preview)
+  const originals = () => answerJournal(dbName, null, true)
+  const data = async (row, preview) => {
+    const result = await answerJournal(dbName, row, preview)
+    if (row) return result
+    try {
+      return Restore.combine(street, result, await Restore.state())
+    } catch (error) {
+      if (preview || loaded || backingUp) throw error
+      warning = '匯入批次讀取失敗，目前僅顯示本機原始作答。'
+      return result
+    }
+  }
   async function load() {
     if (loaded) return
     if (!pending)
@@ -308,6 +319,7 @@ function createTrainer(Drill, street) {
    <div class="drBackup">
      ${btn('dr.backup', backingUp ? '正在準備…' : '四街一鍵備份', 'secondary', '', backingUp ? 'disabled' : '')}
      ${btn('preview', '預覽備份', 'secondary')}
+     ${btn('importHistory', '匯入紀錄', 'secondary')}
      <small role="status">${backupNote || '包含四街所有可讀作答與本頁待補存手牌，不受上方篩選影響。'}</small>
    </div>
    ${mistakes ? `<div class="drBatch">${btn('dr.batch', '連續重練 ' + mistakes + ' 手', 'primary')}
@@ -743,7 +755,14 @@ function createTrainer(Drill, street) {
     }
   }
   const instance = {
-    validRow: Drill.valid,
+    validRow: Drill.valid, remix: Drill.remix, originals,
+    async reload() {
+      if (!loaded) return
+      const saved = await data()
+      allRows = restoreRows(saved.filter(Drill.valid))
+      revealRows()
+      offset = 0
+    },
     readForPreview: async () => (await data(null, true)).filter(Drill.valid).concat(unsaved),
     load, view, command, pause, snapshot, backupStreet, isSaving: () => saving,
     hasUnsaved: () => unsaved.length > 0, storeAnswer, flush,
@@ -754,7 +773,7 @@ function createTrainer(Drill, street) {
   }
   return instance
 }
-const riverlabVersion = '1.3.7'
+const riverlabVersion = '1.3.8'
 const streetNames = { push: '翻前', flop: '翻牌', turn: '轉牌', river: '河牌' }
 let backingUp = false, backupNote = ''
 // Keep arbitrary storage metadata, account and general-table state out of
@@ -906,6 +925,7 @@ async function showPreview(input) {
   if (!file) return
   const output = $('#previewResult')
   delete output.dataset.auditing
+  delete output.restorePlan
   const current = () => modal.open && $('#previewResult') === output && input.files[0] === file
   output.textContent = '正在比對本機紀錄…'
   try {
@@ -927,7 +947,7 @@ async function showPreview(input) {
 
 // Optional second pass over the file. Do not use any imported score for
 // learning, and yield between expensive flop solves so closing cancels.
-async function auditDrills(file, active = () => true, progress = () => {}) {
+async function auditDrills(file, active = () => true, progress = () => {}, accept) {
   const { legacy, ids, street } = backupShape(file)
   const report = {}
   const same = (a, b) => a === b || (Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-7)
@@ -954,6 +974,7 @@ async function auditDrills(file, active = () => true, progress = () => {}) {
           continue
         }
         if (row.status === 'unscored') {
+          if (accept) accept(id, row, Drill.unscored(t.grade(row.q, row.choice)))
           stats.unscored++
           continue
         }
@@ -961,8 +982,10 @@ async function auditDrills(file, active = () => true, progress = () => {}) {
         const agree = fresh.status !== 'unscored' && Array.isArray(row.ev) && row.ev.length === 2 &&
           ['loss', 'freq', 'frequency', 'gap'].every(key => same(fresh[key], row[key])) &&
           fresh.ev.every((v, index) => same(v, row.ev[index]))
-        if (agree) stats.match++
-        else stats.mismatch++
+        if (agree) {
+          accept?.(id, row, fresh)
+          stats.match++
+        } else stats.mismatch++
       } catch {
         stats.invalid++
       }
@@ -983,14 +1006,19 @@ async function showAudit() {
   try {
     const data = JSON.parse(await file.text())
     if (!current()) return
-    const report = await auditDrills(data, current, (street, n, total) => {
+    const plan = await Restore.inspect(data, current, (street, n, total) => {
       output.textContent = streetNames[street] + ' · 已核對 ' + n + ' / ' + total + ' 手，關閉即可取消。'
     })
-    if (!current() || !report) return
-    output.innerHTML = '<b>核對結果 · 沒有寫入資料</b>' +
+    if (!current() || !plan) return
+    const { report, count, issues } = plan
+    output.restorePlan = plan
+    const action = issues.length ? '<p role="alert">整批隔離，未匯入。' + issues.join('、') + '。</p>' :
+      count ? `<p>可新增 ${count} 手。原始紀錄保持不變，可撤回最新批次。請先關閉其他訓練分頁。</p>
+        ${btn('mergeDrills', '確認合併 ' + count + ' 手', 'primary wide')}` : '<p>沒有需要新增的作答。</p>'
+    output.innerHTML = '<b>核對結果 · 沒有寫入資料</b>' + action +
       Object.entries(report).map(([id, s]) => `<section><b>${streetNames[id]}</b>${!s ? ' · 缺少資料' :
         `<p>一致 ${s.match} · 不一致 ${s.mismatch} · 未評分 ${s.unscored} · 無法核對 ${s.invalid}</p>`}</section>`).join('') +
-      '<p>用各街 lp-1 模型核對兩個動作 EV、損失、頻率與求解差距，絕對容差 0.0000001。未核對題目來源或複習關聯。舊版評估器可能有差異。</p>' + sections
+      '<p>用各街 lp-1 模型核對兩個動作 EV、損失、頻率與求解差距，絕對容差 0.0000001。已檢查課程、重練與複習關聯。舊版評估器可能有差異。</p>' + sections
   } catch {
     if (current()) output.textContent = '無法核對這份檔案。未寫入任何資料。'
   } finally {

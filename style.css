@@ -3175,3 +3175,9 @@ nav button[data-do='nav:drill']:not(.selected) {
   .riverWorkshop p { font-size: 14px; }
   .riverWorkshop .secondary { min-height: 42px; }
 }
+
+.riverWorkshop .riverTransfer { border: 1px solid #476a5a; background: #152621; }
+.riverTransfer .coachActions { margin-top: 12px; }
+.riverTransfer .coachActions button { min-width: 100px; padding-inline: 10px; }
+#previewResult [role="alert"] { color: #ffcdad; }
+#previewResult > button { margin-block: 10px; }

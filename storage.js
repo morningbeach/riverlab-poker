@@ -476,16 +476,18 @@ function validBlind(r) {
     Array.isArray(r.hole) && r.hole.length === 2 && Array.isArray(r.board) && r.board.length === 5 &&
     new Set([...r.hole, ...r.board]).size === 7 && [...r.hole, ...r.board].every(c => Study.deck.includes(c))
 }
-function blindStats(rows) {
+function blindFirst(rows) {
   const seen = new Set(), first = []
   for (const row of rows) {
-    if (!validBlind(row) || row.retry) continue
+    if (!validBlind(row) || row.retry || row.at > Date.now()) continue
     const key = JSON.stringify([row.id, row.index])
     if (seen.has(key)) continue
     seen.add(key)
     first.push(row)
   }
-  const recent = first.slice(-100)
+  return first.slice(-100)
+}
+function blindStats(recent) {
   return [0, 1].map(range => {
     const set = recent.filter(r => r.range === range)
     const calls = set.filter(r => r.choice === 'call')

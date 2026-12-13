@@ -78,13 +78,14 @@ const Coach = (() => {
     if (issue) render()
     return !issue
   }
-  function begin(spot, blind) {
+  function begin(spot, blind, source = null) {
     const { street, role, ratio } = spot
     const q = trainer(street).deal(role, ratio)
     lesson = {
       schema: 1, id: Date.now().toString(36) + '-' + Math.floor(Math.random() * 2 ** 48).toString(36),
       street, role, ratio, q, index: 0, answered: false, blind,
       baseline: CoachPlan.baseline(journals(), spot),
+      ...(source && { source }),
     }
     rows = []
     screen = 'play'
@@ -241,6 +242,14 @@ const Coach = (() => {
       (row.status === 'unscored' ? '' : btn('coach.retry:' + index, '重練這手', 'primary'))
     return trainer(lesson.street).table({ q, row, index, blind, header, next })
   }
+  function sourceNote() {
+    const s = lesson.source
+    if (!s || lesson.street !== 'river' || lesson.role !== 'call' || s.ratio !== lesson.ratio ||
+        ![0, 1].includes(s.range) || !Number.isFinite(s.callEV)) return ''
+    return `<section class="coachQueue"><div><b>原牌試算 · GTO 未評分</b>
+      <p>${s.fromHistory ? '以最近一次同類失誤為例，' : ''}你選了${s.choice === 'call' ? '跟注' : '棄牌'}。假設 ${riverRanges[s.range].join('、')} 等權，跟注 EV ${fmt(s.callEV, ' BB')}，棄牌 EV 0。</p>
+      <p>新題沿用 BB 對 BTN 和 ${lesson.ratio * 100}% 底池，改用 river-lp-1 的全下範圍。下方只比較模型新題，不把原牌算進成績。</p></div></section>`
+  }
   function report() {
     const stats = CoachPlan.score(rows), prior = lesson.baseline
     const graded = rows.filter(r => StreetComparison.eligible(r, lesson.street, null, Date.now()))
@@ -259,6 +268,7 @@ const Coach = (() => {
     return `<div class="coachReport">
       <div class="coachLast"><h1>本組回顧</h1>${btn('coach.home', '我的教練', 'secondary')}</div>
       <p>${title(lesson)}　·　${lesson.blind ? '盲測' : '逐手練習'}</p>
+      ${sourceNote()}
       <div class="coachSplit"><section>
         <h2>${focus}</h2>
         ${worst ? `<p>${hand(worst.q)}　${trainer(lesson.street).labels(worst.q)[worst.choice]}，這手損失 ${fmt(worst.loss, ' BB')}。</p>` : ''}
@@ -300,7 +310,10 @@ const Coach = (() => {
     await dispatch('street:' + street)
     if (page !== 'drill' || Trainer !== t) return
     if (row) {
-      await t.command('open', String(journal(street).indexOf(row)))
+      // Re-reading a merged journal produces fresh objects for the same lesson.
+      const record = journal(street).findIndex(r => r.coachId === row.coachId && r.coachIndex === row.coachIndex)
+      if (record < 0) return toast('目前紀錄找不到這手，請重新整理後再試。')
+      await t.command('open', String(record))
       if (page === 'drill' && Trainer === t) await t.command('retry')
     } else {
       await t.command('progress')
@@ -362,6 +375,12 @@ const Coach = (() => {
         await target.command('open', String(journal(arg).indexOf(row)))
       }
       return
+    } else if (k === 'paired' && screen === 'home') {
+      if (!arg || ![0.5, 0.75, 1, 1.5].includes(arg.ratio) || !Number.isFinite(arg.callEV) ||
+          ![0, 1].includes(arg.range) || !['call', 'fold'].includes(arg.choice) || !current()) return
+      if (lesson && !complete()) return toast('已保留未完成的課程。請先完成或結束這組，再從原牌開課。')
+      if (riverTrainer.isSaving() || riverTrainer.hasUnsaved()) return toast('請先儲存河牌作答。')
+      begin({ street: 'river', role: 'call', ratio: arg.ratio }, arg.blind === true, arg)
     } else if (k === 'retest' && screen === 'home' && (!lesson || complete())) {
       const spot = CoachPlan.timeline(journals()).groups.find(s => spotKey(s) === arg)
       if (!spot || !current() || trainer(spot.street).isSaving() || trainer(spot.street).hasUnsaved()) return

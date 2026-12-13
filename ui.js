@@ -721,7 +721,9 @@ async function blindHistory(download = false) {
     const items = rows.map(r => JSON.stringify(r, fields))
     return downloadHands('riverlab-blind' + (complete ? '' : '-partial') + '.json', items)
   }
-  const groups = blindStats(rows)
+  const recent = blindFirst(rows), groups = blindStats(recent)
+  pairedRiver = null
+  const followUp = complete ? blindRecommendation(recent) : ''
   const { due, pending: waiting } = blindReviews(rows)
   blindPlan = complete ? due : []
   const reviewBox = complete && waiting ? `<section><b>間隔複習 · 排程中 ${waiting} 手</b>
@@ -731,6 +733,7 @@ async function blindHistory(download = false) {
     ${complete ? '' : '<b role="alert">讀取失敗，僅列本頁待存作答。</b>'}
     <p>共 ${rows.length} 次作答，含待存 ${pending} 次。以下取最近 ${groups[0].n + groups[1].n} 手不同原牌的首次盲練（最多 100 手），換範圍重試和重複作答不計。</p>
     ${reviewBox}
+    ${followUp}
     ${groups.map(({ n, calls, costlyCalls, costlyFolds }, i) => {
       const tip = costlyCalls > costlyFolds ? '先數能贏的組合，確認權益足以支付跟注。' :
         costlyFolds > costlyCalls ? '棄牌前先檢查是否低估了能贏或平手的組合。' : '比較兩種假設下的跟注門檻與權益。'
@@ -787,6 +790,48 @@ async function nextBlind() {
   }
 }
 const riverRanges = [['AA', 'KK', 'QQ'], ['AA', 'KK', 'QQ', 'AKs', 'AKo']]
+// Match position and exact sizing only. The real opponent's cards,
+// action, stack and range are never inputs to the new solver questions.
+let pairedRiver = null
+function riverMatch({ hero, opponent, before, call }) {
+  const ratio = call / (before - call)
+  return hero === 'BB' && opponent === 'BTN' && [0.5, 0.75, 1, 1.5].includes(ratio) ? ratio : null
+}
+function blindRecommendation(recent) {
+  const groups = new Map()
+  for (const r of recent) {
+    const ratio = riverMatch(r)
+    if (!ratio) continue
+    const key = ratio + '/' + r.range
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(r)
+  }
+  let pick
+  for (const set of groups.values()) {
+    for (const choice of ['call', 'fold']) {
+      const lower = r => r.choice === choice && (choice === 'call' ? r.callEV < -1e-7 : r.callEV > 1e-7)
+      const misses = set.filter(lower)
+      if (misses.length < 2 || !set.slice(-5).some(lower)) continue
+      const example = misses.at(-1)
+      if (!pick || misses.length > pick.count || (misses.length === pick.count && example.at > pick.example.at))
+        pick = { example, n: set.length, count: misses.length }
+    }
+  }
+  if (!pick) return ''
+  const { example, n, count } = pick
+  const action = example.choice === 'call' ? '跟注' : '棄牌'
+  return `<p>為什麼練這組？BB 對 BTN、下注 ${riverMatch(example) * 100}% 底池、假設 ${riverRanges[example.range].join('、')} 時，${n} 手首答有 ${count} 次選了 EV 較低的${action}。樣本僅供選題。</p>` +
+    riverTransfer(example, example.range, example.choice, example.callEV, true)
+}
+function riverTransfer(spot, range, choice, callEV, fromHistory = false) {
+  const ratio = riverMatch(spot)
+  if (!ratio) return `<p>原牌位置或下注比例不符合河牌模型。以下是獨立練習，不能直接對照。</p>
+    ${btn('riverCourse', '另練 BB 面對半池全下', 'secondary wide')}`
+  pairedRiver = { ratio, range, choice, callEV, fromHistory }
+  return `<section class="riverTransfer"><b>換新牌 · BB 對 BTN · ${ratio * 100}% 底池</b>
+    <p>位置與比例相同。新題設定 BTN 全下，雙方各 6 組牌，用 river-lp-1 求解。原牌的假設範圍與分數不會帶入模型。</p>
+    <div class="coachActions">${btn('paired:guide', '逐手練 5 手', 'primary')}${btn('paired:test', '盲測 5 手', 'secondary')}</div></section>`
+}
 function riverWorkshop(index, range, choice) {
   const reviewItem = blindRun?.plan?.[blindRun.i]
   const original = reviewItem?.original
@@ -809,11 +854,13 @@ function riverWorkshop(index, range, choice) {
   const last = run && number === size
   const next = run && answer ? btn('blindNext', last ? (original ? '完成 · 看盲練紀錄' : '完成 · 回原清單') : '下一手 →', 'primary wide') : ''
   const threshold = `跟注門檻 = ${call} ÷ (${before} + ${call}) = ${pct(call / total)}。`
-  let saved, feedback = ''
+  pairedRiver = null
+  let saved, feedback = '', transfer = ''
   const results = answer ? [range, 1 - range].map((r, i) => {
     const { n, wins, ties, losses, equity } = Study.river(hole, board, riverRanges[r], evaluate)
     const ev = equity * total - call
     const edge = (2 * wins + ties) * total - 2 * n * call
+    if (!i) transfer = riverTransfer(spot, range, choice, ev)
     if (run && !i) {
       const lower = choice === 'call' ? edge < 0 : edge > 0
       feedback = !edge ? '此假設下跟棄等值。' :
@@ -845,7 +892,7 @@ function riverWorkshop(index, range, choice) {
     ${run && answer ? `<b class="green">${feedback}</b><span>${original ? '首答 · ' + (original.choice === 'call' ? '跟注' : '棄牌') : '原牌動作 · ' + esc(reviewing.log[index].label)}　GTO 未評分</span>${next}<small id="blindSaved" role="status">儲存中…</small>` : ''}
     ${answer ? results + (original ? '' : btn(run ? cmd + '-' + (1 - range) : cmd, '換範圍再試', 'secondary wide')) : options + moves}
     <p>原牌 GTO 未評分。這裡只比較跟注與棄牌，不考慮加注。對手範圍是假設，扣除可見牌後逐組等權枚舉，EV 用完整權益計算。試算不計入成績。</p>
-    ${answer ? btn('riverCourse', '練 5 手新題 · BB 面對半池全下', 'primary wide') : ''}
+    ${transfer}
     ${original || (run && !answer) ? '' : btn('retry:' + index, '從原決策重打', 'secondary wide') +
       btn('summary', run ? '看原牌覆盤' : '回到覆盤', 'secondary wide')}
     ${run ? btn('close', original ? '結束複習' : '回到原清單', 'secondary wide') : ''}
@@ -947,10 +994,16 @@ async function dispatch(cmd, element) {
     return
   }
   switch (key) {
+    case 'importHistory':
+      return showImports()
+    case 'undoImport':
+      return applyImport({ revision: i }, true)
+    case 'mergeDrills':
+      return applyImport($('#previewResult')?.restorePlan, false)
     case 'audit':
       return showAudit()
     case 'preview':
-      return show('預覽備份', `<p>只在本機比對，不上傳、不匯入。選擇四街或單街 JSON。</p>
+      return show('預覽備份', `<p>選擇四街或單街 JSON。檔案只在本機處理，核對後按確認才會合併。</p>
         <input id="previewFile" type="file" accept=".json,application/json" aria-label="備份檔案">
         <div id="previewResult" role="status"></div>
         <p>依作答時間、題目、選擇和複習關聯比對。候選只檢查格式，未驗證分數。待處理含格式錯誤或課程題號衝突。未評分與原待存可能和其他項目重疊。</p>
@@ -1073,6 +1126,15 @@ async function dispatch(cmd, element) {
     case 'workshop': {
       const [index, range, choice] = arg.split('-')
       return riverWorkshop(+index, Number(range), choice)
+    }
+    case 'paired': {
+      if (!modal.open || !pairedRiver || !['test', 'guide'].includes(arg)) return
+      const source = pairedRiver
+      pairedRiver = null
+      modal.close()
+      await dispatch('nav:coach')
+      if (page === 'coach') return Coach.command('paired', { ...source, blind: arg === 'test' })
+      return
     }
     case 'riverCourse':
       modal.close()

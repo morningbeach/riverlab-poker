@@ -277,6 +277,11 @@ const Drill = (() => {
     }
   }
 
+  function reviewKey(r) {
+    return r.q.model === 'push-lp-1'
+      ? [r.at, r.q.role, r.q.depth, r.q.btn.flat().join(''), r.q.bb.flat().join(''), r.q.index].join('-')
+      : [r.at, r.q.role, r.q.board.join(''), r.q.index].join('-')
+  }
   // Rebuild from the append-only journal so no migration or second timer store is needed.
   function reviewState(rows, now, onFirst) {
     const waiting = new Map()
@@ -285,9 +290,7 @@ const Drill = (() => {
       const r = rows[i]
       if (r.status === 'unscored' || r.at > now) continue
       if (!r.retry && r.loss > 0) {
-        const key = r.q.model === 'push-lp-1'
-          ? [r.at, r.q.role, r.q.depth, r.q.btn.flat().join(''), r.q.bb.flat().join(''), r.q.index].join('-')
-          : [r.at, r.q.role, r.q.board.join(''), r.q.index].join('-')
+        const key = reviewKey(r)
         waiting.set(key, { key, q: r.q, stage: 0, count: 0, at: r.at + day })
       } else if (r.retry && r.reviewKey) {
         const item = waiting.get(r.reviewKey)
@@ -354,6 +357,6 @@ const Drill = (() => {
     const pair = (h) => h.map(swap)
     return { ...q, board: q.board.map(swap), btn: q.btn.map(pair), bb: q.bb.map(pair) }
   }
-  return { restore, unscored, sizeOf, deal, solve, analyze, grade, valid, weakness, trend, reviews, scenarios, remix }
+  return { restore, unscored, reviewKey, sizeOf, deal, solve, analyze, grade, valid, weakness, trend, reviews, scenarios, remix }
 })()
 if (typeof module !== 'undefined') module.exports = Drill

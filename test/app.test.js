@@ -111,6 +111,7 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
     warning: () => select('#storageWarning').textContent,
     preview: file => context.previewDrills(file),
     audit: (...args) => context.auditDrills(...args),
+    restore: vm.runInContext('Restore', context),
     dialog: () => select('#modal').innerHTML,
     inspect: (hand) => context.review(hand),
     html: () => select('#root').innerHTML,
@@ -662,17 +663,33 @@ function drillDB(abort = false) {
   const keyOf = (row, i) => keys.get(row) ?? i + 1
   const compare = (a, b) => typeof a !== typeof b ? (typeof a === 'number' ? -1 : 1)
     : a === b ? 0 : a < b ? -1 : 1
-  const journals = { 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops, 'riverlab-blind': blind }
+  let failPut = false
+  const imports = []
+  const journals = { 'riverlab-imports': imports, 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops, 'riverlab-blind': blind }
   return {
-    entries: river, pushes, turns, flops, blind, replays: general.replays,
+    entries: river, pushes, turns, flops, blind, imports, replays: general.replays,
+    failImport(value) { failPut = value },
     setAbort(value) { abort = value },
     open(name, version) {
       const entries = journals[name]
       if (!entries) return general.open(name, version)
       assert.equal(version, 1)
+      let cancelled = false, staged
       const tx = {
+        abort() { cancelled = true },
         objectStore() {
           return {
+            get(key) {
+              assert.equal(key, 'state')
+              const op = { result: structuredClone(imports[0]) }
+              queueMicrotask(() => op.onsuccess())
+              return op
+            },
+            put(value, key) {
+              assert.equal(key, 'state')
+              staged = structuredClone(value)
+              if (failPut) cancelled = true
+            },
             getAll() {
               const ordered = entries.map((r, i) => ({ r, key: keyOf(r, i) }))
                 .sort((a, b) => compare(a.key, b.key))
@@ -701,7 +718,11 @@ function drillDB(abort = false) {
       }
       queueMicrotask(() => {
         request.onsuccess()
-        queueMicrotask(() => (abort ? tx.onabort() : tx.oncomplete?.()))
+        queueMicrotask(() => {
+          if (abort || cancelled) return tx.onabort()
+          if (staged) imports[0] = staged
+          tx.oncomplete?.()
+        })
       })
       return request
     },
@@ -2799,4 +2820,219 @@ test('audit recomputes all four model grades, rejects changed numbers and leaves
   assert.equal(await ui.audit(file, () => false), null)
   await assert.rejects(ui.audit({ ...file, schemaVersion: 2 }))
   assert.equal(db.entries.length + db.pushes.length + db.flops.length + db.turns.length, 0)
+})
+
+function buttonRiver(size) {
+  const { deal, act } = require('../engine')
+  const t = deal(2, 18, 100, 4, 'Ts Th 2h 4d 6c 8s 9d'.split(' '))
+  for (const a of ['fold','fold','fold','call','fold','call','call','call','call','call','call'])
+    act(t, a)
+  act(t, 'raise', size)
+  act(t, 'call')
+  return t
+}
+test('river transfer matches both seats and exact size, hides the assumption during a blind and keeps model results separate', async () => {
+  const db = drillDB(), store = new Map(), ui = app(store, db)
+  for (const hand of [headsUpRiver(), buttonRiver(2)]) {
+    ui.inspect(hand)
+    await ui.send('workshop:' + (hand.log.length - 1) + '-0-call')
+    assert.doesNotMatch(ui.dialog(), /paired:/)
+    assert.match(ui.dialog(), /獨立練習/)
+  }
+  ui.inspect(buttonRiver(2.5))
+  await ui.send('workshop:12-0-call')
+  assert.match(ui.dialog(), /BB 對 BTN · 100%/)
+  await ui.send('paired:test')
+  for (let i = 0; i < 5; i++) {
+    assert.doesNotMatch(ui.html(), /原牌試算|AA、KK、QQ|跟注 EV/)
+    await ui.send('coach.answer:1')
+    await ui.send('coach.next')
+  }
+  assert.match(ui.html(), /原牌試算 · GTO 未評分/)
+  assert.match(ui.html(), /等權，跟注 EV -2\.5 BB/)
+  assert.equal(db.blind.length, 0)
+  assert.equal(db.entries.length, 5)
+  assert.ok(db.entries.every(r => r.blind && !r.retry && r.q.role === 'call' && r.q.bet === r.q.pot && !r.source))
+  await ui.send('coach.retry:0')
+  await ui.send('dr.answer:0')
+  assert.equal(db.entries[5].retryOf, db.entries[0].at)
+})
+
+function backupFixture(streets) {
+  const file = { format: 'riverlab-drills', schemaVersion: 1, complete: true, total: 0, streets: {} }
+  for (const id of ['river','turn','push','flop']) {
+    const rows = streets[id] || []
+    file.total += rows.length
+    file.streets[id] = { rows, model: id + '-lp-1', count: rows.length, skipped: 0, pending: 0,
+      unscored: rows.filter(r => r.status === 'unscored').length, readStatus: 'ok' }
+  }
+  return file
+}
+function importRow(D, at, extra = {}) {
+  return { ...D.grade(D.deal('bet'), 1), at, mode: 'mix', retry: false, ...extra }
+}
+test('import: atomic rollback, four-street reload, no duplicate, original records survive undo and subsequent practice', async () => {
+  const db = drillDB(), ui = app(new Map(), db), D = require('../drill')
+  const at = Date.now() - 50000
+  const original = importRow(D, at)
+  db.entries.push(original)
+  const river = Array.from({ length: 28 }, (_,i) => importRow(D, at + i + 1))
+  const file = backupFixture({ river: [original, ...river], turn: [importRow(require('../turn'), at)],
+    push: [importRow(require('../push'), at)], flop: [importRow(require('../turn').Flop, at)] })
+  file.streets.river.rows[1].privateField = 'not-for-import'
+  file.streets.river.rows[1].q.email = 'not-for-import'
+  const plan = await ui.restore.inspect(file)
+  assert.deepEqual([...plan.issues], [])
+  assert.equal(plan.count, 31)
+  assert.equal(db.imports.length, 0)
+  db.failImport(true)
+  await assert.rejects(ui.restore.commit(plan))
+  assert.equal(db.imports.length, 0)
+  db.failImport(false)
+  await ui.restore.commit(plan)
+  await assert.rejects(ui.restore.commit(plan))
+  assert.doesNotMatch(JSON.stringify(db.imports), /not-for-import/)
+  const restored = app(new Map(), db)
+  const second = await restored.restore.inspect(file)
+  assert.equal(second.count, 0)
+  assert.equal(second.issues.length, 0)
+  await restored.send('street:river')
+  await restored.send('dr.history')
+  const saved = await restored.download('dr.backup')
+  assert.equal(saved.total, 32)
+  assert.deepEqual(saved.streets.river.rows.map(r => r.at), [original, ...river].reverse().map(r => r.at))
+  assert.deepEqual(db.entries, [original])
+  await restored.send('dr.train')
+  await restored.send('dr.answer:0')
+  const later = structuredClone(db.entries)
+  assert.equal(later.length, 2)
+  await restored.restore.commit(second, true)
+  assert.deepEqual(db.entries, later)
+  const undone = app(new Map(), db)
+  await undone.send('street:river')
+  await undone.send('dr.history')
+  assert.equal((await undone.download('dr.backup')).total, 2)
+})
+test('import: incomplete blind, mixed street, conflicting answer, bad model and missing retry parent quarantine the whole file', async () => {
+  const db = drillDB(), ui = app(new Map(), db), D = require('../drill')
+  const at = Date.now() - 60000
+  const group = { mode: 'coach', coachId: 'abc-123', blind: true, coachIndex: 0 }
+  const row = importRow(D, at, group)
+  const conflict = { ...D.grade(row.q, 0), ...group, retry: false, at }
+  const file = backupFixture({
+    river: [row, conflict, importRow(D, at + 3, {mode: 'manual', retry: true, retryOf: at - 1}),
+      { q: { model: 'unknown' } }],
+    turn: [importRow(require('../turn'), at + 1, { ...group, coachIndex: 1 })],
+  })
+  const plan = await ui.restore.inspect(file)
+  for (const text of ['同課混用', '盲測未完成', '同題紀錄衝突', '未知模型', '重練來源'])
+    assert.ok(plan.issues.some(s => s.includes(text)), text)
+  await assert.rejects(ui.restore.commit(plan))
+  assert.equal(db.imports.length, 0)
+})
+test('import: delayed review must match the original, due time, stage and exact suit permutation', async () => {
+  const D = require('../drill'), db = drillDB(), ui = app(new Map(), db)
+  const at = Date.now() - 3 * 86400000
+  let row
+  for (let i = 0; i < 200 && !row?.loss; i++) row = importRow(D, at)
+  assert.ok(row.loss > 0)
+  const due = { ...D.grade(D.remix(row.q, 0), 0), at: at + 86400000, mode: 'delayed',
+    retry: true, reviewStage: 1, reviewKey: D.reviewKey(row) }
+  const manual = { ...D.grade(row.q, 0), at: at + 1, mode: 'manual', retry: true, retryOf: at }
+  for (const changed of [{ reviewStage: 2 }, { at: at + 1 }, { reviewKey: 'wrong' }, { q: D.remix(row.q, 1) }]) {
+    const bad = await ui.restore.inspect([{...due,...changed}, manual, row])
+    assert.ok(bad.issues.length)
+  }
+  const plan = await ui.restore.inspect([due, manual, row])
+  assert.deepEqual([...plan.issues], [])
+  await ui.restore.commit(plan)
+  const next = app(new Map(), db)
+  await next.send('street:river')
+  await next.send('dr.history')
+  const rows = await next.drillDownload()
+  assert.equal(rows.length, 3)
+  assert.deepEqual(D.reviews(rows), D.reviews([due, manual, row]))
+  assert.deepEqual(D.trend(rows, 7), D.trend([due, manual, row], 7))
+})
+
+test('import: completed course can be restored but cannot fill in an open blind lesson or publish after another tab writes', async () => {
+  const store = new Map(), db = drillDB(), ui = app(store, db)
+  const src = app(new Map(), drillDB()), now = Date.now() - 100000
+  await src.send('nav:coach')
+  await completeCoachBlock(src, 'coach.blind:river', now)
+  await src.send('street:river')
+  await src.send('dr.history')
+  const file = await src.download('dr.backup')
+  const before = await ui.restore.inspect(file)
+  assert.equal(before.count, 5)
+  assert.deepEqual([...before.issues], [])
+  await ui.send('nav:coach')
+  await ui.send('coach.blind:river')
+  const saved = store.get('riverlab-coach-1')
+  const replacement = structuredClone(file)
+  replacement.streets.river.rows.forEach(r => r.coachId = JSON.parse(saved).id)
+  const bad = await ui.restore.inspect(replacement)
+  assert.ok(bad.issues.some(s => s.includes('進行中')))
+  await assert.rejects(ui.restore.commit(bad))
+  assert.equal(store.get('riverlab-coach-1'), saved)
+  await ui.send('coach.answer:1')
+  await assert.rejects(ui.restore.commit(before))
+  const ok = await ui.restore.inspect(file)
+  await ui.restore.commit(ok)
+  const reloaded = app(store, db)
+  await reloaded.send('nav:coach')
+  await reloaded.send('coach.resume')
+  assert.doesNotMatch(reloaded.html(), /課程和作答紀錄不一致|drFeedback/)
+  await reloaded.send('street:river')
+  await reloaded.send('dr.history')
+  assert.equal((await reloaded.drillDownload()).length, 5)
+  assert.equal((await reloaded.download('dr.backup')).total, 6)
+})
+
+test('river transfer recommendations require repeated first misses within one exact size and assumption', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  const t = buttonRiver(2.5)
+  const r = { model: 'river-range-1', status: 'unscored', at: Date.now() - 5000,
+    index: 12, hero: 'BB', opponent: 'BTN', before: 5, call: 2.5, board: t.board,
+    hole: t.p[0].hole, range: 0, choice: 'call', retry: false, callEV: -2.5 }
+  const append = (i, more = {}) => db.blind.push({ ...r, id: [i,1,1,i], ...more })
+  append(1)
+  append(1)
+  append(2, { retry: true })
+  append(3, { range: 1 })
+  append(4, { before: 7.5 })
+  append(5, { hero: 'SB' })
+  await ui.send('blindHistory')
+  assert.doesNotMatch(ui.dialog(), /paired:guide/)
+  append(6)
+  await ui.send('blindHistory')
+  assert.match(ui.dialog(), /2 手首答有 2 次/)
+  assert.match(ui.dialog(), /paired:guide/)
+  for (let i = 7; i < 12; i++) append(i, { choice: 'fold' })
+  await ui.send('blindHistory')
+  assert.doesNotMatch(ui.dialog(), /paired:guide/)
+})
+
+test('import: undo affects only the last batch, keeps unscored rows isolated and rejects a stale undo', async () => {
+  const db = drillDB(), ui = app(new Map(), db), D = require('../drill')
+  const a = D.unscored(importRow(D, Date.now() - 100))
+  const b = importRow(D, Date.now() - 80)
+  const first = await ui.restore.commit(await ui.restore.inspect([a]))
+  const second = await ui.restore.commit(await ui.restore.inspect([a,b]))
+  assert.equal(second.batches[1].count, 1)
+  await assert.rejects(ui.restore.commit(first, true))
+  db.failImport(true)
+  await assert.rejects(ui.restore.commit(second, true))
+  assert.equal(db.imports[0].batches.length, 2)
+  db.failImport(false)
+  await ui.restore.commit(second, true)
+  const restored = app(new Map(), db)
+  await restored.send('street:river')
+  await restored.send('dr.history')
+  const file = await restored.download('dr.backup')
+  assert.equal(file.total, 1)
+  assert.equal(file.unscored, 1)
+  assert.equal(file.streets.river.rows[0].loss, null)
+  assert.equal(file.streets.river.rows[0].at, a.at)
+  assert.equal(db.entries.length, 0)
 })

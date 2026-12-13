@@ -17,6 +17,7 @@ const files = {
   '/coach-plan.js': 'coach-plan.js',
   '/coach.js': 'coach.js',
   '/feedback.js': 'feedback.js',
+  '/restore.js': 'restore.js',
   '/trainer.js': 'trainer.js',
   '/ui.js': 'ui.js',
   '/storage.js': 'storage.js',
