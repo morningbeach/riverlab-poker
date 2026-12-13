@@ -1,0 +1,14 @@
+{
+  "name": "riverlab-poker",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.js --open",
+    "test": "node --test",
+    "build": "node build.js"
+  }
+}

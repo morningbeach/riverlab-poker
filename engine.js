@@ -1,166 +1,354 @@
 // Monetary units are BB. Every chip is worth 0.5 BB.
-const RANKS='23456789TJQKA', SUITS='shdc', DECK=[...RANKS].flatMap(r=>[...SUITS].map(s=>r+s))
-const rank=c=>RANKS.indexOf(c[0])+2
-const streets=['翻牌前','翻牌','轉牌','河牌']
-const hands=['高牌','一對','兩對','三條','順子','同花','葫蘆','四條','同花順']
-const seats=['你','Milo','Kira','Atlas','Nova','Rio']
-const positions=['BTN','SB','BB','UTG','HJ','CO']
-function shuffle(a){
- for(let i=a.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}
- return a
+const RANKS = '23456789TJQKA',
+  SUITS = 'shdc',
+  DECK = [...RANKS].flatMap((r) => [...SUITS].map((s) => r + s))
+const rank = (c) => RANKS.indexOf(c[0]) + 2
+const streets = ['翻牌前', '翻牌', '轉牌', '河牌']
+const hands = ['高牌', '一對', '兩對', '三條', '順子', '同花', '葫蘆', '四條', '同花順']
+const seats = ['你', 'Milo', 'Kira', 'Atlas', 'Nova', 'Rio']
+const positions = ['BTN', 'SB', 'BB', 'UTG', 'HJ', 'CO']
+function shuffle(a) {
+  for (let i = a.length - 1; i > 0; i--) {
+    let j = Math.floor(Math.random() * (i + 1))
+    ;[a[i], a[j]] = [a[j], a[i]]
+  }
+  return a
 }
 // Compare the best five directly. Each kicker takes one base-15 digit.
-function evaluate(cards){
- let counts=Array(15).fill(0),suits={s:[],h:[],d:[],c:[]}
- for(let c of cards){counts[rank(c)]++;suits[c[1]].push(rank(c))}
- let values=[],pairs=[],sets=[],quads=[]
- for(let v=14;v>=2;v--){
- if(counts[v])values.push(v)
- if(counts[v]>=2)pairs.push(v)
- if(counts[v]>=3)sets.push(v)
- if(counts[v]===4)quads.push(v)
- }
- function straight(vs){let run=0; for(let n=14;n>=1;n--){run=vs.includes(n===1?14:n)?run+1:0;if(run===5)return n+4}return 0}
- function score(type,...k){let value=type;for(let n=0;n<5;n++)value=value*15+(k[n]||0);return value}
- let flush=Object.values(suits).find(s=>s.length>=5)
- if(flush&&straight(flush))return score(8,straight(flush))
- if(quads.length)return score(7,quads[0],values.find(v=>v!==quads[0]))
- if(sets.length&&pairs.length>1)return score(6,sets[0],pairs.find(v=>v!==sets[0]))
- if(flush)return score(5,...flush.sort((a,b)=>b-a))
- if(straight(values))return score(4,straight(values))
- if(sets.length)return score(3,sets[0],...values.filter(v=>v!==sets[0]))
- if(pairs.length>=2)return score(2,pairs[0],pairs[1],values.find(v=>v!==pairs[0]&&v!==pairs[1]))
- if(pairs.length)return score(1,pairs[0],...values.filter(v=>v!==pairs[0]))
- return score(0,...values)
+function evaluate(cards) {
+  let counts = Array(15).fill(0),
+    suits = { s: [], h: [], d: [], c: [] }
+  for (let c of cards) {
+    counts[rank(c)]++
+    suits[c[1]].push(rank(c))
+  }
+  let values = [],
+    pairs = [],
+    sets = [],
+    quads = []
+  for (let v = 14; v >= 2; v--) {
+    if (counts[v]) values.push(v)
+    if (counts[v] >= 2) pairs.push(v)
+    if (counts[v] >= 3) sets.push(v)
+    if (counts[v] === 4) quads.push(v)
+  }
+  function straight(vs) {
+    let run = 0
+    for (let n = 14; n >= 1; n--) {
+      run = vs.includes(n === 1 ? 14 : n) ? run + 1 : 0
+      if (run === 5) return n + 4
+    }
+    return 0
+  }
+  function score(type, ...k) {
+    let value = type
+    for (let n = 0; n < 5; n++) value = value * 15 + (k[n] || 0)
+    return value
+  }
+  let flush = Object.values(suits).find((s) => s.length >= 5)
+  if (flush && straight(flush)) return score(8, straight(flush))
+  if (quads.length)
+    return score(
+      7,
+      quads[0],
+      values.find((v) => v !== quads[0]),
+    )
+  if (sets.length && pairs.length > 1)
+    return score(
+      6,
+      sets[0],
+      pairs.find((v) => v !== sets[0]),
+    )
+  if (flush) return score(5, ...flush.sort((a, b) => b - a))
+  if (straight(values)) return score(4, straight(values))
+  if (sets.length) return score(3, sets[0], ...values.filter((v) => v !== sets[0]))
+  if (pairs.length >= 2)
+    return score(
+      2,
+      pairs[0],
+      pairs[1],
+      values.find((v) => v !== pairs[0] && v !== pairs[1]),
+    )
+  if (pairs.length) return score(1, pairs[0], ...values.filter((v) => v !== pairs[0]))
+  return score(0, ...values)
 }
-const category=cards=>Math.floor(evaluate(cards)/15**5)
-function equity(hole,board,opponents=1,trials=700){
- const deck=DECK.filter(c=>!hole.includes(c)&&!board.includes(c))
- let wins=0
- for(let n=0;n<trials;n++){
- let count=5-board.length
- for(let i=0;i<count+opponents*2;i++){
- const j=i+Math.floor(Math.random()*(deck.length-i));[deck[i],deck[j]]=[deck[j],deck[i]]
- }
- const run=board.concat(deck.slice(0,count)),hero=evaluate(run.concat(hole))
- let split=1
- for(let i=0;i<opponents;i++){
- let k=count+2*i,opp=evaluate(run.concat(deck[k],deck[k+1]))
- if(opp>hero){split=0;break}
- if(opp===hero)split++
- }
- if(split)wins+=1/split
- }
- return wins/trials
+const category = (cards) => Math.floor(evaluate(cards) / 15 ** 5)
+function equity(hole, board, opponents = 1, trials = 700) {
+  const deck = DECK.filter((c) => !hole.includes(c) && !board.includes(c))
+  let wins = 0
+  for (let n = 0; n < trials; n++) {
+    let count = 5 - board.length
+    for (let i = 0; i < count + opponents * 2; i++) {
+      const j = i + Math.floor(Math.random() * (deck.length - i))
+      ;[deck[i], deck[j]] = [deck[j], deck[i]]
+    }
+    const run = board.concat(deck.slice(0, count)),
+      hero = evaluate(run.concat(hole))
+    let split = 1
+    for (let i = 0; i < opponents; i++) {
+      let k = count + 2 * i,
+        opp = evaluate(run.concat(deck[k], deck[k + 1]))
+      if (opp > hero) {
+        split = 0
+        break
+      }
+      if (opp === hero) split++
+    }
+    if (split) wins += 1 / split
+  }
+  return wins / trials
 }
-const live=t=>t.p.filter(p=>!p.fold)
-const pot=t=>t.p.reduce((sum,p)=>sum+p.total,0)
-const pos=(t,i)=>positions[(i-t.btn+6)%6]
-const half=n=>Math.round(n*2)/2
-function limits(t){
- let p=t.p[t.turn],max=p.bet+p.stack,call=Math.min(p.stack,t.price-p.bet)
- let eligible=t.p.reduce((v,q)=>v+Math.min(p.total+call,q.total),0)
- return {call,max,min:Math.min(max,t.price+t.increment),odds:call?call/(eligible+call):0,
- raise:max>t.price&&(p.at==null||t.price-p.at>=t.increment)&&live(t).some(q=>q!==p&&q.stack>0)}
+const live = (t) => t.p.filter((p) => !p.fold)
+const pot = (t) => t.p.reduce((sum, p) => sum + p.total, 0)
+const pos = (t, i) => positions[(i - t.btn + 6) % 6]
+const half = (n) => Math.round(n * 2) / 2
+function limits(t) {
+  let p = t.p[t.turn],
+    max = p.bet + p.stack,
+    call = Math.min(p.stack, t.price - p.bet)
+  let eligible = t.p.reduce((v, q) => v + Math.min(p.total + call, q.total), 0)
+  return {
+    call,
+    max,
+    min: Math.min(max, t.price + t.increment),
+    odds: call ? call / (eligible + call) : 0,
+    raise:
+      max > t.price &&
+      (p.at == null || t.price - p.at >= t.increment) &&
+      live(t).some((q) => q !== p && q.stack > 0),
+  }
 }
-function settle(t){
- let alive=live(t),levels=[...new Set(t.p.map(p=>p.total))].sort((a,b)=>a-b),last=0
- t.p.forEach(p=>p.win=0)
- t.pots=[]
- for(let level of levels){
- let contributors=t.p.filter(p=>p.total>=level),chips=(level-last)*contributors.length
- last=level
- if(!chips)continue
- let eligible=contributors.filter(p=>!p.fold)
- if(!eligible.length)eligible=alive
- let best=Math.max(...eligible.map(p=>evaluate([...p.hole,...t.board])))
- let winners=eligible.filter(p=>evaluate([...p.hole,...t.board])===best).sort((a,b)=>(a.id-t.btn+5)%6-(b.id-t.btn+5)%6)
- let units=chips*2
- winners.forEach((w,i)=>w.win+=(Math.floor(units/winners.length)+(i<units%winners.length?1:0))/2)
- t.pots.push({chips,winners:winners.map(w=>w.id),refund:contributors.length===1})
- }
- t.done=true;t.show=alive.length>1
- t.p.forEach(p=>p.stack+=p.win)
- t.net=t.p[0].stack-t.p[0].initial
- t.winners=[...new Set(t.pots.filter(x=>!x.refund).flatMap(x=>x.winners))]
+function settle(t) {
+  let alive = live(t),
+    levels = [...new Set(t.p.map((p) => p.total))].sort((a, b) => a - b),
+    last = 0
+  t.p.forEach((p) => (p.win = 0))
+  t.pots = []
+  for (let level of levels) {
+    let contributors = t.p.filter((p) => p.total >= level),
+      chips = (level - last) * contributors.length
+    last = level
+    if (!chips) continue
+    let eligible = contributors.filter((p) => !p.fold)
+    if (!eligible.length) eligible = alive
+    let best = Math.max(...eligible.map((p) => evaluate([...p.hole, ...t.board])))
+    let winners = eligible
+      .filter((p) => evaluate([...p.hole, ...t.board]) === best)
+      .sort((a, b) => ((a.id - t.btn + 5) % 6) - ((b.id - t.btn + 5) % 6))
+    let units = chips * 2
+    winners.forEach(
+      (w, i) =>
+        (w.win += (Math.floor(units / winners.length) + (i < units % winners.length ? 1 : 0)) / 2),
+    )
+    t.pots.push({ chips, winners: winners.map((w) => w.id), refund: contributors.length === 1 })
+  }
+  t.done = true
+  t.show = alive.length > 1
+  t.p.forEach((p) => (p.stack += p.win))
+  t.net = t.p[0].stack - t.p[0].initial
+  t.winners = [...new Set(t.pots.filter((x) => !x.refund).flatMap((x) => x.winners))]
 }
 // Advance only to a legal decision. A short all-in need not reopen raising.
-function advance(t){
- while(!t.done){
- let active=live(t),able=active.filter(p=>p.stack>0)
- if(active.length===1)return settle(t)
- for(let n=0;n<6;n++){
- t.turn=(t.turn+1)%6
- let p=t.p[t.turn]
- if(!p.fold&&p.stack&&(p.bet<t.price||(p.at==null&&able.length>1)))return
- }
- if(t.street===3)return settle(t)
- t.street++;t.turn=t.btn;t.price=0;t.increment=1
- t.board.push(...t.deck.splice(0,t.street===1?3:1))
- t.p.forEach(p=>{p.bet=0;p.at=null;p.action=p.fold?'棄牌':p.stack?'':'全下'})
- }
+function advance(t) {
+  while (!t.done) {
+    let active = live(t),
+      able = active.filter((p) => p.stack > 0)
+    if (active.length === 1) return settle(t)
+    for (let n = 0; n < 6; n++) {
+      t.turn = (t.turn + 1) % 6
+      let p = t.p[t.turn]
+      if (!p.fold && p.stack && (p.bet < t.price || (p.at == null && able.length > 1))) return
+    }
+    if (t.street === 3) return settle(t)
+    t.street++
+    t.turn = t.btn
+    t.price = 0
+    t.increment = 1
+    t.board.push(...t.deck.splice(0, t.street === 1 ? 3 : 1))
+    t.p.forEach((p) => {
+      p.bet = 0
+      p.at = null
+      p.action = p.fold ? '棄牌' : p.stack ? '' : '全下'
+    })
+  }
 }
-function pay(p,n){p.bet+=n;p.total+=n;p.stack-=n}
-function act(t,action,to){
- if(t.done)throw Error('Hand complete')
- let i=t.turn,p=t.p[i],l=limits(t),before=pot(t),amount=0,label
- if(action==='fold'){p.fold=true;label='棄牌'}
- else if(action==='call'){amount=l.call;pay(p,amount);label=amount?'跟注':'過牌'}
- else if(action==='raise'&&l.raise&&to>=l.min&&to<=l.max&&half(to)===to){
- label=t.price?'加注至':'下注';amount=to;pay(p,to-p.bet)
- t.increment=Math.max(t.increment,to-t.price);t.price=to
- }else throw Error('Illegal action')
- if(!p.stack)label=action==='call'?'跟注全下':'全下至'
- p.at=t.price;p.action=label+(amount?' '+amount:'')
- t.log.push({i,s:t.street,action,label,amount,before,call:l.call,odds:l.odds})
- advance(t)
+function pay(p, n) {
+  p.bet += n
+  p.total += n
+  p.stack -= n
 }
-function deal(id,num=1,depth=100,btn=0,preset){
- const deck=shuffle(DECK.filter(c=>!preset?.includes(c)))
- let t={id,num,depth,btn,price:1,increment:1,street:0,board:[],deck,turn:(btn+2)%6,log:[],done:false,
- p:seats.map((_,i)=>{const stack=preset||!i?depth:half(depth*(0.5+Math.random()))
- return {id:i,hole:i===0&&preset?preset.slice(0,2):deck.splice(0,2),stack,initial:stack,bet:0,total:0,action:'',at:null,fold:false}})}
- if(preset)deck.unshift(...preset.slice(2))
- for(let n=1;n<=2;n++){let p=t.p[(btn+n)%6];pay(p,n/2);p.action=n===1?'小盲':'大盲'}
- advance(t)
- return t
+function act(t, action, to) {
+  if (t.done) throw Error('Hand complete')
+  let i = t.turn,
+    p = t.p[i],
+    l = limits(t),
+    before = pot(t),
+    amount = 0,
+    label
+  if (action === 'fold') {
+    p.fold = true
+    label = '棄牌'
+  } else if (action === 'call') {
+    amount = l.call
+    pay(p, amount)
+    label = amount ? '跟注' : '過牌'
+  } else if (action === 'raise' && l.raise && to >= l.min && to <= l.max && half(to) === to) {
+    label = t.price ? '加注至' : '下注'
+    amount = to
+    pay(p, to - p.bet)
+    t.increment = Math.max(t.increment, to - t.price)
+    t.price = to
+  } else throw Error('Illegal action')
+  if (!p.stack) label = action === 'call' ? '跟注全下' : '全下至'
+  p.at = t.price
+  p.action = label + (amount ? ' ' + amount : '')
+  t.log.push({ i, s: t.street, action, label, amount, before, call: l.call, odds: l.odds })
+  advance(t)
+}
+function deal(id, num = 1, depth = 100, btn = 0, preset) {
+  const deck = shuffle(DECK.filter((c) => !preset?.includes(c)))
+  let t = {
+    id,
+    num,
+    depth,
+    btn,
+    price: 1,
+    increment: 1,
+    street: 0,
+    board: [],
+    deck,
+    turn: (btn + 2) % 6,
+    log: [],
+    done: false,
+    p: seats.map((_, i) => {
+      const stack = preset || !i ? depth : half(depth * (0.5 + Math.random()))
+      return {
+        id: i,
+        hole: i === 0 && preset ? preset.slice(0, 2) : deck.splice(0, 2),
+        stack,
+        initial: stack,
+        bet: 0,
+        total: 0,
+        action: '',
+        at: null,
+        fold: false,
+      }
+    }),
+  }
+  if (preset) deck.unshift(...preset.slice(2))
+  for (let n = 1; n <= 2; n++) {
+    let p = t.p[(btn + n) % 6]
+    pay(p, n / 2)
+    p.action = n === 1 ? '小盲' : '大盲'
+  }
+  advance(t)
+  return t
 }
 // Each first hand is a playable exercise. Undealt cards and opponents remain random.
-function exercise(id){
- let hole=['As Qs Js 7d 2s','Kh Kd','9h 8h Th 7c 3d 2h','Ac Jd','6c 6d Qc 6h 4s'][id].split(' ')
- let t=deal(id,1,100,0,hole)
- const lines=[['f','r','c','c','f','c','x','b','f'],['f','f','r'],['f','f','r','c','f','c','x','b','c','c','x','b'],['r','f','c'],['f','r','f','c','f','c','x','b']]
- for(let step of lines[id]){
- if(step==='f')act(t,'fold')
- else if(step==='r'||step==='b')act(t,'raise',step==='r'?2.5:t.street===1?4:12)
- else act(t,'call')
- }
- t.exercise=true
- return t
+function exercise(id) {
+  let hole = ['As Qs Js 7d 2s', 'Kh Kd', '9h 8h Th 7c 3d 2h', 'Ac Jd', '6c 6d Qc 6h 4s'][id].split(' ')
+  let t = deal(id, 1, 100, 0, hole)
+  const lines = [
+    ['f', 'r', 'c', 'c', 'f', 'c', 'x', 'b', 'f'],
+    ['f', 'f', 'r'],
+    ['f', 'f', 'r', 'c', 'f', 'c', 'x', 'b', 'c', 'c', 'x', 'b'],
+    ['r', 'f', 'c'],
+    ['f', 'r', 'f', 'c', 'f', 'c', 'x', 'b'],
+  ]
+  for (let step of lines[id]) {
+    if (step === 'f') act(t, 'fold')
+    else if (step === 'r' || step === 'b') act(t, 'raise', step === 'r' ? 2.5 : t.street === 1 ? 4 : 12)
+    else act(t, 'call')
+  }
+  t.exercise = true
+  return t
 }
-function bot(t){
- let p=t.p[t.turn],{call,odds,raise,min,max}=limits(t),[a,b]=p.hole.map(rank).sort((a,b)=>b-a)
- let style=[0,-.05,.06,.01,-.09,.09][p.id]
- const noise=Math.random(),potSize=pot(t)
- let attack=false,defend=true,target
- if(!t.street){
- let value=a===b?.58+a*.03:(a+b)/32+(p.hole[0][1]===p.hole[1][1]?.075:0)+(a-b<=2?.05:0)
- let threshold=(t.price===1?.57:t.price<=4?.63:t.price<=12?.77:.89)+style
- if(['BTN','CO','BB'].includes(pos(t,p.id)))threshold-=.07
- defend=value+noise*.16>threshold
- attack=value+noise*.14>threshold+(t.price===1?.09:.18)&&noise<.94
- target=t.price===1?2.5+Math.max(0,potSize-1.5):t.price*3
- }else{
- let e=equity(p.hole,t.board,live(t).length-1,96)-style
- defend=e>odds+.07+Math.min(.2,call/potSize*.26)||noise<.045
- attack=(e>(call?.81:.58)&&noise<.73)||(noise<.085&&e<.38)
- target=t.price+(potSize+call)*[.33,.55,.75,1][Math.floor(Math.random()*4)]
- }
- if(raise&&attack)return act(t,'raise',Math.max(min,Math.min(max,half(target))))
- act(t,call&&!defend?'fold':'call')
+function bot(t) {
+  let p = t.p[t.turn],
+    { call, odds, raise, min, max } = limits(t),
+    [a, b] = p.hole.map(rank).sort((a, b) => b - a)
+  let style = [0, -0.05, 0.06, 0.01, -0.09, 0.09][p.id]
+  const noise = Math.random(),
+    potSize = pot(t)
+  let attack = false,
+    defend = true,
+    target
+  if (!t.street) {
+    let value =
+      a === b
+        ? 0.58 + a * 0.03
+        : (a + b) / 32 + (p.hole[0][1] === p.hole[1][1] ? 0.075 : 0) + (a - b <= 2 ? 0.05 : 0)
+    let threshold = (t.price === 1 ? 0.57 : t.price <= 4 ? 0.63 : t.price <= 12 ? 0.77 : 0.89) + style
+    if (['BTN', 'CO', 'BB'].includes(pos(t, p.id))) threshold -= 0.07
+    defend = value + noise * 0.16 > threshold
+    attack = value + noise * 0.14 > threshold + (t.price === 1 ? 0.09 : 0.18) && noise < 0.94
+    target = t.price === 1 ? 2.5 + Math.max(0, potSize - 1.5) : t.price * 3
+  } else {
+    let e = equity(p.hole, t.board, live(t).length - 1, 96) - style
+    defend = e > odds + 0.07 + Math.min(0.2, (call / potSize) * 0.26) || noise < 0.045
+    attack = (e > (call ? 0.81 : 0.58) && noise < 0.73) || (noise < 0.085 && e < 0.38)
+    target = t.price + (potSize + call) * [0.33, 0.55, 0.75, 1][Math.floor(Math.random() * 4)]
+  }
+  if (raise && attack) return act(t, 'raise', Math.max(min, Math.min(max, half(target))))
+  act(t, call && !defend ? 'fold' : 'call')
 }
-function untilHero(t){
- while(!t.done&&(t.turn!==0||t.p[0].fold))bot(t)
- return t
+function untilHero(t) {
+  while (!t.done && (t.turn !== 0 || t.p[0].fold)) bot(t)
+  return t
 }
-if(typeof module!=='undefined')module.exports={evaluate,category,equity,deal,act,exercise,limits,untilHero,settle,advance,pot,DECK}
+if (typeof module !== 'undefined')
+  module.exports = {
+    evaluate,
+    category,
+    equity,
+    deal,
+    act,
+    exercise,
+    limits,
+    untilHero,
+    settle,
+    advance,
+    pot,
+    DECK,
+  }
+
+// Reconstruct a hero decision without keeping duplicate snapshots of every street.
+function replayDecision(source, index, num) {
+  const t = structuredClone(source)
+  if (source.log[index]?.i !== 0) throw Error('Not a hero decision')
+  for (let key of ['net', 'pots', 'winners', 'show', 'star']) delete t[key]
+  t.num = num
+  t.log = []
+  t.done = false
+  t.street = 0
+  t.price = 1
+  t.increment = 1
+  t.deck = t.board.concat(t.deck)
+  t.board = []
+  t.turn = (t.btn + 2) % 6
+  t.replay = true
+  t.p = t.p.map(({ id, hole, initial }) => ({
+    id,
+    hole,
+    initial,
+    stack: initial,
+    total: 0,
+    bet: 0,
+    at: null,
+    fold: false,
+    action: '',
+  }))
+  for (let n = 1; n <= 2; n++) {
+    let p = t.p[(t.btn + n) % 6]
+    pay(p, n / 2)
+    p.action = n === 1 ? '小盲' : '大盲'
+  }
+  advance(t)
+  for (let a of source.log.slice(0, index)) {
+    if (a.i !== t.turn || a.s !== t.street) throw Error('Replay diverged')
+    act(t, a.action, a.amount)
+  }
+  if (t.done || t.turn !== 0) throw Error('Replay diverged')
+  return t
+}
+if (typeof module !== 'undefined') module.exports.replayDecision = replayDecision

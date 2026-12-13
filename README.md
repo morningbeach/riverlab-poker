@@ -1,2 +1,63 @@
-# riverlab-poker
-Riverlab ♠ 開源德州撲克訓練室 · 1–5 tables, local six-max NLHE simulation, hand review and optional ChatGPT coaching.
+# Riverlab ♠ 德州撲克訓練室
+
+[直接試玩](https://morningbeach.github.io/riverlab-poker/) · [下載完整原始碼](https://github.com/morningbeach/riverlab-poker/archive/refs/heads/main.zip) · [MIT License](LICENSE)
+
+六人桌無限注德州撲克，支援一到五桌同時練習，繁體中文介面。只有虛擬籌碼，沒有儲值、提領、真人賭局或外部牌桌連線。前端和本機服務都不需要安裝第三方套件。
+
+## 選擇版本
+
+| 功能 | 公開試玩 / 離線 HTML | 本機完整版 |
+| --- | --- | --- |
+| 五桌、練習、統計、重打 | 支援 | 支援 |
+| ChatGPT 網頁登入 | 無 | 支援本機回呼 |
+| GPT-6.3 Astra 逐手分析 | 無 | 依照登入後的模型清單及方案權限 |
+
+## 在 Mac 使用 ChatGPT 方案
+
+1. 安裝 [Node.js 22 或以上版本](https://nodejs.org/)，下載並解壓完整原始碼。Mac 可在專案目錄雙擊 `Start.command`。若系統限制雙擊，請在專案目錄執行 `npm start`。
+2. 前往 [本機訓練室](http://127.0.0.1:4873/)。點右上「登入」，選擇 **Continue with ChatGPT**，在 OpenAI 官方頁面選擇帳號與工作區並完成授權。
+3. 完成一手後點「覆盤」，確認模型名稱再送出。每次主動要求分析才會傳送這一手的牌面、位置、籌碼、行動和結果。可先使用本機數學提示，不消耗方案額度。
+4. 可從帳號選單登出。按 Ctrl+C 停止服務。埠號衝突時可用 `PORT=4874 npm start`。請一次只開一個本機服務。
+
+也可從終端機啟動，Windows / Linux 請自行開啟終端機列出的網址。
+
+```sh
+git clone https://github.com/morningbeach/riverlab-poker.git
+cd riverlab-poker
+npm start
+```
+
+### 登入與隱私
+
+本機版使用 [OpenAI 開源應用授權流程](https://developers.openai.com/siwc/token-sharing-open-source)，透過 OAuth PKCE、一次性 state、OIDC nonce 和簽章驗證。每台電腦生成獨立主機識別碼。只支援一個使用中的帳號。服務只監聽 127.0.0.1，僅供個人受信任的電腦使用。請勿轉發連接埠或部署此登入服務至公開主機。
+
+- 本機憑證位於 `~/.riverlab/session.json`，以作業系統檔案權限保護，沒有另外加密。請勿分享或提交。使用共用電腦前請登出。若撤銷失敗，請在 ChatGPT 設定中解除授權。
+- 從 [帳號模型清單](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) 選擇 GPT-6.3 Astra。模型未開放、授權不足或額度用盡時不會改用其他模型或 API 金鑰。實際可用性需以個人登入結果為準。
+- 各版本的訓練紀錄存在各自網址的瀏覽器儲存空間，沒有跨裝置同步。登出不會清除牌局。可在「手牌紀錄」匯出 JSON，清除網站資料可重設進度。避免同時開兩個相同網址的分頁操作。
+- 公開頁面與離線版皆不處理權杖。未使用分析追蹤或遠端字型。
+
+## 訓練方式
+
+- 預設五桌。第一手是固定訓練場景，對手底牌與後續牌隨機。下一手隨機發牌，輪替莊位。每手重置有效練習籌碼，對手起始籌碼會變動。盲注 0.5 / 1 BB，最小籌碼 0.5 BB，無抽水。
+- 可平鋪、聚焦、調整桌數與籌碼深度、切換四色牌、開啟自動切桌。其他桌會等你決策，不設倒數。平鋪可直接跟注、過牌或棄牌，點「加注」進入聚焦模式。
+- 支援短碼全下、邊池與平分底池。加注按鈕顯示本輪下注總額。百分比按補足跟注後的底池計算，加上本輪須跟到的金額。
+- 決策提示用 3,000 次蒙地卡羅模擬，估算對隨機牌的權益。跟注門檻以可爭取底池計算，假設之後無人再投入。模擬對手按手牌、位置、對手數與下注額採簡化策略，沒有訓練成 GTO 求解器。AI 也可能判斷錯誤。
+- 已完成的手牌可標記、逐街查看或重打某次決策。重打會佔用一張已結束的牌桌，保留已發牌和剩餘牌序，對手可重新決策。統計最近 500 手，包含首手指定行動及重打，因此不代表實戰勝率。
+
+| 快捷鍵 | 操作 |
+| --- | --- |
+| 1 至 5 | 切換到指定桌 |
+| G | 平鋪或聚焦 |
+| F / C / R | 棄牌、過牌或跟注、按目前金額加注 |
+| 空白鍵 | 已結束時開始下一手 |
+
+## 開發與驗證
+
+```sh
+npm test
+npm run build
+```
+
+`npm run build` 在專案目錄生成可直接開啟的單檔 `Riverlab.html`。引擎位於 `engine.js`，介面位於 `ui.js` 和 `style.css`。本機路由與授權分別位於 `server.js`、`auth.js`。
+
+測試涵蓋全部五張牌的牌型頻數、隨機牌局籌碼守恆、重打、分池、短碼、模擬 OAuth、串流與路由隔離。測試使用臨時金鑰與模擬服務，不會呼叫真實帳號或使用方案額度。
