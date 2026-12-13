@@ -2860,7 +2860,7 @@ nav button[data-do='nav:drill']:not(.selected) {
 /* Switch streets independently of the current practice / review tab. */
 .drHead .streetSwitch {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   padding: 3px;
   gap: 3px;
   background: #182124;
@@ -2978,3 +2978,24 @@ nav button[data-do='nav:drill']:not(.selected) {
   .drHead .streetSwitch button { padding-inline: 2px; font-size: 13px; }
   .runoutGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+
+.drCross {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr));
+  margin: 14px 0 24px;
+}
+.drCross section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  border-radius: 14px;
+  background: #182124;
+  border: 1px solid #364347;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.drCross strong { color: var(--lime); margin-bottom: 4px; }
+.drCross span { color: #cfdbde; }
+.drCross button { margin-top: auto; min-height: 44px; }

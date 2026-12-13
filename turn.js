@@ -1,40 +1,45 @@
-// After BB checks, BTN may check through showdown or shove. No river betting.
+// After BB checks, BTN may check through showdown or shove. No further betting.
 // Each compatible pair is equally likely before observing a shove.
-const Turn = (() => {
+function createRunoutModel(street) {
   const base = typeof module === 'undefined' ? Drill : require('./drill')
   const { evaluate: score, DECK: deck } =
     typeof module === 'undefined' ? { evaluate, DECK } : require('./engine')
-  const model = 'turn-lp-1', rivers = 44, ranks = [...'AKQJT98765432']
+  const flop = street === 'flop'
+  const model = street + '-lp-1', boardSize = flop ? 3 : 4
+  const boards = flop ? 990 : 44, ranks = [...'AKQJT98765432']
   const pots = [8, 12, 16, 20, 24, 32], sizes = [0.5, 0.75, 1, 1.5]
   const hasIndex = q => Number.isInteger(q?.index) && q.index >= 0 && q.index < 6
   function supported(q) {
     return q?.model === model && ['bet', 'call'].includes(q.role) &&
       pots.includes(q.pot) && Number.isFinite(q.bet) && sizes.includes(q.bet / q.pot) &&
-      Array.isArray(q.board) && q.board.length === 4 &&
+      Array.isArray(q.board) && q.board.length === boardSize &&
       [q.btn, q.bb].every(range => {
         if (!Array.isArray(range) || range.length !== 6 ||
             !range.every(h => Array.isArray(h) && h.length === 2)) return false
         const cards = [...q.board, ...range.flat()]
-        return new Set(cards).size === 16 && cards.every(c => deck.includes(c))
+        return new Set(cards).size === boardSize + 12 && cards.every(c => deck.includes(c))
       })
   }
 
-  // Score each holding at most 46 times. A card in another hypothetical
-  // holding is still a possible river unless that holding is in this pair.
+  // Score each holding once per unordered completion. Cards from other
+  // hypothetical holdings are live unless they belong to this particular pair.
   // Keep only the last deal, since grading and the feedback share its runouts.
   let last
   function runouts(q) {
-    if (!supported(q)) throw Error('不符合轉牌模型')
+    if (!supported(q)) throw Error('不符合公共牌模型')
     const key = JSON.stringify([q.board, q.btn, q.bb])
     if (last?.key === key) return last
     const cards = deck.filter(c => !q.board.includes(c))
-    const values = h => cards.map(c => h.includes(c) ? null : score([...q.board, ...h, c]))
+    const tails = flop
+      ? cards.flatMap((a, i) => cards.slice(i + 1).map(b => [a, b]))
+      : cards.map(c => [c])
+    const values = h => tails.map(t => t.some(c => h.includes(c)) ? null : score([...q.board, ...h, ...t]))
     const btn = q.btn.map(values), bb = q.bb.map(values)
     const pairs = btn.map((a, i) => bb.map((b, j) => {
       if (q.btn[i].some(c => q.bb[j].includes(c))) return null
       return a.map((v, k) => v == null || b[k] == null ? null : v === b[k] ? 0.5 : +(v > b[k]))
     }))
-    last = { key, cards, pairs }
+    last = { key, tails, pairs }
     return last
   }
   function analyze(q) {
@@ -42,8 +47,8 @@ const Turn = (() => {
     const W = pairs.map(row => row.map(pair => {
       if (!pair) return null
       const legal = pair.filter(v => v != null)
-      if (legal.length !== rivers) throw Error('河牌張數不符')
-      return legal.reduce((sum, v) => sum + v, 0) / rivers
+      if (legal.length !== boards) throw Error('公共牌組合數不符')
+      return legal.reduce((sum, v) => sum + v, 0) / boards
     }))
     return { ...base.solve(W, q.bet / q.pot), W }
   }
@@ -51,11 +56,11 @@ const Turn = (() => {
     if (ratio !== undefined && !sizes.includes(ratio)) throw Error('不支援的下注尺度')
     const pick = a => a[Math.floor(rng() * a.length)]
     const role = mode === 'mix' ? pick(['bet', 'call']) : mode
-    if (!['bet', 'call'].includes(role)) throw Error('不支援的轉牌位置')
+    if (!['bet', 'call'].includes(role)) throw Error('不支援的位置')
     for (let attempt = 0; attempt < 50; attempt++) {
       const cards = deck.slice()
       const draw = () => cards.splice(Math.floor(rng() * cards.length), 1)[0]
-      const board = Array.from({ length: 4 }, draw)
+      const board = Array.from({ length: boardSize }, draw)
       const btn = Array.from({ length: 6 }, () => [draw(), draw()])
       const bb = Array.from({ length: 6 }, (_, i) => [i < 2 ? btn[i][0] : draw(), draw()])
       const pot = pick(pots), bet = pot * (ratio ?? pick(sizes))
@@ -64,7 +69,7 @@ const Turn = (() => {
       const reached = analyze(q).defend.flatMap((v, i) => v ? [i] : [])
       if (reached.length) return { ...q, index: pick(reached) }
     }
-    throw Error('無法產生轉牌防守題，請再試一次')
+    throw Error('無法產生防守題，請再試一次')
   }
 
   // Condition on hero's cards and the action already observed. For a check
@@ -72,7 +77,7 @@ const Turn = (() => {
   function riverBreakdown(q) {
     if (!hasIndex(q)) return []
     const attack = q.role === 'bet'
-    const { cards, pairs } = runouts(q)
+    const { tails, pairs } = runouts(q)
     const strategy = attack ? null : analyze(q).x
     const bins = Object.fromEntries(ranks.map(rank => [rank, { mass: 0, share: 0 }]))
     let mass = 0
@@ -83,15 +88,18 @@ const Turn = (() => {
       mass += weight
       pair.forEach((w, k) => {
         if (w == null) return
-        const bin = bins[cards[k][0]]
-        bin.mass += weight
-        bin.share += weight * (attack ? w : 1 - w)
+        // On the flop each card in the pair is equally likely to come first.
+        for (const card of tails[k]) {
+          const bin = bins[card[0]]
+          bin.mass += weight
+          bin.share += weight * (attack ? w : 1 - w)
+        }
       })
     }
     if (mass <= 1e-9) return []
     return ranks.map(rank => ({
       rank,
-      probability: bins[rank].mass / (rivers * mass),
+      probability: bins[rank].mass / (boards * (5 - boardSize) * mass),
       equity: bins[rank].mass ? bins[rank].share / bins[rank].mass : null,
     }))
   }
@@ -100,7 +108,7 @@ const Turn = (() => {
     const row = {
       q, choice, at: Date.now(), hero: (attack ? q?.btn : q?.bb)?.[q?.index],
       action: (attack ? ['check', 'shove'] : ['fold', 'call'])[choice],
-      position: attack ? 'BTN' : 'BB', street: 'turn', boardsPerPair: rivers,
+      position: attack ? 'BTN' : 'BB', street, boardsPerPair: boards,
       additionalBB: choice ? q?.bet : 0, evaluator: 'best5-v2',
       checkEquity: null, showdownEquity: null, foldEquity: null,
     }
@@ -155,5 +163,7 @@ const Turn = (() => {
     trend: (rows, period, now, size) => base.trend(rows, period, now, size, model),
     scenarios: (rows, period, now, size) => base.scenarios(rows, period, now, size, model),
   }
-})()
-if (typeof module !== 'undefined') module.exports = Turn
+}
+const Turn = createRunoutModel('turn')
+const Flop = createRunoutModel('flop')
+if (typeof module !== 'undefined') module.exports = { ...Turn, Flop }

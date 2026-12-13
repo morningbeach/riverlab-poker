@@ -742,7 +742,7 @@ async function dispatch(cmd, element) {
     case 'nav':
       Trainer.pause()
       if (key === 'street') {
-        Trainer = arg === 'push' ? pushTrainer : arg === 'turn' ? turnTrainer : riverTrainer
+        Trainer = arg === 'push' ? pushTrainer : arg === 'flop' ? flopTrainer : arg === 'turn' ? turnTrainer : riverTrainer
         arg = 'drill'
       }
       archiveRequest++
@@ -752,10 +752,10 @@ async function dispatch(cmd, element) {
       if (
         typeof history !== 'undefined' &&
         location.protocol !== 'file:' &&
-        (!location.hash || ['#drill', '#push', '#turn', '#archive'].includes(location.hash))
+        (!location.hash || ['#drill', '#push', '#flop', '#turn', '#archive'].includes(location.hash))
       ) {
         const hash = arg === 'drill'
-          ? (Trainer === pushTrainer ? '#push' : Trainer === turnTrainer ? '#turn' : '#drill')
+          ? (Trainer === pushTrainer ? '#push' : Trainer === flopTrainer ? '#flop' : Trainer === turnTrainer ? '#turn' : '#drill')
           : ''
         if (hash !== location.hash)
           history.replaceState(null, '', location.pathname + (location.search || '') + hash)
@@ -948,7 +948,7 @@ async function dispatch(cmd, element) {
 }
 function archive(t) {
   t.completedAt = Date.now()
-  t.version = '1.3.1'
+  t.version = '1.3.2'
   t.evaluator = 'best5-v2'
   records.unshift(t)
   records.length = Math.min(500, records.length)
@@ -1019,6 +1019,7 @@ document.addEventListener('keydown', (e) => {
   }
 })
 if (location.hash === '#push') dispatch('street:push')
+else if (location.hash === '#flop') dispatch('street:flop')
 else if (location.hash === '#turn') dispatch('street:turn')
 else if (location.hash === '#archive') {
   page = 'history'

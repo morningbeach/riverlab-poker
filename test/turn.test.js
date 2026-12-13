@@ -39,9 +39,20 @@ function best(seven) {
 // Every opponent holding removes two additional cards. In particular, the
 // marginal probability of a river rank need not be a multiple of 1/46.
 function oracle(q, x) {
+  const flop = q.board.length === 3
+  const live = deck.filter(c => !q.board.includes(c))
+  // Count both orders independently for turn-card probabilities.
+  const paths = flop ? live.flatMap(a => live.filter(b => a !== b).map(b => [a, b])) : live.map(a => [a])
+  let ties = 0
   const runouts = h => {
     const six = [...q.board, ...h]
-    return deck.map(c => six.includes(c) ? null : best([...six, c]))
+    const cache = new Map()
+    return paths.map(path => {
+      if (path.some(c => six.includes(c))) return null
+      const key = [...path].sort().join('')
+      if (!cache.has(key)) cache.set(key, best([...six, ...path]))
+      return cache.get(key)
+    })
   }
   const attack = q.btn.map(runouts), defend = q.bb.map(runouts)
   const byRank = Object.fromEntries([...ranks].map(rank => [rank, { mass: 0, share: 0 }]))
@@ -49,9 +60,10 @@ function oracle(q, x) {
   const W = attack.map((lhs, i) => defend.map((rhs, j) => {
     if (new Set([...q.btn[i], ...q.bb[j]]).size !== 4) return null
     let n = 0, total = 0
-    for (const [k, card] of deck.entries()) {
+    for (const [k, [card]] of paths.entries()) {
       if (lhs[k] === null || rhs[k] === null) continue
       const w = lhs[k] === rhs[k] ? 0.5 : Number(lhs[k] > rhs[k])
+      if (w === 0.5) ties++
       total += w
       n++
       if (q.index === (heroBTN ? i : j)) {
@@ -60,10 +72,10 @@ function oracle(q, x) {
         r.share += heroBTN ? w : (1 - w) * x[i]
       }
     }
-    assert.equal(n, 44)
+    assert.equal(n, flop ? 1980 : 44)
     return total / n
   }))
-  return { W, byRank }
+  return { W, byRank, ties }
 }
 function verifyStrategies(q, r, W) {
   const mass = Array(6).fill(0), bbGain = Array(6).fill(0)
@@ -92,8 +104,8 @@ function verifyStrategies(q, r, W) {
     } else assert.equal(r.defend[j], null)
   }
 }
-function verifyBreakdown(q, row, reference) {
-  const breakdown = Turn.riverBreakdown(q)
+function verifyBreakdown(q, row, reference, model = Turn) {
+  const breakdown = model.riverBreakdown(q)
   assert.equal(breakdown.map(r => r.rank).join(''), ranks)
   const total = Object.values(reference).reduce((n, r) => n + r.mass, 0)
   let weighted = 0
@@ -107,47 +119,50 @@ function verifyBreakdown(q, row, reference) {
   near(weighted, q.role === 'bet' ? row.checkEquity : row.showdownEquity)
 }
 
-test('turn: best-of-21 oracle reprices every river, both best responses and rank effects in 32 deals', () => {
-  const rng = seeded(20271213)
-  for (let n = 0; n < 32; n++) {
-    const attack = n % 8 < 4
-    const ratio = [0.5, 0.75, 1, 1.5][n % 4]
-    const q = Turn.deal(attack ? 'bet' : 'call', rng, ratio)
-    assert.equal(q.model, 'turn-lp-1')
-    assert.equal(q.board.length, 4)
-    assert.equal(q.bet / q.pot, ratio)
-    const r = Turn.analyze(q), { W, byRank } = oracle(q, r.x)
-    assert.deepEqual(r.W, W)
-    verifyStrategies(q, r, W)
-    const ev = (attack ? r.attack : r.defend)[q.index].map(v => v * q.pot)
-    const frequency = (attack ? r.x : r.y)[q.index]
-    for (const choice of [0, 1]) {
-      const row = Turn.grade(q, choice)
-      assert.equal(row.status, 'scored')
-      assert.equal(row.street, 'turn')
-      assert.equal(row.boardsPerPair, 44)
-      assert.equal(row.position, attack ? 'BTN' : 'BB')
-      assert.equal(row.action, (attack ? ['check', 'shove'] : ['fold', 'call'])[choice])
-      assert.equal(row.additionalBB, choice ? q.bet : 0)
-      assert.ok(row.gap >= 0 && row.gap <= 1e-8 * q.pot)
-      near(row.ev[0], ev[0])
-      near(row.ev[1], ev[1])
-      near(row.loss, Math.max(...ev) - ev[choice])
-      near(row.frequency, choice ? frequency : 1 - frequency)
-      near(row.deviationPP, (choice - frequency) * 100)
-      if (attack) {
-        const calls = r.y.filter((_, j) => W[q.index][j] !== null)
-        near(row.foldEquity, 1 - calls.reduce((a, b) => a + b, 0) / calls.length)
-        near(row.checkEquity * q.pot, ev[0])
-        if (1 - row.foldEquity < 1e-9) assert.equal(row.showdownEquity, null)
+for (const [street, model, size, count] of [['turn', Turn, 4, 32], ['flop', Turn.Flop, 3, 8]]) {
+  test(`${street}: best-of-21 oracle checks runouts, best responses and rank effects in ${count} deals`, () => {
+    const rng = seeded(20271213)
+    for (let n = 0; n < count; n++) {
+      const attack = n % 8 < 4
+      const ratio = [0.5, 0.75, 1, 1.5][n % 4]
+      const q = model.deal(attack ? 'bet' : 'call', rng, ratio)
+      assert.equal(q.model, street + '-lp-1')
+      assert.equal(q.board.length, size)
+      assert.equal(q.bet / q.pot, ratio)
+      const r = model.analyze(q), { W, byRank, ties } = oracle(q, r.x)
+      if (size === 3) assert.ok(ties > 0)
+      assert.deepEqual(r.W, W)
+      verifyStrategies(q, r, W)
+      const ev = (attack ? r.attack : r.defend)[q.index].map(v => v * q.pot)
+      const frequency = (attack ? r.x : r.y)[q.index]
+      for (const choice of [0, 1]) {
+        const row = model.grade(q, choice)
+        assert.equal(row.status, 'scored')
+        assert.equal(row.street, street)
+        assert.equal(row.boardsPerPair, size === 3 ? 990 : 44)
+        assert.equal(row.position, attack ? 'BTN' : 'BB')
+        assert.equal(row.action, (attack ? ['check', 'shove'] : ['fold', 'call'])[choice])
+        assert.equal(row.additionalBB, choice ? q.bet : 0)
+        assert.ok(row.gap >= 0 && row.gap <= 1e-8 * q.pot)
+        near(row.ev[0], ev[0])
+        near(row.ev[1], ev[1])
+        near(row.loss, Math.max(...ev) - ev[choice])
+        near(row.frequency, choice ? frequency : 1 - frequency)
+        near(row.deviationPP, (choice - frequency) * 100)
+        if (attack) {
+          const calls = r.y.filter((_, j) => W[q.index][j] !== null)
+          near(row.foldEquity, 1 - calls.reduce((a, b) => a + b, 0) / calls.length)
+          near(row.checkEquity * q.pot, ev[0])
+          if (1 - row.foldEquity < 1e-9) assert.equal(row.showdownEquity, null)
+        }
+        const fold = attack ? row.foldEquity : 0
+        if (row.showdownEquity === null) near(ev[1], q.pot)
+        else near(ev[1], fold * q.pot + (1 - fold) * ((q.pot + 2 * q.bet) * row.showdownEquity - q.bet))
+        if (choice === 1) verifyBreakdown(q, row, byRank, model)
       }
-      const fold = attack ? row.foldEquity : 0
-      if (row.showdownEquity === null) near(ev[1], q.pot)
-      else near(ev[1], fold * q.pot + (1 - fold) * ((q.pot + 2 * q.bet) * row.showdownEquity - q.bet))
-      if (choice === 1) verifyBreakdown(q, row, byRank)
     }
-  }
-})
+  })
+}
 
 const pairs = codes => codes.split(' ').map(h => [h.slice(0, 2), h.slice(2)])
 const quads = {
@@ -221,4 +236,20 @@ test('turn: saved decisions survive JSON, suit remix preserves payoffs and trend
     assert.ok(Turn.valid(Turn.grade(remix, 0)))
   }
   assert.deepEqual(q, before)
+})
+
+test('flop: incompatible deals stay unscored and reviews never mix streets', () => {
+  const F = Turn.Flop, rng = seeded(124)
+  const q = F.deal('bet', rng), row = F.grade(q, 1)
+  const turn = Turn.grade(Turn.deal('bet', rng), 1)
+  assert.ok(F.valid(JSON.parse(JSON.stringify(row))))
+  assert.equal(Turn.valid(row), false)
+  assert.equal(F.valid(turn), false)
+  assert.equal(F.trend([row, turn, { ...row, retry: true }]).current.n, 1)
+  assert.deepEqual(F.grade(F.remix(q, 1), 1).ev, row.ev)
+  for (const invalid of [turn.q, { ...q, board: q.board.slice(1) }, { ...q, index: 6 }, { ...q, bet: 0 }]) {
+    const r = F.grade(invalid, 0)
+    assert.equal(r.status, 'unscored')
+    assert.equal(r.loss, null)
+  }
 })

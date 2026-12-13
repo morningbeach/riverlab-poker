@@ -445,10 +445,11 @@ test('a full journal retains existing summaries beyond 500 and backfills availab
 })
 
 function drillDB(abort = false) {
-  const general = journalDB(), river = [], pushes = [], turns = []
-  const journals = { 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns }
+  const general = journalDB(), river = [], pushes = [], turns = [], flops = []
+  const journals = { 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops }
   return {
-    entries: river, pushes, turns,
+    entries: river, pushes, turns, flops,
+    setAbort(value) { abort = value },
     open(name, version) {
       const entries = journals[name]
       if (!entries) return general.open(name, version)
@@ -1471,4 +1472,117 @@ test('turn breakdown is opt-in, pauses automatic dealing and resets for the next
   await ui.send('dr.answer:1')
   assert.doesNotMatch(ui.html(), /runoutGrid/)
   assert.equal(db.turns.length, 2)
+})
+
+test('flop: hidden feedback, turn breakdown, auto pause, filtered backup and retry across reload', async () => {
+  const db = drillDB(), timers = new Map(), ui = app(new Map(), db, timers)
+  await ui.send('street:flop')
+  await ui.send('dr.pick')
+  assert.equal((ui.html().match(/data-do="dr.target:/g) || []).length, 8)
+  await ui.send('dr.target:call-0.75')
+  assert.match(ui.html(), /待發轉牌.*待發河牌/)
+  assert.doesNotMatch(ui.html(), /drFeedback|riverToggle/)
+  await ui.send('dr.auto')
+  await ui.send('dr.answer:1')
+  assert.equal(timers.size, 1)
+  assert.match(ui.html(), /哪張轉牌對我有利/)
+  await ui.send('dr.rivers')
+  assert.equal(timers.size, 0)
+  assert.match(ui.html(), /runoutGrid/)
+  await ui.send('dr.next')
+  assert.doesNotMatch(ui.html(), /runoutGrid/)
+  await ui.send('dr.answer:0')
+  assert.equal(db.flops.length, 2)
+  assert.equal(db.flops[0].boardsPerPair, 990)
+  assert.equal(db.flops[1].q.model, 'flop-lp-1')
+  assert.equal(db.turns.length, 0)
+  const next = app(new Map(), db)
+  await next.send('street:flop')
+  await next.send('dr.progress')
+  assert.match(next.html(), /近 7 天 · 2 手/)
+  await next.send('dr.archive:call-0.75')
+  assert.deepEqual(await next.drillDownload(true), db.flops.slice().reverse())
+  await next.send('dr.open:1')
+  await next.send('dr.retry')
+  await next.send('dr.answer:0')
+  assert.equal(db.flops[2].retryOf, db.flops[0].at)
+  assert.deepEqual(db.flops[2].ev, db.flops[0].ev)
+})
+
+test('four-street comparison loads other journals, excludes retries and launches the selected weak spot', async () => {
+  const db = drillDB(), ui = app(new Map(), db), F = require('../turn').Flop
+  const q = F.deal('call', Math.random, 0.75)
+  const row = F.grade(q, 0)
+  db.flops.push({ ...row, loss: 2, freq: 0.3 }, { ...row, retry: true, loss: 100 },
+    { ...row, status: 'unscored', loss: null, ev: null })
+  await ui.send('street:river')
+  await ui.send('dr.pick')
+  await ui.send('dr.compare')
+  assert.match(ui.html(), /翻牌 · 1 手首答/)
+  assert.match(ui.html(), /轉牌 · 0 手首答/)
+  assert.match(ui.html(), /BB · 75% · 1 手（樣本少）/)
+  assert.match(ui.html(), /平均損失 2 BB/)
+  assert.match(ui.html(), /跟注率偏差 .30 百分點/)
+  await ui.send('dr.practice:flop')
+  assert.match(ui.html(), /連練 · BB 防守 · 75%/)
+  await ui.send('dr.answer:1')
+  assert.equal(db.flops.length, 4)
+  assert.equal(db.flops[3].mode, 'target')
+  assert.equal(db.flops[3].retry, false)
+  assert.equal(db.entries.length, 0)
+})
+
+test('failed writes queue in order, pause dealing and survive repeated manual recovery without duplicates', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  await ui.send('street:flop')
+  db.setAbort(true)
+  await ui.send('dr.answer:1')
+  await ui.send('dr.next')
+  await ui.send('dr.answer:0')
+  await ui.send('dr.flush')
+  assert.match(ui.html(), /2 手只保留在本頁/)
+  assert.equal(db.flops.length, 0)
+  const before = await ui.drillDownload()
+  db.setAbort(false)
+  await Promise.all([ui.send('dr.flush'), ui.send('dr.flush')])
+  await ui.send('dr.flush')
+  assert.doesNotMatch(ui.html(), /寫入失敗/)
+  assert.deepEqual(db.flops, before.slice().reverse())
+  const restored = app(new Map(), db)
+  await restored.send('street:flop')
+  assert.deepEqual(await restored.drillDownload(), before)
+})
+
+test('next decision automatically retries the previous failed write in the original street', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  await ui.send('street:turn')
+  db.setAbort(true)
+  await ui.send('dr.answer:0')
+  db.setAbort(false)
+  await ui.send('street:river')
+  await ui.send('dr.answer:0')
+  assert.equal(db.turns.length, 0)
+  await ui.send('street:turn')
+  await ui.send('dr.next')
+  await ui.send('dr.answer:1')
+  assert.deepEqual(db.turns.map(r => r.choice), [0, 1])
+  assert.equal(db.entries.length, 1)
+})
+
+test('a late open after a blocked write cannot append the same decision twice', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  await ui.send('street:river')
+  const normal = db.open
+  let request, closed = false
+  db.open = () => {
+    request = { result: { close() { closed = true }, transaction() { throw Error('late write') } } }
+    queueMicrotask(() => request.onblocked())
+    return request
+  }
+  await ui.send('dr.answer:0')
+  db.open = normal
+  await ui.send('dr.flush')
+  request.onsuccess()
+  assert.equal(closed, true)
+  assert.equal(db.entries.length, 1)
 })
