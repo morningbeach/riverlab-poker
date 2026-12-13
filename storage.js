@@ -159,6 +159,16 @@ function journalHand(t, session) {
         call: a.call,
         at: liveAction ? (a.at ?? null) : null,
         hinted: origin === 'player' ? (a.hinted ?? null) : null,
+        // General-table ranges and betting lines do not match the river trainer.
+        ...(origin === 'player' && {
+          gto: {
+            status: 'unscored',
+            reason: 'no_matching_benchmark',
+            model: null,
+            frequency: null,
+            lossBB: null,
+          },
+        }),
       }
     }),
   }

@@ -121,6 +121,12 @@ test('delayed review observes 1/3/7 days, ignores ordinary retries and resets on
   assert.equal(result.passed,4)
   assert.equal(result.attempts,5)
   assert.equal(result.next,null)
+  // Completing the queue preserves the first result in its original calendar window.
+  const [completed] = D.scenarios(rows, 30, 17 * day)
+  assert.equal(completed.reviewed, 1)
+  assert.equal(completed.passed, 1)
+  assert.equal(completed.due, 0)
+  assert.deepEqual(D.scenarios(rows, 7, 17 * day), [])
 })
 
 test('delayed quiz permutes suits without changing blockers, EV or frequency', () => {
@@ -146,8 +152,87 @@ test('calendar windows use civil dates across the spring daylight-saving transit
     assert.equal(t.days.at(-1).n, 0)
     assert.equal(t.days.at(-2).n, 1)
     assert.equal(t.current.n, 1)
+    const nextWeek = new Date(2026, 2, 15, 0, 15).getTime()
+    assert.ok(nextWeek - at < 7 * 86400000)
+    const [group] = D.scenarios([r], 7, nextWeek)
+    assert.equal(group.current.n, 0)
+    assert.equal(group.previous.n, 1)
   } finally {
     if (previous === undefined) delete process.env.TZ
     else process.env.TZ = previous
   }
+})
+
+test('scenario trends group first attempts by role and relative bet, with comparable calendar periods', () => {
+  const now = new Date(2026, 11, 13, 18).getTime()
+  const row = (days, role, pot, bet, choice, freq, loss) => ({
+    q: { model: 'river-lp-1', role, pot, bet, board: ['As','Kh','Qc','Jd','Ts'], index: 1 },
+    at: new Date(2026, 11, 13 - days).getTime(), choice, freq, loss,
+  })
+  const first = row(0, 'bet', 8, 4, 1, .25, 0)
+  const rows = [
+    { ...first, at: now + 1, loss: 99 },
+    { ...first, retry: true, loss: 99 },
+    first,
+    row(1, 'call', 16, 8, 0, .75, 0),
+    row(6, 'bet', 16, 8, 0, .25, 2),
+    row(7, 'bet', 8, 4, 0, .5, 2),
+    row(8, 'bet', 8, 12, 1, 1, 0),
+    row(13, 'bet', 8, 4, 0, 1, 4),
+    row(14, 'bet', 8, 4, 1, 1, 0),
+    { ...first, at: now - 8640000000, q: { ...first.q, model: 'demo' }, loss: 99 },
+  ]
+  const empty = { n: 0, loss: null, delta: null }
+  const result = D.scenarios(rows, 7, now)
+  assert.deepEqual(result, [
+    { role: 'bet', ratio: .5, current: { n: 2, loss: 1, delta: 25 },
+      previous: { n: 2, loss: 3, delta: -75 }, reviewed: 0, passed: 0, due: 3 },
+    { role: 'bet', ratio: 1.5, current: empty,
+      previous: { n: 1, loss: 0, delta: 0 }, reviewed: 0, passed: 0, due: 0 },
+    { role: 'call', ratio: .5, current: { n: 1, loss: 0, delta: -75 },
+      previous: empty, reviewed: 0, passed: 0, due: 0 },
+  ])
+  assert.deepEqual(D.scenarios(rows, 7, now, .5), [result[0], result[2]])
+  assert.deepEqual(D.scenarios(rows, 7, now, .75), [])
+  assert.equal(D.scenarios(rows, 30, now)[0].current.n, 5)
+  assert.throws(() => D.scenarios([], 8, now), /Invalid trend period/)
+})
+
+test('scenario retention counts the first eligible review once per missed hand, independently of due dates', () => {
+  const day = 86400000
+  const now = new Date(2026, 11, 13, 18).getTime()
+  const quiz = D.deal('call', Math.random, .75)
+  const miss = (days, q = quiz) => ({ ...D.grade(q, 0), at: now - days * day, loss: 1 })
+  const review = (r, at, loss) => ({
+    ...r, q: D.remix(r.q, 0), at, retry: true, loss,
+    reviewKey: D.reviews([r], now).due[0].key,
+  })
+  const a = miss(7), b = miss(20), c = miss(21), d = miss(80, D.deal('bet', Math.random, 1))
+  const failed = review(a, a.at + day, 2)
+  const rows = [
+    a, b, c, d,
+    review(a, a.at + day - 1, 0), // too early
+    { ...failed, loss: 0 }, failed, // duplicate cannot turn the first miss into a pass
+    review(a, a.at + 2 * day, 0),
+    { ...b, retry: true, at: now - 5 * day, loss: 1 },
+    { ...review(b, now - 4 * day, 1), reviewKey: 'unknown' },
+    review(b, now - 2 * day, 0),
+    review(c, now - 7 * day, 1), // first valid review was in the previous week
+    review(c, now - day, 0),
+    review(d, now + 1, 0),
+  ].sort((x, y) => y.at - x.at)
+  const before = JSON.stringify(rows)
+  const [old, recent] = D.scenarios(rows, 7, now)
+  assert.equal(old.due, 1)
+  assert.equal(old.reviewed, 0)
+  assert.equal(old.current.n + old.previous.n, 0)
+  assert.deepEqual(recent, {
+    role: 'call', ratio: .75,
+    current: { n: 0, loss: null, delta: null },
+    previous: { n: 1, loss: 1, delta: 100 * (a.choice - a.freq) },
+    reviewed: 2, passed: 1, due: 1,
+  })
+  assert.deepEqual(D.scenarios(rows, 7, now, .75), [recent])
+  assert.equal(D.scenarios(rows, 30, now, .75)[0].reviewed, 3)
+  assert.equal(JSON.stringify(rows), before)
 })

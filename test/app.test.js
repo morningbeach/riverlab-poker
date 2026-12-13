@@ -5,9 +5,10 @@ const test = require('node:test'),
   fs = require('node:fs'),
   vm = require('node:vm')
 const path = require('node:path')
-function app(store = new Map(), indexedDB = journalDB()) {
+function app(store = new Map(), indexedDB = journalDB(), timers) {
   let blob
   const elements = new Map()
+  const listeners = new Map()
   function select(id) {
     if (!elements.has(id))
       elements.set(id, {
@@ -36,21 +37,32 @@ function app(store = new Map(), indexedDB = journalDB()) {
       body: select('body'),
       querySelector: select,
       querySelectorAll: () => [],
-      addEventListener() {},
+      addEventListener(name, fn) {
+        listeners.set(name, fn)
+      },
     },
     window: { scrollTo() {} },
     location: { hostname: '', protocol: 'file:' },
     structuredClone,
     localStorage: { getItem: (k) => store.get(k), setItem: (k, v) => store.set(k, v) },
-    setTimeout() {},
-    clearTimeout() {},
+    setTimeout(callback, ms) {
+      timers?.set(callback, ms)
+      return callback
+    },
+    clearTimeout(callback) {
+      timers?.delete(callback)
+    },
   })
   const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8')
   for (let match of read('index.html').matchAll(/<script src="([^"?]+)/g))
     vm.runInContext(read(match[1]), context)
   return {
-    async drillDownload() {
-      await context.dispatch('dr.export')
+    visibility(hidden) {
+      context.document.hidden = hidden
+      listeners.get('visibilitychange')()
+    },
+    async drillDownload(filtered = false) {
+      await context.dispatch(filtered ? 'dr.exportSet' : 'dr.export')
       return JSON.parse(await blob.text())
     },
     async download() {
@@ -484,7 +496,7 @@ test('continuous GTO: transaction failure warns and leaves export available', as
   const ui = app(new Map(), drillDB(true))
   await ui.send('nav:drill')
   await ui.send('dr.answer:1')
-  assert.match(ui.html(), /寫入失敗/)
+  assert.match(ui.html(), /class="drFeedback"><p role="alert"[^>]*>寫入失敗/)
   assert.equal((await ui.drillDownload()).length, 1)
 })
 test('weakness mode deals new matching spots after reload and counts attempts as fresh', async () => {
@@ -568,6 +580,85 @@ test('trend navigation preserves an unfinished hand and distinguishes empty date
   assert.equal(db.entries.length, 1)
 })
 
+test('target training: eight selectable spots, no answer leakage, fixed new deals and export', async () => {
+  const db = drillDB(), store = new Map(), ui = app(store, db)
+  const game = ui.game()
+  await ui.send('nav:drill')
+  await ui.send('dr.progress')
+  const empty = ui.html()
+  assert.equal((empty.match(/data-do="dr.target:/g) || []).length, 8)
+  for (const key of ['dr.target:call-2', 'dr.target:bet', 'dr.target:mix-1', 'dr.mode:target']) {
+    await ui.send(key)
+    assert.equal(ui.html(), empty)
+  }
+  await ui.send('dr.ratio:0.75')
+  assert.equal((ui.html().match(/data-do="dr.target:/g) || []).length, 2)
+  await ui.send('dr.target:call-0.75')
+  const before = ui.html()
+  assert.match(before, /連練 · BB 防守 · 75% 底池/)
+  assert.doesNotMatch(before, /所選動作頻率/)
+  await ui.send('dr.scenes')
+  await ui.send('dr.target:call-0.75')
+  assert.equal(ui.html(), before)
+  await ui.send('dr.answer:1')
+  await ui.send('dr.next')
+  await ui.send('dr.answer:0')
+  assert.equal(db.entries.length, 2)
+  for (const r of db.entries) {
+    assert.equal(r.mode, 'target')
+    assert.equal(r.retry, false)
+    assert.equal(r.q.role, 'call')
+    assert.equal(r.q.bet / r.q.pot, 0.75)
+  }
+  assert.notDeepEqual(db.entries[0].q, db.entries[1].q)
+  await ui.send('dr.scenes')
+  assert.match(ui.html(), /本期 · 2 手/)
+  assert.match(ui.html(), /前期 · 0 手<\/small>\s*<strong>—/)
+  await ui.send('dr.pick')
+  assert.equal((ui.html().match(/data-do="dr.target:/g) || []).length, 8)
+  assert.doesNotMatch(ui.html(), /class="drTrend"/)
+  await ui.send('dr.target:bet-0.75')
+  assert.match(ui.html(), /data-do="dr.pick"[^>]*>回到比較/)
+  await ui.send('dr.answer:0')
+  assert.equal(db.entries.at(-1).q.role, 'bet')
+  await ui.send('dr.mode:mix')
+  assert.doesNotMatch(ui.html(), /連練 ·/)
+  assert.deepEqual(ui.game(), game)
+  const reload = app(store, db)
+  await reload.send('nav:drill')
+  await reload.send('dr.progress')
+  assert.match(reload.html(), /本期 · 2 手/)
+  assert.match(reload.html(), /本期 · 1 手/)
+  assert.deepEqual(await reload.drillDownload(), db.entries.slice().reverse())
+})
+
+test('target training survives a delayed review and reports the first review separately', async () => {
+  const db = drillDB(), D = require('../drill')
+  const q = D.deal('bet', Math.random, 1.5)
+  const miss = { ...D.grade(q, 0), loss: 1, at: Date.now() - 10 * 86400000 }
+  db.entries.push(miss)
+  const ui = app(new Map(), db)
+  await ui.send('nav:drill')
+  await ui.send('dr.progress')
+  assert.match(ui.html(), /已到期 1 手/)
+  await ui.send('dr.target:call-0.5')
+  const board = ui.html().split('class="drFelt"')[1].split('class="drMoves"')[0]
+  await ui.send('dr.scenes')
+  await ui.send('dr.due')
+  assert.doesNotMatch(ui.html(), /連練 ·/)
+  const [a, b] = miss.ev
+  await ui.send('dr.answer:' + (a >= b ? 0 : 1))
+  await ui.send('dr.next')
+  assert.match(ui.html(), /初次複習通過 <b>1 \/ 1/)
+  assert.match(ui.html(), /前期 · 1 手/)
+  await ui.send('dr.train')
+  assert.ok(ui.html().includes(board))
+  await ui.send('dr.answer:0')
+  assert.equal(db.entries.at(-1).mode, 'target')
+  assert.equal(db.entries.at(-1).q.role, 'call')
+  assert.equal(db.entries.at(-1).q.bet / db.entries.at(-1).q.pot, 0.5)
+})
+
 test('offline build embeds exactly the tested scripts and styles without external assets', () => {
   const read = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8')
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'riverlab-build-'))
@@ -587,4 +678,215 @@ test('offline build embeds exactly the tested scripts and styles without externa
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('auto deal replaces one timer on speed changes and stops on navigation', async () => {
+  const timers = new Map(),
+    db = drillDB(),
+    ui = app(new Map(), db, timers)
+  await ui.send('nav:drill')
+  assert.doesNotMatch(ui.html(), /data-do="dr.speed:/)
+  await ui.send('dr.auto')
+  assert.deepEqual(
+    Array.from(ui.html().matchAll(/data-do="dr.speed:(\d+)"/g), (m) => +m[1]),
+    [1, 3, 5],
+  )
+  const saving = ui.send('dr.answer:0')
+  assert.equal(timers.size, 0)
+  await saving
+  assert.deepEqual([...timers.values()], [3000])
+  for (const seconds of [1, 3, 5]) {
+    await ui.send('dr.speed:' + seconds)
+    assert.deepEqual([...timers.values()], [seconds * 1000])
+    assert.match(ui.html(), new RegExp('data-do="dr.speed:' + seconds + '"[^>]*aria-pressed="true"'))
+  }
+  const [next] = timers.keys()
+  await ui.send('dr.speed:2')
+  assert.deepEqual([...timers], [[next, 5000]])
+  timers.delete(next)
+  await next()
+  assert.match(ui.html(), /data-do="dr.answer:0"/)
+  assert.equal(timers.size, 0)
+  assert.equal(db.entries.length, 1)
+  await ui.send('dr.answer:1')
+  assert.deepEqual([...timers.values()], [5000])
+  await ui.send('dr.next')
+  assert.equal(timers.size, 0)
+  await ui.send('dr.answer:0')
+  assert.equal(timers.size, 1)
+  await ui.send('dr.progress')
+  assert.equal(timers.size, 0)
+  await ui.send('dr.train')
+  assert.equal(timers.size, 0)
+  await ui.send('dr.auto')
+  assert.equal(timers.size, 1)
+  await ui.send('dr.auto')
+  assert.equal(timers.size, 0)
+  await ui.send('dr.auto')
+  assert.equal(timers.size, 1)
+  ui.visibility(true)
+  ui.visibility(false)
+  assert.equal(timers.size, 0)
+  assert.match(ui.html(), /所選動作頻率/)
+  await ui.send('dr.auto')
+  assert.equal(timers.size, 1)
+  await ui.send('nav:play')
+  assert.equal(timers.size, 0)
+})
+
+test('scenario archive combines role, size, loss and retry across pages without narrowing full export', async () => {
+  const db = drillDB(), D = require('../drill')
+  const row = (role, size, loss = 1, retry = false) => ({
+    ...D.grade(D.deal(role, Math.random, size), 1), loss, retry,
+  })
+  const missed = Array.from({ length: 13 }, () => row('call', 0.75))
+  const retry = row('call', 0.75, 1, true)
+  db.entries.push(...missed, row('call', 0.75, 0), retry, row('bet', 0.75), row('call', 1))
+  const ui = app(new Map(), db)
+  await ui.send('nav:drill')
+  await ui.send('dr.pick')
+  assert.match(ui.html(), /dr.archive:call-0.75/)
+  await ui.send('dr.archive:call-0.75')
+  assert.match(ui.html(), /匯出篩選 15 手/)
+  await ui.send('dr.filter:loss')
+  await ui.send('dr.sample:first')
+  assert.match(ui.html(), /匯出篩選 13 手/)
+  await ui.send('dr.more')
+  assert.equal((ui.html().match(/data-do="dr.open:/g) || []).length, 1)
+  assert.deepEqual(await ui.drillDownload(true), missed.slice().reverse())
+  await ui.send('dr.open:0')
+  assert.match(ui.html(), /重練這手/)
+  await ui.send('dr.back')
+  assert.match(ui.html(), /2 \/ 2/)
+  await ui.send('dr.sample:retry')
+  assert.deepEqual(await ui.drillDownload(true), [retry])
+  await ui.send('dr.size:1')
+  assert.match(ui.html(), /沒有符合的手牌/)
+  assert.match(ui.html(), /data-do="dr.exportSet"[^>]*disabled/)
+  assert.deepEqual(await ui.drillDownload(), db.entries.slice().reverse())
+})
+
+test('delayed reviews and failed writes leave feedback on screen without a timer', async () => {
+  const D = require('../drill'),
+    timers = new Map(),
+    db = drillDB()
+  db.entries.push({ ...D.grade(D.deal('bet'), 0), loss: 1, at: Date.now() - 2 * 86400000 })
+  const ui = app(new Map(), db, timers)
+  await ui.send('nav:drill')
+  await ui.send('dr.auto')
+  await ui.send('dr.progress')
+  await ui.send('dr.due')
+  await ui.send('dr.answer:0')
+  assert.equal(db.entries.at(-1).mode, 'delayed')
+  assert.equal(timers.size, 0)
+  await ui.send('dr.auto')
+  await ui.send('dr.speed:1')
+  assert.equal(timers.size, 0)
+  assert.doesNotMatch(ui.html(), /data-do="dr.auto"/)
+  assert.match(ui.html(), /所選動作頻率/)
+
+  const failed = app(new Map(), drillDB(true), timers)
+  await failed.send('nav:drill')
+  await failed.send('dr.auto')
+  await failed.send('dr.speed:1')
+  await failed.send('dr.answer:0')
+  assert.equal(timers.size, 0)
+  assert.match(failed.html(), /寫入失敗/)
+  assert.match(failed.html(), /所選動作頻率/)
+})
+
+test('general journal marks only real player decisions unscored in storage and export', async () => {
+  const db = journalDB(),
+    store = new Map(),
+    ui = app(store, db)
+  await ui.send('fold:0')
+  await ui.send('fold:1')
+  await ui.send('record:1')
+  await ui.send('retry:9')
+  await ui.send('fold:0')
+  await flush()
+  const exported = await ui.download()
+  assert.equal(db.rows.size, 3)
+  assert.equal(exported.length, 3)
+  const sources = new Set()
+  for (const { journal } of exported) {
+    assert.deepEqual(journal, db.rows.get(JSON.stringify(journal.id)))
+    assert.equal(journal.actions.filter((a) => a.source === 'player').length, 1)
+    for (const action of journal.actions) {
+      sources.add(action.source)
+      if (action.source === 'player') {
+        assert.deepEqual(action.gto, {
+          status: 'unscored',
+          reason: 'no_matching_benchmark',
+          model: null,
+          frequency: null,
+          lossBB: null,
+        })
+      } else assert.equal(Object.hasOwn(action, 'gto'), false)
+    }
+  }
+  assert.deepEqual(sources, new Set(['preset', 'bot', 'history', 'player']))
+
+  // Old journal entries have no GTO fields. Reload must preserve them without duplicate writes.
+  const legacy = db.rows.values().next().value
+  for (const a of legacy.actions) delete a.gto
+  const original = structuredClone(legacy)
+  const restored = app(store, db)
+  await flush()
+  assert.equal(db.writes(), 3)
+  assert.deepEqual(db.rows.get(JSON.stringify(legacy.id)), original)
+  assert.deepEqual(await restored.download(), exported)
+})
+
+test('GTO decision samples exclude scripted moves, bots and replay prefixes in each scope', async () => {
+  const ui = app()
+  await ui.send('fold:0')
+  await ui.send('nav:stats')
+  assert.match(ui.html(), /這組還沒有完成的手牌/)
+  assert.doesNotMatch(ui.html(), /GTO 未評分 · [1-9]/)
+  await ui.send('scope:preset')
+  assert.match(ui.html(), /GTO 未評分 · 1 次決策/)
+  assert.match(ui.html(), /翻牌前親自決策的 0 手/)
+  assert.match(ui.html(), /VPIP 入池率<b>—/)
+  assert.match(ui.html(), /PFR 加注率<b>—/)
+  await ui.send('nav:play')
+  await ui.send('fold:1')
+  await ui.send('nav:stats')
+  assert.match(ui.html(), /翻牌前親自決策的 1 手/)
+  assert.match(ui.html(), /VPIP 入池率<b>0.0%/)
+  await ui.send('record:1')
+  await ui.send('retry:9')
+  await ui.send('fold:0')
+  await ui.send('nav:stats')
+  await ui.send('scope:retry')
+  assert.match(ui.html(), /GTO 未評分 · 1 次決策/)
+  await ui.send('scope:preset')
+  assert.match(ui.html(), /GTO 未評分 · 2 次決策/)
+  await ui.send('scope:all')
+  assert.match(ui.html(), /GTO 未評分 · 3 次決策/)
+})
+
+test('street mix splits checks from calls and counts multiple decisions per street', async () => {
+  const store = new Map(), ui = app(store)
+  await ui.send('fold:0')
+  const state = ui.game(), t = state.records[0]
+  t.exercise = false
+  t.scriptedCount = 0
+  const action = (s, action, amount) => ({ i: 0, s, action, amount, at: Date.now() })
+  t.log = [
+    action(0, 'raise', 3), action(0, 'call', 6),
+    action(1, 'call', 0), action(1, 'fold', 0),
+  ]
+  store.set('riverlab2', JSON.stringify(state))
+  const restored = app(store)
+  await restored.send('nav:stats')
+  const html = restored.html()
+  assert.match(html, /GTO 未評分 · 4 次決策/)
+  assert.match(html, /翻牌前親自決策的 1 手/)
+  assert.match(html, /VPIP 入池率<b>100.0%/)
+  assert.match(html, /PFR 加注率<b>100.0%/)
+  const table = html.match(/<tbody>(.*?)<\/tbody>/s)[1]
+  const rates = [...table.matchAll(/<td>([\d.%—]+)/g)].map(m => m[1])
+  assert.deepEqual(rates.slice(0, 8), ['0.0%', '0.0%', '50.0%', '50.0%', '50.0%', '50.0%', '0.0%', '0.0%'])
+  assert.deepEqual(rates.slice(8), Array(8).fill('—'))
 })

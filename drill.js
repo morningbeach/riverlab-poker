@@ -215,7 +215,7 @@ const Drill = (() => {
       call: side('call'),
     }
   }
-  function trend(rows, span = 7, now = Date.now(), ratio = 0) {
+  function firstAttemptsByDay(rows, span, now, ratio) {
     if (![7, 30].includes(span)) throw Error('Invalid trend period')
     const today = ordinal(now)
     const bins = Array.from({ length: span * 2 }, () => [])
@@ -225,6 +225,10 @@ const Drill = (() => {
       const age = today - ordinal(r.at)
       if (bins[age]) bins[age].push(r)
     }
+    return { bins, today }
+  }
+  function trend(rows, span = 7, now = Date.now(), ratio = 0) {
+    const { bins, today } = firstAttemptsByDay(rows, span, now, ratio)
     const days = bins.slice(0, span).map((bin, age) => ({
       ...metrics(bin), date: (today - age) * day,
     })).reverse()
@@ -236,7 +240,7 @@ const Drill = (() => {
   }
 
   // Rebuild from the append-only journal so no migration or second timer store is needed.
-  function reviews(rows, now = Date.now()) {
+  function reviewState(rows, now, onFirst) {
     const waiting = new Map()
     let attempts = 0, passed = 0
     for (let i = rows.length - 1; i >= 0; i--) {
@@ -248,6 +252,7 @@ const Drill = (() => {
       } else if (r.retry && r.reviewKey) {
         const item = waiting.get(r.reviewKey)
         if (!item || item.at > r.at) continue
+        if (!item.count) onFirst?.(item.q, r)
         attempts++
         item.count++
         if (r.loss === 0) {
@@ -264,6 +269,44 @@ const Drill = (() => {
       next: queue[0]?.at ?? null, passed, attempts,
     }
   }
+  function reviews(rows, now = Date.now()) {
+    return reviewState(rows, now)
+  }
+  function scenarios(rows, span = 7, now = Date.now(), ratio = 0) {
+    const { bins, today } = firstAttemptsByDay(rows, span, now, ratio)
+    const groups = new Map()
+    function group({ role, bet, pot }) {
+      const size = bet / pot, key = role + size
+      if (!groups.has(key)) groups.set(key, {
+        role, ratio: size, current: [], previous: [], reviewed: 0, passed: 0, due: 0,
+      })
+      return groups.get(key)
+    }
+    for (const [age, bin] of bins.entries()) {
+      const period = age < span ? 'current' : 'previous'
+      for (const r of bin) group(r.q)[period].push(r)
+    }
+    // Replay all history before filtering. A later pass cannot replace an earlier miss.
+    const journal = rows.filter(({ q }) =>
+      q.model === 'river-lp-1' && Array.isArray(q.board) && (!ratio || q.bet === ratio * q.pot),
+    )
+    const queue = reviewState(journal, now, (q, r) => {
+      if (today - ordinal(r.at) >= span) return
+      const g = group(q)
+      g.reviewed++
+      if (r.loss === 0) g.passed++
+    })
+    for (const { q } of queue.due) group(q).due++
+    for (const g of groups.values()) {
+      for (const period of ['current', 'previous']) {
+        const m = metrics(g[period])
+        g[period] = { n: m.n, loss: m.loss, delta: m[g.role].delta }
+      }
+    }
+    return [...groups.values()].sort((a, b) =>
+      a.role === b.role ? a.ratio - b.ratio : a.role === 'bet' ? -1 : 1,
+    )
+  }
   function remix(q, count) {
     // A single global suit permutation preserves collisions, ties and the LP matrix.
     const suits = 'shdc'
@@ -271,6 +314,6 @@ const Drill = (() => {
     const pair = (h) => h.map(swap)
     return { ...q, board: q.board.map(swap), btn: q.btn.map(pair), bb: q.bb.map(pair) }
   }
-  return { deal, solve, analyze, grade, valid, weakness, trend, reviews, remix }
+  return { deal, solve, analyze, grade, valid, weakness, trend, reviews, scenarios, remix }
 })()
 if (typeof module !== 'undefined') module.exports = Drill

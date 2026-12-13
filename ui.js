@@ -347,9 +347,35 @@ const recordRow = (t, i) =>
   `<div class="entry">${btn('mark:' + i, icon('book'), 'square ' + (t.star ? 'marked' : ''), '標記')}${btn('record:' + i, `<span>桌 ${pad(t.id + 1)} · #${t.num}</span><span class="cards mini">${cards(t.p[0].hole)}</span><strong>${pos(t, 0)}</strong><span class="cards mini community">${cards(t.board)}</span><span class="grow"></span><b class="${t.net >= 0 ? 'green' : 'red'}">${signed(t.net)} BB</b>${icon('chev')}`, 'row')}</div>`
 function historyPage() {
   return `<section class="library"><div class="title"><h2>手牌紀錄</h2><div class="grow"></div>${btn('filter', onlyStar ? '顯示全部' : '只看標記', 'secondary')}${btn('export', '匯出 JSON', 'secondary')}</div>
- <div class="panel">${records.map((t, i) => (onlyStar && !t.star ? '' : recordRow(t, i))).join('') || '<p>尚無符合的紀錄。完成一手後即可在此逐街覆盤。</p>'}</div><p>這台裝置保留最近 500 手。點選任一手可查看攤牌、行動與跟注門檻。</p></section>`
+ <div class="panel">${records.map((t, i) => (onlyStar && !t.star ? '' : recordRow(t, i))).join('') || '<p>尚無符合的紀錄。完成一手後即可在此逐街覆盤。</p>'}</div><p>這台裝置保留最近 500 手。點選任一手可查看攤牌、行動與跟注門檻。一般牌桌的範圍和下注選項沒有匹配的求解基準，GTO 未評分。</p></section>`
 }
 let statsScope = 'random'
+function streetStats(playerHands) {
+  const counts = streets.map(() => [0, 0, 0, 0])
+  let n = 0
+  for (const actions of playerHands) {
+    for (const a of actions) {
+      if (!Number.isInteger(a.street) || !counts[a.street]) continue
+      const index = a.action === 'call' && a.amount === 0
+        ? 1
+        : ['fold', 'check', 'call', 'raise'].indexOf(a.action)
+      if (index < 0) continue
+      counts[a.street][index]++
+      n++
+    }
+  }
+  return `<section class="panel streetStats">
+    <div class="studyHeading">我的逐街動作<small>GTO 未評分 · ${n} 次決策</small></div>
+    <table><thead><tr><th>街次</th><th>棄牌</th><th>過牌</th><th>跟注</th><th>下注或加注</th></tr></thead>
+    <tbody>${counts.map((row, i) => {
+      const total = row.reduce((sum, x) => sum + x, 0)
+      return `<tr><th scope="row">${streets[i]}<small>${total} 次</small></th>${row.map(count =>
+        `<td>${total ? Study.pct(count / total) + '<small>' + count + ' 次</small>' : '—'}</td>`
+      ).join('')}</tr>`
+    }).join('')}</tbody></table>
+    <p>以各街的實際決策次數為分母，同一手可能行動多次。只計入你親自選擇的動作。一般牌桌沒有匹配的求解基準，未計算 GTO 頻率或 EV 損失。</p>
+  </section>`
+}
 function statsPage() {
   const pool = records.filter(
     (t) =>
@@ -366,13 +392,9 @@ function statsPage() {
 
   let n = pool.length,
     total = pool.reduce((sum, r) => sum + r.net, 0)
-  function percentage(fn) {
-    return n
-      ? ((pool.filter((t) => t.log.some((a) => !a.i && !a.s && fn(a))).length * 100) / n).toFixed(
-          1,
-        ) + '%'
-      : '—'
-  }
+  const playerHands = pool.map(t => journalHand(t, started).actions.filter(a => a.source === 'player'))
+  const preflop = playerHands.map(actions => actions.filter(a => a.street === 0)).filter(a => a.length)
+  const percentage = fn => ratio(preflop.filter(actions => actions.some(fn)).length, preflop.length)
   let series = [0]
   for (let t of [...pool].reverse()) series.push(series.at(-1) + t.net)
   let max = Math.max(...series),
@@ -404,7 +426,8 @@ function statsPage() {
    })
    .join('')}</div>
 
- <p>上方依最近 500 手篩選，含電腦對手。預設排除指定情境與重打。以下進階分析只看目前篩選中的隨機牌局。</p>
+ ${streetStats(playerHands)}
+ <p>上方依最近 500 手篩選。入池率和加注率以翻牌前親自決策的 ${preflop.length} 手為分母，排除預設動作和重打起點前的歷史。以下進階分析只看目前篩選中的隨機牌局。</p>
  <section class="panel box"><div class="studyHeading">翻牌前與持續下注<small>實際次數 / 機會數</small></div>
  <div class="metrics">${[
    ['3-bet 再加注', d.three, d.threeOpp],
@@ -483,6 +506,7 @@ function review(t) {
     `<div class="cards">${cards(t.p[0].hole)}　${cards(t.board)}</div>
  ${btn('frame:0', '逐步重播 ' + icon('arrow'), 'secondary wide')}
  <h3>${signed(t.net)} BB · ${t.winners.map((i) => seats[i]).join('、')} 勝出</h3>
+ <p>GTO 未評分。這手沒有匹配的求解基準，淨輸贏與跟注門檻僅供覆盤。</p>
  ${
    t.show
      ? live(t)
@@ -738,7 +762,7 @@ async function dispatch(cmd, element) {
 }
 function archive(t) {
   t.completedAt = Date.now()
-  t.version = '1.2.3'
+  t.version = '1.2.4'
   records.unshift(t)
   records.length = Math.min(500, records.length)
 }

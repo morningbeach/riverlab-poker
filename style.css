@@ -813,16 +813,16 @@ h4 {
   margin-top: 8px;
   padding-top: 10px;
 }
-.event b {
+.event > b {
   width: 38px;
   font-size: 11px;
   color: #96a2ad;
 }
-.event span,
+.event > span,
 h4 span {
   margin-left: auto;
 }
-.event span {
+.event > span {
   color: #b1bcc5;
 }
 .green,
@@ -2656,4 +2656,157 @@ nav button[data-do='nav:drill']:not(.selected) {
   .drTrend, .drQueue, .drStat { padding: 13px; }
   .drCompare small { font-size: 12px; }
   .drDaily { height: 88px; }
+}
+
+/* Fixed river spot, optional pacing and same-scenario comparisons */
+.drFixed,
+.drSpeed,
+.drRetention {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.drFixed {
+  padding-block: 3px;
+}
+.drSpeed {
+  font-size: 13px;
+  padding: 3px 14px;
+  border-top: 1px solid var(--edge);
+  color: var(--muted);
+}
+.drSpeed span { margin-right: auto; }
+.drSpeed button,
+.drFixed button {
+  min-height: 44px;
+  min-width: 46px;
+  padding: 0 8px;
+}
+.drFixed button { color: #e2f6ee; }
+.drScenes {
+  grid-column: 1 / -1;
+  scroll-margin-top: 14px;
+  padding: 14px 0;
+  min-width: 0;
+}
+.drScenes p {
+  color: #d8e6e4;
+  margin: 5px 0;
+}
+.drSceneGrid,
+.drPeriods {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.drSceneGrid {
+  margin-top: 14px;
+  align-items: start;
+}
+.drSceneGrid section {
+  border: 1px solid var(--edge);
+  background: #171e21;
+  border-radius: 16px;
+  overflow: hidden;
+}
+.drSceneGrid h4 {
+  margin: 0;
+  background: #1b302c;
+  color: var(--green);
+  padding: 13px 18px;
+  font-size: 15px;
+}
+.drSceneGrid section + section h4 {
+  color: #adceff;
+  background: #192938;
+}
+.drSpot {
+  padding: 8px 18px;
+  border-top: 1px solid var(--edge);
+}
+.drSpot button {
+  min-height: 44px;
+  padding-inline: 16px;
+  color: var(--lime);
+}
+.drPeriods {
+  margin: 8px 0 12px;
+  color: #c8d4d3;
+  font-size: 13px;
+}
+.drPeriods > div + div {
+  padding-left: 14px;
+  border-left: 1px solid #364447;
+}
+.drPeriods strong {
+  display: block;
+  color: #eff7f5;
+  margin: 3px 0;
+  font-size: 19px;
+}
+.drPeriods > div + div strong { color: #b9c8c7; }
+.drRetention {
+  font-size: 13px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+  color: var(--muted);
+}
+.drRetention b { color: #e0efe9; }
+@media (max-width: 680px) {
+  .drSceneGrid { grid-template-columns: 1fr; }
+  .drSceneGrid h4, .drSpot { padding-inline: 13px; }
+  .drSpeed { gap: 2px; padding-inline: 8px; }
+  .drSpeed button { padding-inline: 5px; }
+  .drFixed button { padding-inline: 3px; }
+}
+.drMoves button.drStop { flex: 0 0 76px; }
+.drFeedback { scroll-margin-block: 10px; }
+.dr > .drScenes { padding-top: 4px; }
+.dr > .drScenes small { color: var(--muted); font-size: 13px; line-height: 1.6; }
+@media (max-width: 620px) {
+  .drHead button { flex: 1 0 auto; padding: 0 4px; min-height: 42px; }
+}
+.drSpot .drArchive { padding: 0 8px; min-width: 44px; color: #c4d8d4; }
+.drLog .drDownloads { border-top: 1px solid var(--edge); padding-top: 10px; gap: 10px; }
+.drLog .drDownloads button { color: #e3efed; min-height: 44px; }
+.drFeedback [role='alert'] { margin: 0 0 12px; color: #ffb9ae; }
+@media (max-width: 430px) {
+  .drLog .drSetup button { padding: 0 5px; min-height: 42px; }
+  .drLog .drDownloads button { flex: 1; }
+}
+
+/* Observed general-table decisions, separate from solved river spots. */
+.streetStats { margin-top: 16px; padding: 18px; }
+.streetStats .studyHeading { flex-wrap: wrap; gap: 6px; }
+.streetStats table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.streetStats th:first-child { text-align: left; }
+.streetStats th, .streetStats td {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 3px;
+}
+.streetStats thead th { font-weight: 500; color: #c1ccce; }
+.streetStats tbody small { display: block; font-weight: 400; color: #a2b5b7; }
+.library .streetStats p { padding: 12px 0 0; color: #afbcbe; font-size: 13px; }
+@media (max-width: 520px) {
+  .streetStats { padding: 12px 9px; }
+  .streetStats table { font-size: 12px; }
+  .streetStats tbody small { font-size: 11px; }
+  .streetStats th, .streetStats td { padding-inline: 1px; }
+}
+
+@media (max-width: 520px) {
+  .entry { padding-left: 3px; }
+  .entry .row { min-width: 0; font-size: 13px; padding-inline: 5px; gap: 6px; }
+  .entry .row > span:first-child { white-space: normal; overflow-wrap: anywhere; }
+  .entry .row > svg { display: none; }
+  dialog .heading { padding: 9px 12px; gap: 4px; }
+  dialog .heading h2 { font-size: 16px; min-width: 0; }
+  .content > .cards { font-size: min(17px, 4.1vw); }
+  .content .event { flex-wrap: wrap; }
 }
