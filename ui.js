@@ -137,10 +137,17 @@ function storageStatus() {
     : ''
   const blindWarning = blindQueue.length && !blindWriting
     ? '河牌盲練有 ' + blindQueue.length + ' 筆只保留在本頁，請在關閉前補存或匯出。' : ''
-  const message = [gameSlot.warning, practiceSlot.warning, journalWarning, blindWarning].filter(Boolean).join(' ')
+  const weightWarning = WeightLesson.pending() ? '權重短課有 ' + WeightLesson.pending() + ' 筆待存。' : ''
+  const message = [gameSlot.warning, practiceSlot.warning, journalWarning, blindWarning, weightWarning].filter(Boolean).join(' ')
   const bar = $('#storageWarning')
   bar.textContent = message
   bar.hidden = !message
+  if (weightWarning) {
+    const actions = document.createElement('div')
+    actions.className = 'journalActions'
+    actions.innerHTML = btn('weight:flush', '補存短課', 'secondary') + btn('weight:export', '匯出短課', 'secondary')
+    bar.append?.(actions)
+  }
   if (blindWarning) {
     const actions = document.createElement('div')
     actions.className = 'journalActions'
@@ -156,7 +163,7 @@ function storageStatus() {
   }
 }
 window.addEventListener?.('beforeunload', event => {
-  if (!blindQueue.length && (checkpointed || !pendingHands.size) && !Object.values(streetTrainers).some(t => t.hasUnsaved())) return
+  if (!WeightLesson.pending() && !blindQueue.length && (checkpointed || !pendingHands.size) && !Object.values(streetTrainers).some(t => t.hasUnsaved())) return
   event.preventDefault()
   event.returnValue = true
 })
@@ -561,15 +568,15 @@ function publicHand(t, session) {
     ),
   }
 }
-function downloadHands(name, rows) {
+function downloadHands(name, rows, header = null) {
   const link = document.createElement('a')
   link.download = name
-  const parts = ['[']
+  const parts = [header ? JSON.stringify(header).slice(0, -1) + ',"rows":[' : '[']
   for (const row of rows) {
     if (parts.length > 1) parts.push(',\n')
     parts.push(row)
   }
-  parts.push(']')
+  parts.push(header ? ']}' : ']')
   link.href = URL.createObjectURL(new Blob(parts, { type: 'application/json' }))
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 1000)
@@ -712,11 +719,25 @@ function displayFrame(i) {
  ${!t.done && t.turn === 0 ? btn('retry:' + i, '從這裡重打', 'secondary wide') : ''}`,
   )
 }
-const blindFields = ['model', 'version', 'id', 'index', 'at', 'hole', 'board', 'hero', 'opponent',
+const blindFields = ['model', 'version', 'day', 'offset', 'id', 'index', 'at', 'hole', 'board', 'hero', 'opponent',
   'call', 'before', 'range', 'assumption', 'choice', 'retry', 'wins', 'ties', 'n', 'callEV', 'status', 'delayed', 'reviewOf', 'stage']
+function blindDateValid(r) {
+  if (r.version !== '1.3.10') return r.day === undefined && r.offset === undefined
+  if (!Number.isInteger(r.offset) || r.offset < -840 || r.offset > 720) return false
+  return new Date(r.at - r.offset * 60000).toISOString().slice(0, 10) === r.day
+}
+function blindFileRows(input) {
+  if (Array.isArray(input)) return input
+  const { format, model, schemaVersion, total, pending, complete, rows } = input ?? {}
+  if (format !== 'riverlab-blind' || schemaVersion !== 1 || model !== 'river-range-1' ||
+      !Array.isArray(rows) || total !== rows.length || !Number.isInteger(pending) ||
+      pending < 0 || pending > total || complete !== true) throw Error('Incomplete file')
+  return rows
+}
 // Check a standalone file in its original order, without borrowing missing
 // parents from local history. The export has no hidden cards or action log.
-async function auditBlind(file, active = () => true, progress = () => {}) {
+async function auditBlind(input, active = () => true, progress = () => {}) {
+  const file = blindFileRows(input)
   if (!Array.isArray(file) || !file.length) throw Error('Not a blind journal')
   const local = await readBlind()
   if (!local.complete) throw Error('Local read failed')
@@ -729,7 +750,7 @@ async function auditBlind(file, active = () => true, progress = () => {}) {
     decisions.set(JSON.stringify([r.id, r.index]), spot(r))
   }
   const result = { invalid: 0, conflict: 0, duplicate: 0, missing: 0, fresh: 0 }
-  const rows = [], originals = new Set(), accepted = new Set(), now = Date.now()
+  const rows = [], additions = [], originals = new Set(), accepted = new Set(), now = Date.now()
   for (const [i, r] of file.entries()) {
     if (i && i % 100 === 0) {
       progress(i, file.length)
@@ -739,7 +760,7 @@ async function auditBlind(file, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.][789]$/.test(r.version) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -753,7 +774,7 @@ async function auditBlind(file, active = () => true, progress = () => {}) {
       result.invalid++
       continue
     }
-    const id = key(r), decision = JSON.stringify([r.id, r.index]), value = serialize(r)
+    const id = key(r), decision = JSON.stringify([r.id, r.index]), value = serialize({ ...r, callEV: ev })
     if ((decisions.has(decision) && decisions.get(decision) !== spot(r)) ||
         (known.has(id) && known.get(id) !== value) || (seen.has(id) && seen.get(id) !== value)) {
       result.conflict++
@@ -770,20 +791,52 @@ async function auditBlind(file, active = () => true, progress = () => {}) {
       result.missing++
       continue
     }
-    rows.push(r)
+    // Only the derived value is used when deciding whether to schedule.
+    rows.push({ ...r, callEV: ev })
   }
   blindReviews(rows, now, accepted)
   for (const r of rows) {
     if (r.delayed && !accepted.has(r)) result.missing++
     else if (known.has(key(r))) result.duplicate++
-    else result.fresh++
+    else {
+      result.fresh++
+      additions.push(r)
+    }
   }
+  result.legacy = rows.some(r => !r.day)
+  if (result.fresh && !result.missing && !result.invalid && !result.conflict)
+    result.plan = BlindImport.preview(local, additions)
   return result
+}
+function blindPlanText(plan) {
+  if (!plan) return '請先補存待寫作答，並確認本機紀錄與複習關聯完整。'
+  if (plan.issue) return plan.issue
+  return `到期 ${plan.before} → ${plan.after} 手。原本的作答會保留。`
+}
+async function applyBlindPlan(undo) {
+  const plan = undo ? modal.blindUndo : $('#blindCheck')?.plan
+  if (!modal.open || !plan || plan.issue) return
+  modal.blindUndo = null
+  show('更新盲練紀錄', '<p id="blindBusy">正在核對本機紀錄…</p>')
+  const target = $('#blindBusy')
+  let note
+  try {
+    await BlindImport.commit(plan)
+    blindPlan = []
+    refreshBlindHome()
+    note = (undo ? '已撤回 ' : '已合併 ') + plan.count + ' 筆盲練紀錄。'
+  } catch {
+    note = '未寫入。請重新核對本機紀錄、其他分頁和剩餘空間。'
+  }
+  if (modal.open && target === $('#blindBusy'))
+    show('盲練紀錄', '<p>' + note + '</p>' + btn('blindHistory', '查看紀錄與複習', 'primary wide'))
+  else toast(note)
 }
 async function showBlindCheck(input) {
   const file = input.files?.[0], output = $('#blindCheck')
   if (!file || !output) return
   const active = () => modal.open && output === $('#blindCheck') && input.files[0] === file
+  output.plan = null
   output.textContent = '正在本機核對…'
   try {
     const rows = JSON.parse(await file.text())
@@ -791,7 +844,17 @@ async function showBlindCheck(input) {
     const result = await auditBlind(rows, active, (i, n) => { output.textContent = `已檢查 ${i} / ${n}` })
     if (!active() || !result) return
     const { fresh, duplicate, invalid, missing, conflict } = result
-    output.textContent = `共 ${rows.length} 筆。相符新紀錄 ${fresh}，重複 ${duplicate}，格式或算式異常 ${invalid}，複習或重試關聯異常 ${missing}，內容衝突 ${conflict}。未寫入資料。`
+    output.innerHTML = `共 ${blindFileRows(rows).length} 筆。相符新紀錄 ${fresh}，重複 ${duplicate}，格式或算式異常 ${invalid}，複習或重試關聯異常 ${missing}，內容衝突 ${conflict}。尚未寫入資料。`
+    if (result.legacy || Array.isArray(rows))
+      output.innerHTML += '<br>舊版作答依本機日期推算，跨時區可能使複習關聯不符。清單檔無法檢查漏筆。'
+    if (invalid || missing || conflict) output.innerHTML += '<br>整批暫停。請使用完整、未修改的原始備份。'
+    else if (fresh) {
+      output.innerHTML += '<br>' + blindPlanText(result.plan)
+      if (result.plan && !result.plan.issue) {
+        output.plan = result.plan
+        output.innerHTML += btn('mergeBlind', '確認合併 ' + fresh + ' 筆', 'primary wide')
+      }
+    }
   } catch {
     if (active()) output.textContent = '無法辨識檔案或讀取本機紀錄。未寫入資料。'
   }
@@ -801,8 +864,14 @@ async function blindHistory(download = false) {
   const { rows, pending, complete } = data
   if (download) {
     const items = rows.map(r => JSON.stringify(r, blindFields))
+    if (download === 'backup') return downloadHands('riverlab-blind-v1.json', items, {
+      format: 'riverlab-blind', schemaVersion: 1, model: 'river-range-1',
+      total: rows.length, pending, complete, exportedAt: new Date().toISOString(),
+    })
     return downloadHands('riverlab-blind' + (complete ? '' : '-partial') + '.json', items)
   }
+  modal.blindUndo = BlindImport.preview(data)
+  const undo = modal.blindUndo
   const recent = blindFirst(rows), groups = blindStats(recent)
   pairedRiver = null
   const followUp = complete ? blindRecommendation(recent) : ''
@@ -826,9 +895,13 @@ async function blindHistory(download = false) {
     }).join('')}
     <p>river-range-1 · 假設範圍內每個合法組合等權，逐組枚舉，比較跟注與棄牌。原牌 GTO 未評分。樣本與選題不同，不能推論長期進步。</p>
     ${pending ? btn('blindFlush', '重試寫入', 'secondary wide') : ''}
+    ${rows.length && complete ? btn('blindBackup', '下載盲練備份 v1', 'primary wide') : ''}
     ${rows.length ? btn('blindExport', complete ? '匯出所有盲練作答' : '僅匯出待存作答', 'secondary wide') : ''}
-    <details><summary>核對盲練備份 · 唯讀</summary>
-      <p>選擇 v1.3.7 至 v1.3.9 的 riverlab-blind.json。依可見牌與假設重算 EV，按本機日期核對複習。無法證明原牌真實性或檔案完整性。不合併，關閉即可取消。</p>
+    ${undo ? `<details><summary>撤回最新盲練匯入 · ${undo.count} 筆</summary>
+      <p>${blindPlanText(undo)} 建議先下載完整備份。</p>
+      ${undo.issue ? '' : btn('undoBlind', '確認撤回最新批次', 'secondary wide')}</details>` : ''}
+    <details><summary>核對與合併盲練備份</summary>
+      <p>選擇盲練備份 v1 或舊版 JSON 清單。先逐組重算 EV、核對首答和排程。無法證明原始牌局真實性。確認前關閉即可取消。</p>
       <input type="file" accept=".json,application/json" id="blindFile" aria-label="選擇盲練備份">
       <p id="blindCheck" role="status"></p></details>
     ${btn('close', '關閉紀錄', 'primary wide')}</div>`)
@@ -925,7 +998,7 @@ function blindHomeCard({ rows, complete, pending }) {
     <p>從封存練跟棄。原牌只比較假設範圍，GTO 未評分。</p></div>
     <div class="coachActions">
       ${complete && total ? btn('homeRiver:due', '複習 ' + due.length + ' 手 →', 'primary') : ''}
-      ${btn('blindLibrary', '挑選手牌', 'secondary')}${btn('blindHistory', '紀錄與複習', 'secondary')}</div>
+      ${btn('blindLibrary', '挑選手牌', 'secondary')}${btn('blindHistory', '紀錄與複習', 'secondary')}${btn('weight:start','權重短課','secondary')}</div>
     ${pick ? `<div class="riverTransfer">${blindReason(pick)}
       <p>同位置與比例的新題採 river-lp-1，BTN 全下，雙方各 6 組牌。</p>
       <div class="coachActions">${btn('homeRiver:guide', '逐手練 5 手', 'primary')}${btn('homeRiver:test', '盲測 5 手', 'secondary')}</div></div>` : ''}`
@@ -971,6 +1044,221 @@ function riverTransfer(spot, range, choice, callEV, fromHistory = false) {
     <p>位置與比例相同。新題設定 BTN 全下，雙方各 6 組牌，用 river-lp-1 求解。原牌的假設範圍與分數不會帶入模型。</p>
     <div class="coachActions">${btn('paired:guide', '逐手練 5 手', 'primary')}${btn('paired:test', '盲測 5 手', 'secondary')}</div></section>`
 }
+// A conditional exercise. Only the seven visible cards and the two amounts
+// can transfer from a real decision. No hidden cards or solver grades.
+const WeightLesson = (() => {
+  let spot, current, queue = [], writing = null
+  const fields = ['at','model','status','version','hole','board','before','call','weight','choice','retry','source','ev','equity','threshold','crossing','expected']
+  function analyze({ hole, board, before, call }) {
+    const pairs = Study.river(hole, board, ['AA','KK','QQ'], evaluate)
+    const ak = Study.river(hole, board, ['AKs','AKo'], evaluate)
+    return { before, call, pairs, ak }
+  }
+  function prepare({ hole, board, before, call }) {
+    spot = { hole: [...hole], board: [...board], before, call }
+  }
+  function fresh() {
+    const deck = Study.deck.slice()
+    const draw = () => deck.splice(Math.floor(Math.random() * deck.length), 1)[0]
+    const call = [2,3,4,6][Math.floor(Math.random() * 4)]
+    return { hole: [draw(), draw()], board: Array.from({ length: 5 }, draw), before: 4 + call, call }
+  }
+  function question(hand, source, retry = false, weight) {
+    const data = analyze(hand)
+    const { pairs, ak, before, call } = data
+    const calc = w => Study.riverWeight(pairs, ak, w, before, call)
+    const { crossing } = calc(0)
+    const pivot = crossing * 100
+    // Use both sides of an interior crossing. An exact tie and a range
+    // with no crossing are also valid exercises.
+    const options = crossing > 0 && crossing < 2 ?
+      [Math.ceil(pivot) - 1, Math.floor(pivot) + 1] : [25, 50, 100, 150]
+    weight ??= options[Math.floor(Math.random() * options.length)]
+    return { hand, source, retry, data, options, weight, result: calc(weight) }
+  }
+  // Use the last 30 distinct first boards. Reopening the same archived
+  // spot or changing its weight does not give the hand a second vote.
+  function recommend(first) {
+    const groups = new Map()
+    for (const r of first.slice(0, 30)) {
+      const ratio = r.call / (r.before - r.call)
+      if (!groups.has(ratio)) groups.set(ratio, [])
+      groups.get(ratio).push(r)
+    }
+    let pick
+    for (const [ratio, rows] of groups) {
+      const misses = rows.filter(r => r.expected !== r.choice)
+      if (misses.length < 2 || !rows.slice(0, 5).some(r => r.expected !== r.choice)) continue
+      if (!pick || misses.length > pick.misses || (misses.length === pick.misses && misses[0].at > pick.at)) {
+        const { before, call, at } = misses[0]
+        pick = { ratio, before, call, at, misses: misses.length, n: rows.length }
+      }
+    }
+    return pick
+  }
+  let journal = [], suggested
+  function newDeal(target) {
+    // Mix challenging boundaries with hands where counting alone suffices.
+    const focus = Math.random() < 0.75
+    let q
+    for (let i = 0; i < 24; i++) {
+      const hand = fresh()
+      if (target) {
+        hand.before = target.before
+        hand.call = target.call
+      }
+      q = question(hand, target ? 'target' : 'practice')
+      if (!focus || q.result.opposite != null) break
+    }
+    return q
+  }
+  async function history(filter, start = 0) {
+    const target = $('#weightRound')
+    if (!target) return
+    while (writing) await writing
+    let saved
+    try { saved = await answerJournal('riverlab-weight') }
+    catch { return toast('無法讀取短課紀錄，請重試。') }
+    if (!modal.open || target !== $('#weightRound')) return
+    const all = saved.concat(queue).reverse().filter(r => r?.model === 'river-weight-1' &&
+      Number.isSafeInteger(r.at) && Number.isInteger(r.weight) && r.weight >= 0 && r.weight <= 200 &&
+      Number.isFinite(r.before) && Number.isFinite(r.call) && r.before > r.call && r.call > 0 &&
+      ['call','fold','tie'].includes(r.choice) && ['call','fold','tie'].includes(r.expected) &&
+      Array.isArray(r.hole) && Array.isArray(r.board) && r.hole.length === 2 && r.board.length === 5 &&
+      [...r.hole,...r.board].every(c => Study.deck.includes(c)))
+    const first = all.filter(r => !r.retry)
+    const miss = first.filter(r => r.expected !== r.choice)
+    const unique = new Set()
+    suggested = recommend(first.slice().reverse().filter(r => {
+      // Keep only the earliest first answer for each exact spot.
+      const id = JSON.stringify([r.hole.slice().sort(), r.board.slice().sort(), r.before, r.call])
+      if (unique.has(id)) return false
+      unique.add(id)
+      return true
+    }).reverse())
+    const rows = filter === 'miss' ? miss : all
+    journal = rows.slice(start, start + 8)
+    current = null
+    target.innerHTML = `<section class="riverWorkshop weightClass">
+      <b>權重短課 · 共 ${all.length} 筆</b>
+      <p>初次作答 ${first.length} 筆，判斷不符 ${miss.length} 筆。重練及同牌換權重另計。只反映假設下的判斷，不能推論長期進步。</p>
+      ${suggested ? `<p>為什麼練這個尺度？最近 30 手不同題面中，面對約 ${+(suggested.ratio * 100).toFixed(2)}% 底池，${suggested.n} 手有 ${suggested.misses} 手判斷不符，最近五手同尺度仍有出現。</p>
+        ${btn('weight:target','同尺度換新牌 →','primary wide')}` : ''}
+      <div class="coachActions">${btn('weight:all','全部','secondary')}${btn('weight:miss','初答不符','secondary')}</div>
+      ${journal.map((r,i) => btn('weight:open-' + i,
+        '<span>' + esc(new Date(r.at).toLocaleDateString('zh-TW')) + ' · AK × ' + (r.weight/100).toFixed(2) +
+        (r.retry ? ' · 重練' : '') + '</span><span>' + (r.expected === r.choice ? '吻合' : '不符') + ' ›</span>', 'weightEntry')).join('') || '<p>尚無符合的作答。</p>'}
+      <div class="coachActions">
+      ${start ? btn('weight:' + filter + '-' + (start - 8), '上一頁','secondary') : ''}
+      ${start + 8 < rows.length ? btn('weight:' + filter + '-' + (start + 8), '下一頁','secondary') : ''}
+      ${btn('weight:next','練新題','primary')}</div>
+      ${btn('weight:export','匯出短課作答','secondary wide')}${back()}</section>`
+  }
+  function back() {
+    return $('.weightLab') ? btn('weight:back','回到原牌','secondary wide') : ''
+  }
+  function render() {
+    const target = $('#weightRound')
+    if (!target || !current) return
+    const { hand, source, data, weight, row } = current
+    const credit = g => g.wins + g.ties / 2
+    const { hole, board, before, call } = hand
+    const label = { fold: '棄牌', call: '跟注', tie: '等值' }
+    const count = g => `${g.n} 組，贏 ${g.wins}、平 ${g.ties}、輸 ${g.losses}`
+    const lesson = row ? `<b>${row.choice === row.expected ? '判斷吻合' : '再算一次'} · 你選了${label[row.choice]}</b>
+      <p>先扣除可見牌。QQ+ 有 ${count(data.pairs)}。AK 有 ${count(data.ak)}。平手算半勝。</p>
+      <p>設 AK 每組權重為 x。打平時，(${credit(data.pairs)} + ${credit(data.ak)}x) ÷ (${data.pairs.n} + ${data.ak.n}x) = ${call} ÷ (${before} + ${call})。</p>
+      ${weightOutput(data, weight)}
+      <div class="coachActions">${btn('weight:next','下一手 →','primary')}${btn('weight:other','同牌換權重','secondary')}${btn('weight:retry','原題重試','secondary')}</div>
+      <small id="weightSave" role="status">${current.review ? '回看已存作答' : queue.length ? '正在儲存…' : '已存於本機短課紀錄'}</small>` :
+      `<p>先數你能贏或平分的組合，再判斷跟注與棄牌哪個 EV 較高。</p>
+      <div class="coachActions">${Object.keys(label).map(k => btn('weight:' + k, label[k], 'secondary')).join('')}</div>`
+    target.innerHTML = `<section class="riverWorkshop weightClass">
+      <b>河牌權重 · ${source === 'table' ? '原牌變式' : source === 'target' ? '同尺度新題' : '模擬題'}${current.retry ? ' · 重練' : ''}</b>
+      <div class="cards mini">${cards(hole)}</div><div class="cards mini">${cards(board)}</div>
+      <p>下注前 ${before-call} BB，對手下注 ${call} BB。只考慮跟棄，無抽水。每組 QQ+ 權重為 1，每組 AK 權重為 <strong>${(weight/100).toFixed(2)}</strong>。</p>
+      ${lesson}
+      <small>river-weight-1 · 假設範圍逐組枚舉，EV 顯示至 0.001 BB。GTO 未評分，與盲練分開。</small>
+      ${btn('weight:all','短課紀錄與重練','secondary wide')}${back()}</section>`
+    target.scrollIntoView?.({ block: 'nearest' })
+  }
+  async function flush() {
+    if (writing) return writing
+    writing = (async () => {
+      try {
+        while (queue.length) {
+          await answerJournal('riverlab-weight', queue[0])
+          queue.shift()
+        }
+      } catch { /* Retain the entire unwritten suffix. */ }
+      finally { writing = null; storageStatus() }
+    })()
+    await writing
+    const note = $('#weightSave')
+    if (note) note.textContent = queue.length ? '未寫入，請補存或匯出。' : '已存於本機短課紀錄'
+  }
+  async function command(action) {
+    if (action === 'flush') return queue.length && flush()
+    if (action === 'export') {
+      while (writing) await writing
+      const pending = queue.slice()
+      let rows
+      try { rows = await answerJournal('riverlab-weight') }
+      catch {
+        if (!pending.length) return toast('無法讀取短課紀錄，請重試。')
+        return downloadHands('riverlab-weight-partial.json', pending.map(r => JSON.stringify(r, fields)))
+      }
+      return downloadHands('riverlab-weight.json', rows.concat(pending).map(r => JSON.stringify(r, fields)))
+    }
+    if (modal.open && $('#weightRound')) {
+      const [op, index] = action.split('-')
+      if (op === 'back') {
+        current = null
+        $('#weightRound').innerHTML = ''
+        return
+      }
+      if (op === 'all' || op === 'miss') return history(op, Number(index) || 0)
+      if (op === 'target' && suggested && !current) {
+        current = newDeal(suggested)
+        return render()
+      }
+      if (op === 'open' && journal[index]) {
+        const row = journal[index]
+        const { hole, board, before, call, weight } = row
+        current = question({hole, board, before, call}, row.source, row.retry, weight)
+        current.row = row
+        current.review = true
+        return render()
+      }
+    }
+    if (action === 'start') {
+      show('短課 · 權重與跟棄', '<div id="weightRound"></div>')
+      current = newDeal()
+    } else if (!modal.open || !$('#weightRound')) return
+    else if (action === 'table' && spot) {
+      const lab = $('.weightLab')
+      if (lab) lab.open = false
+      current = question(spot, 'table')
+    } else if ((!current || current.row) && action === 'next') current = newDeal()
+    else if (!current) return
+    else if (current.row && ['retry','other'].includes(action)) {
+      const { hand, source, options, weight } = current
+      current = question(hand, source, true, action === 'retry' ? weight : options.find(w => w !== weight))
+    } else if (!current.row && ['call','fold','tie'].includes(action)) {
+      const { hand, source, retry, weight, result } = current
+      const { ev, equity, threshold, crossing } = result
+      current.row = { ...hand, source, retry, weight, choice: action, at: Date.now(),
+        model: 'river-weight-1', version: riverlabVersion, status: 'unscored',
+        ev, equity, threshold, crossing, expected: ev === 0 ? 'tie' : ev > 0 ? 'call' : 'fold' }
+      queue.push(current.row)
+      render()
+      return flush()
+    } else return
+    render()
+  }
+  return { command, prepare, question, pending: () => queue.length }
+})()
+
 function weightOutput({ pairs, ak, before, call }, weight) {
   const { equity, ev, crossing, opposite, threshold } = Study.riverWeight(pairs, ak, weight, before, call)
   const pct = n => (n * 100).toFixed(2) + '%'
@@ -987,6 +1275,7 @@ function weightOutput({ pairs, ak, before, call }, weight) {
     <p>${crossing == null ? '' : '打平權重約 ' + crossing.toFixed(3) + ' 倍。'}${contrast}</p>`
 }
 function weightLab({ hole, board, before, call }, range) {
+  WeightLesson.prepare({ hole, board, before, call })
   const pairs = Study.river(hole, board, riverRanges[0], evaluate)
   const ak = Study.river(hole, board, ['AKs', 'AKo'], evaluate)
   const describe = g => `${g.n} 組，贏 ${g.wins}、平 ${g.ties}、輸 ${g.losses}`
@@ -997,7 +1286,8 @@ function weightLab({ hole, board, before, call }, range) {
     <input type="range" min="0" max="200" step="1" value="${range * 100}" data-weights="${esc(JSON.stringify(data))}" aria-valuetext="${range} 倍" ${ak.n ? '' : 'disabled'}></label>
     ${ak.n ? '' : '<p>AK 全被阻擋，調整權重不影響權益。</p>'}
     <div aria-live="polite">${weightOutput(data, range * 100)}</div>
-    <p>river-weight-1 · 相對下注權重，逐組枚舉後再四捨五入。僅試算，不改作答或 GTO 評分。</p></details>`
+    <p>river-weight-1 · 相對下注權重，逐組枚舉後再四捨五入。僅試算，不改作答或 GTO 評分。</p>
+    ${btn('weight:table', '用這手練權重 →', 'secondary wide')}</details><div id="weightRound"></div>`
 }
 function riverWorkshop(index, range, choice) {
   const reviewItem = blindRun?.plan?.[blindRun.i]
@@ -1033,10 +1323,11 @@ function riverWorkshop(index, range, choice) {
       feedback = !edge ? '此假設下跟棄等值。' :
         lower ? `此假設下${choice === 'call' ? '棄牌' : '跟注'}多 ${+Math.abs(ev).toFixed(2)} BB。` :
           `此假設下${choice === 'call' ? '跟注' : '棄牌'}較好。`
+      const at = Date.now(), date = new Date(at)
       blindQueue.push({
         model: 'river-range-1', version: riverlabVersion, status: 'unscored',
         id: run.batch.ids[run.i], hole, board, call, before, hero, opponent, index,
-        at: Date.now(), range, assumption: selected, choice,
+        at, day: localDay(date), offset: date.getTimezoneOffset(), range, assumption: selected, choice,
         ...(original && { delayed: true, reviewOf: original.at, stage: reviewItem.stage }),
         retry: !!original || run.attempt++ > 0, n, wins, ties, callEV: ev,
       })
@@ -1154,6 +1445,7 @@ async function dispatch(cmd, element) {
   let [key, arg] = cmd.split(':'),
     i = Number(arg),
     t = current()
+  if (key === 'weight') return WeightLesson.command(arg)
   if (key.startsWith('coach.')) return Coach.command(key.slice(6), arg)
   if (key.startsWith('dr.')) return Trainer.command(key.slice(3), arg)
   if (key.startsWith('lab.')) {
@@ -1348,6 +1640,12 @@ async function dispatch(cmd, element) {
       return
     case 'blindHistory':
       return blindHistory()
+    case 'mergeBlind':
+      return applyBlindPlan(false)
+    case 'undoBlind':
+      return applyBlindPlan(true)
+    case 'blindBackup':
+      return blindHistory('backup')
     case 'blindExport':
       return blindHistory(true)
     case 'blindFlush':

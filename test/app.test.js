@@ -112,7 +112,11 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
     preview: file => context.previewDrills(file),
     audit: (...args) => context.auditDrills(...args),
     restore: vm.runInContext('Restore', context),
+    blindImport: vm.runInContext('BlindImport', context),
+    undoBlind: async () => context.document.querySelector('#modal').blindUndo,
     auditBlind: (...args) => context.auditBlind(...args),
+    weight: vm.runInContext('WeightLesson', context),
+    round: () => select('#weightRound').innerHTML,
     blindCard: async () => context.blindHomeCard(await context.readBlind()),
     dialog: () => select('#modal').innerHTML,
     inspect: (hand) => context.review(hand),
@@ -666,17 +670,17 @@ function drillDB(abort = false) {
   const compare = (a, b) => typeof a !== typeof b ? (typeof a === 'number' ? -1 : 1)
     : a === b ? 0 : a < b ? -1 : 1
   let failPut = false
-  const imports = []
-  const journals = { 'riverlab-imports': imports, 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops, 'riverlab-blind': blind }
+  const imports = [], weights = []
+  const journals = { 'riverlab-weight': weights, 'riverlab-imports': imports, 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops, 'riverlab-blind': blind }
   return {
-    entries: river, pushes, turns, flops, blind, imports, replays: general.replays,
+    entries: river, pushes, turns, flops, blind, imports, weights, replays: general.replays,
     failImport(value) { failPut = value },
     setAbort(value) { abort = value },
     open(name, version) {
       const entries = journals[name]
       if (!entries) return general.open(name, version)
       assert.equal(version, 1)
-      let cancelled = false, staged
+      let cancelled = false, staged, batch
       const tx = {
         abort() { cancelled = true },
         objectStore() {
@@ -692,12 +696,24 @@ function drillDB(abort = false) {
               staged = structuredClone(value)
               if (failPut) cancelled = true
             },
+            getAllKeys() {
+              batch = new Map(entries.map((r,i) => [i+1, r]))
+              return { result: [...batch.keys()] }
+            },
+            delete(key) { batch.delete(key) },
             getAll() {
               const ordered = entries.map((r, i) => ({ r, key: keyOf(r, i) }))
                 .sort((a, b) => compare(a.key, b.key))
-              return { result: structuredClone(ordered.map(x => x.r)) }
+              const op = { result: structuredClone(ordered.map(x => x.r)) }
+              if (batch) queueMicrotask(() => op.onsuccess())
+              return op
             },
             add(r, key) {
+              if (batch) {
+                if (failPut) cancelled = true
+                batch.set(batch.size + 1, structuredClone(r))
+                return
+              }
               if (key !== undefined && entries.some((row, i) => keyOf(row, i) === key))
                 throw new DOMException('Key already exists', 'ConstraintError')
               if (!abort) {
@@ -722,6 +738,7 @@ function drillDB(abort = false) {
         request.onsuccess()
         queueMicrotask(() => {
           if (abort || cancelled) return tx.onabort()
+          if (batch) entries.splice(0, entries.length, ...batch.values())
           if (staged) imports[0] = staged
           tx.oncomplete?.()
         })
@@ -3124,4 +3141,136 @@ test('standalone blind check replays EV and due links without writing, including
   assert.equal(await target.auditBlind(Array(200).fill(r), () => active, () => { active = false }), null)
   assert.deepEqual(db.blind, rows)
   assert.equal(other.blind.length, 0)
+})
+
+test('weight class: blank first view, exact crossing sides, no model scores, retries and recovery', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  await ui.send('nav:coach')
+  await ui.send('weight:start')
+  const spot = { hole: ['Ts','Th'], board: ['2h','4d','6c','8s','9d'], before: 6, call: 2 }
+  ui.weight.prepare({ ...spot, secret: 'never' })
+  await ui.send('weight:table')
+  assert.doesNotMatch(ui.round(), /打平|反例|跟注較高|棄牌較高/)
+  await Promise.all([ui.send('weight:fold'), ui.send('weight:call')])
+  assert.match(ui.round(), /打平權重約 0.375/)
+  assert.equal(db.weights.length, 1)
+  await ui.send('weight:other')
+  assert.doesNotMatch(ui.round(), /打平權重/)
+  await ui.send('weight:call')
+  assert.ok(db.weights[0].ev * db.weights[1].ev < 0)
+  await ui.send('weight:retry')
+  db.setAbort(true)
+  await ui.send('weight:fold')
+  assert.ok(ui.warnsOnClose())
+  assert.equal(db.weights.length, 2)
+  db.setAbort(false)
+  await ui.send('weight:flush')
+  assert.equal(ui.warnsOnClose(), false)
+  const rows = await app(new Map(), db).download('weight:export')
+  assert.deepEqual(rows.map(r => r.retry), [false, true, true])
+  assert.equal(rows[2].weight, rows[1].weight)
+  assert.ok(rows.every(r => r.status === 'unscored' && !r.secret))
+  assert.equal(db.blind.length + db.entries.length, 0)
+  await ui.send('weight:all')
+  assert.match(ui.round(), /初次作答 1 筆/)
+  await ui.send('weight:open-0')
+  assert.match(ui.round(), /回看已存作答/)
+  assert.equal(db.weights.length, 3)
+  await ui.send('weight:retry')
+  assert.doesNotMatch(ui.round(), /打平權重/)
+  assert.equal(ui.weight.question({...spot, call: 4}, 'practice', false, 75).result.ev, 0)
+  const blocked = ui.weight.question({...spot, hole: ['As','Ah'], board: ['Ac','Ad','7s','9d','3h']}, 'practice')
+  assert.equal(blocked.data.ak.n, 0)
+  assert.equal(blocked.result.crossing, null)
+})
+
+test('blind v1 backup: reject truncation, roll back failures, retain native answers and undo latest batch only', async () => {
+  const db = drillDB(), src = app(new Map(), db)
+  seedBlind(db, 2)
+  await openBlind(src)
+  src.setTime(Date.now() - 2 * 86400000)
+  await src.send('blindStart:0')
+  await src.send('workshop:11-0-call')
+  await src.send('blindNext')
+  await src.send('workshop:11-0-fold')
+  const file = await src.download('blindBackup')
+  assert.equal(file.total, 2)
+  assert.equal(file.pending, 0)
+  assert.equal(file.model, 'river-range-1')
+  assert.ok(file.rows.every(r => r.day && Number.isInteger(r.offset)))
+  const fresh = drillDB(), ui = app(new Map(), fresh)
+  for (const bad of [{ total: 3 }, { rows: file.rows.slice(1) }, { complete: false },
+    { pending: 3 }, { schemaVersion: 2 }, { model: 'unknown' }])
+    await assert.rejects(ui.auditBlind({...file, ...bad}))
+  const report = await ui.auditBlind(file)
+  assert.equal(report.plan.before, 0)
+  assert.equal(report.plan.after, 1)
+  fresh.failImport(true)
+  await assert.rejects(ui.blindImport.commit(report.plan))
+  assert.equal(fresh.blind.length, 0)
+  fresh.failImport(false)
+  fresh.blind.push(file.rows[1])
+  await assert.rejects(ui.blindImport.commit(report.plan))
+  const second = await ui.auditBlind(file)
+  assert.equal(second.duplicate, 1)
+  await ui.blindImport.commit(second.plan)
+  const reload = app(new Map(), fresh)
+  assert.equal((await reload.auditBlind(file)).duplicate, 2)
+  assert.doesNotMatch(JSON.stringify(await reload.download('blindBackup')), /importBatch|deck|winners|account/)
+  await reload.send('blindHistory')
+  const undo = await reload.undoBlind()
+  assert.equal(undo.after, 0)
+  await reload.send('undoBlind')
+  assert.deepEqual(fresh.blind, [file.rows[1]])
+  await reload.blindImport.commit((await reload.auditBlind(file)).plan)
+  assert.match(await reload.blindCard(), /最近 2 手首答/)
+  await reload.send('blindHistory')
+  await reload.send('blindDue')
+  await reload.send('workshop:11-0-fold')
+  await reload.send('blindHistory')
+  assert.match((await reload.undoBlind()).issue, /失去來源/)
+  assert.equal(fresh.blind.length, 3)
+})
+test('blind v1 uses original local dates across zones and refuses a conflicting first answer', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  seedBlind(db, 1)
+  await openBlind(ui)
+  await ui.send('blindStart:0')
+  await ui.send('workshop:11-0-call')
+  const [r] = await ui.download('blindExport')
+  const t = Date.UTC(2025,9,8,15,59)
+  const earlier = {...r, at:t, offset:-480, day:'2025-10-08'}
+  const next = {...earlier, at:t+120000, day:'2025-10-09', retry:true,
+    delayed:true, reviewOf:t, stage:0, choice:'fold'}
+  const empty = app(new Map(), drillDB())
+  assert.equal((await empty.auditBlind([earlier,next])).fresh, 2)
+  assert.equal((await empty.auditBlind([{...earlier,day:'2025-10-09'}])).invalid, 1)
+  assert.equal((await empty.auditBlind([earlier,{...next,day:'2025-10-08',offset:0}])).missing, 1)
+  assert.match((await ui.auditBlind([earlier])).plan.issue, /替換/)
+  const old = {...earlier,version:'1.3.9'}
+  delete old.day
+  delete old.offset
+  assert.equal((await empty.auditBlind([old])).legacy, true)
+})
+
+test('weight recommendation excludes repeats, requires a recent miss and transfers only the bet size', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  const add = (card, extra = {}) => db.weights.push({ model:'river-weight-1', weight:37,
+    before:6, call:2, choice:'call', expected:'fold', at:Date.now(),
+    hole:['Ts','Th'], board:['2h','4d','6c','8s',card], retry:false, ...extra })
+  add('9d')
+  add('9d')
+  add('9c', {retry:true})
+  await ui.send('weight:start')
+  await ui.send('weight:all')
+  assert.doesNotMatch(ui.round(), /weight:target/)
+  add('9s')
+  await ui.send('weight:miss')
+  assert.match(ui.round(), /2 手有 2 手判斷不符/)
+  await ui.send('weight:target')
+  assert.match(ui.round(), /同尺度新題[\s\S]*下注前 4 BB，對手下注 2 BB/)
+  assert.doesNotMatch(ui.round(), /打平權重|判斷不符/)
+  for (const c of ['9c','9h','5d','5c','5s']) add(c, {choice:'fold'})
+  await ui.send('weight:all')
+  assert.doesNotMatch(ui.round(), /weight:target/)
 })

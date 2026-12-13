@@ -461,7 +461,8 @@ async function readBlind() {
   const pending = blindQueue.slice()
   try {
     const rows = await answerJournal('riverlab-blind')
-    return { rows: rows.concat(pending), pending: pending.length, complete: true }
+    return { rows: rows.concat(pending).sort((a, b) => a?.at - b?.at), raw: rows,
+      pending: pending.length, complete: true }
   } catch {
     return { rows: pending, pending: pending.length, complete: false }
   }
@@ -504,27 +505,100 @@ function blindStats(recent) {
 function blindReviews(rows, now = Date.now(), accepted) {
   const seen = new Set(), waiting = new Map()
   const lowerEV = row => row.choice === 'call' ? row.callEV < -1e-7 : row.callEV > 1e-7
-  const midnightAfter = (time, days) => {
-    const date = new Date(time)
-    return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days).getTime()
-  }
+  // Compare calendar days, not elapsed 24-hour intervals. Old records
+  // have no device offset and must fall back to the current local calendar.
+  const day = row => Date.parse(row.day ?? localDay(new Date(row.at))) / 86400000
+  const today = day({ at: now })
   for (const row of rows) {
     if (!validBlind(row) || row.at > now) continue
     const key = JSON.stringify([row.id, row.index])
     if (!row.retry && !seen.has(key)) {
       seen.add(key)
-      if (lowerEV(row)) waiting.set(key, { original: row, stage: 0, due: midnightAfter(row.at, 1) })
+      if (lowerEV(row)) waiting.set(key, { original: row, stage: 0, due: day(row) + 1 })
     } else if (row.retry && row.delayed) {
       const item = waiting.get(key)
-      if (!item || row.at < item.due || row.range !== item.original.range ||
+      if (!item || day(row) < item.due || row.at < item.original.at || row.range !== item.original.range ||
           row.reviewOf !== item.original.at || row.stage !== item.stage) continue
       accepted?.add(row)
       item.stage = lowerEV(row) ? 0 : item.stage + 1
       if (item.stage === 3) waiting.delete(key)
-      else item.due = midnightAfter(row.at, [1, 3, 7][item.stage])
+      else item.due = day(row) + [1, 3, 7][item.stage]
     }
   }
   const queue = [...waiting.values()].sort((a, b) => a.due - b.due)
-  const ready = queue.filter(item => item.due <= now)
+  const ready = queue.filter(item => item.due <= today)
   return { due: ready.slice(0, 10), total: ready.length, pending: queue.length }
 }
+
+// A batch shares the blind journal's transaction with the snapshot check.
+// Numeric IndexedDB keys of original answers are never rewritten.
+const BlindImport = (() => {
+  const decision = r => JSON.stringify([r.id, r.index])
+  function links(rows) {
+    const first = new Map(), accepted = new Set()
+    const due = blindReviews(rows, Date.now(), accepted).total
+    for (const r of rows) {
+      const id = decision(r)
+      if (r.retry) {
+        if (!first.has(id) || (r.delayed && !accepted.has(r))) return null
+      } else if (!first.has(id)) first.set(id, r)
+    }
+    return { first, due }
+  }
+  function preview(local, additions = null) {
+    if (!local.complete || local.pending || local.rows.some(r => !validBlind(r))) return null
+    const previous = links(local.rows)
+    if (!previous) return null
+    const last = local.raw.reduce((n, r) => Math.max(n, r.importBatch || 0), 0)
+    if (!additions && !last) return null
+    const batch = additions ? last + 1 : last
+    const next = additions ? [...local.rows, ...additions].sort((a,b) => a.at - b.at) :
+      local.rows.filter(r => r.importBatch !== batch)
+    const updated = links(next)
+    const plan = { batch, additions, snapshot: JSON.stringify(local.raw),
+      count: Math.abs(next.length - local.rows.length), before: previous.due, after: updated?.due }
+    if (!updated) return { ...plan, issue: '複習或重試會失去來源，或與既有排程衝突。' }
+    for (const [id, r] of previous.first) {
+      if (updated.first.get(id) !== r && (additions || updated.first.has(id)))
+        return { ...plan, issue: '同一決策的首答會被替換。' }
+    }
+    return plan
+  }
+  function commit(plan) {
+    return new Promise((resolve, reject) => {
+      if (!plan?.count || plan.issue || blindQueue.length || blindWriting) return reject(Error('Not ready'))
+      const req = indexedDB.open('riverlab-blind', 1)
+      let blocked = false
+      req.onblocked = req.onerror = () => { blocked = true; reject(Error('Unavailable')) }
+      req.onupgradeneeded = () => req.transaction.abort()
+      req.onsuccess = () => {
+        const db = req.result
+        try {
+          if (blocked) return
+          const tx = db.transaction('answers', 'readwrite')
+          tx.onabort = () => reject(Error('Stale or aborted'))
+          tx.oncomplete = () => resolve()
+          const store = tx.objectStore('answers')
+          const keys = store.getAllKeys(), all = store.getAll()
+          all.onsuccess = () => {
+            try {
+              if (blindQueue.length || blindWriting || JSON.stringify(all.result) !== plan.snapshot)
+                return tx.abort()
+              if (plan.additions) {
+                for (const r of plan.additions) store.add({ ...r, importBatch: plan.batch })
+              } else {
+                all.result.forEach((r,i) => {
+                  if (r.importBatch === plan.batch) store.delete(keys.result[i])
+                })
+              }
+            } catch (error) {
+              // An earlier request may already have aborted the transaction.
+              try { tx.abort() } catch { reject(error) }
+            }
+          }
+        } catch (e) { reject(e) } finally { db.close() }
+      }
+    })
+  }
+  return { preview, commit }
+})()

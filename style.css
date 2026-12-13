@@ -3188,3 +3188,11 @@ nav button[data-do='nav:drill']:not(.selected) {
 .weightLab p, .weightLab label { display: block; margin-top: 8px; font-size: 14px; }
 .weightLab input { width: 100%; min-height: 44px; margin: 0; accent-color: var(--green); }
 #blindFile { width: 100%; min-width: 0; margin: 12px 0; }
+
+#weightRound:empty { display: none; }
+.weightClass { padding: 12px; border: 1px solid var(--edge); border-radius: 14px; }
+.weightClass small { color: #b8c9c3; }
+.weightClass strong { color: var(--green); }
+.riverWorkshop:has(> #weightRound:not(:empty)) > :not(#weightRound) { display: none; }
+.weightEntry { display: flex; justify-content: space-between; min-height: 48px; gap: 6px; flex-wrap: wrap; padding: 10px; background: #1b2928; color: #ecf6f2; }
+.weightEntry span:last-child { color: var(--green); }

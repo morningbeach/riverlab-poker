@@ -773,7 +773,7 @@ function createTrainer(Drill, street) {
   }
   return instance
 }
-const riverlabVersion = '1.3.9'
+const riverlabVersion = '1.3.10'
 const streetNames = { push: '翻前', flop: '翻牌', turn: '轉牌', river: '河牌' }
 let backingUp = false, backupNote = ''
 // Keep arbitrary storage metadata, account and general-table state out of
