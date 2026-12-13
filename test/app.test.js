@@ -5,7 +5,8 @@ const test = require('node:test'),
   fs = require('node:fs'),
   vm = require('node:vm')
 const path = require('node:path')
-function app(store = new Map()) {
+function app(store = new Map(), indexedDB = journalDB()) {
+  let blob
   const elements = new Map()
   function select(id) {
     if (!elements.has(id))
@@ -22,7 +23,16 @@ function app(store = new Map()) {
     return elements.get(id)
   }
   let context = vm.createContext({
+    indexedDB,
+    Blob,
+    URL: {
+      createObjectURL(data) {
+        blob = data
+        return 'test'
+      },
+    },
     document: {
+      createElement: () => ({ click() {} }),
       body: select('body'),
       querySelector: select,
       querySelectorAll: () => [],
@@ -39,6 +49,10 @@ function app(store = new Map()) {
   for (let match of read('index.html').matchAll(/<script src="([^"?]+)/g))
     vm.runInContext(read(match[1]), context)
   return {
+    async download() {
+      await context.dispatch('export')
+      return JSON.parse(await blob.text())
+    },
     warning: () => select('#storageWarning').textContent,
     html: () => select('#root').innerHTML,
     send: (k) => context.dispatch(k),
@@ -134,7 +148,7 @@ test('five bet drafts survive navigation and reload without crossing tables or d
   }
   await ui.send('fold:4')
   assert.equal(ui.game().tables[4].draft, undefined)
-  assert.equal(ui.game().records[0].version, '1.1.2')
+  assert.equal(ui.game().records[0].version, require('../package.json').version)
   assert.ok(ui.game().records[0].completedAt)
   assert.equal(ui.game().records[0].log.findLast((a) => !a.i).hinted, false)
   assert.deepEqual(ui.game().tables.slice(0, 4), prev.tables.slice(0, 4))
@@ -199,4 +213,181 @@ test('a stale tab cannot roll back the other tab’s hand or study history', asy
   assert.match(stale.warning(), /其他分頁/)
   assert.equal(active.game().records.length, 1)
   assert.equal(active.data().history.length, 1)
+})
+
+// In-memory IndexedDB adapter for the page's open/read/write transaction.
+function journalDB(abort = false) {
+  const rows = new Map()
+  let writes = 0
+  const store = {
+    getAllKeys() {
+      const result = [...rows.values()].map((r) => r.id).sort((a, b) => a[0] - b[0])
+      const request = { result }
+      queueMicrotask(() => request.onsuccess())
+      return request
+    },
+    add(row) {
+      const key = JSON.stringify(row.id)
+      assert.ok(!rows.has(key))
+      rows.set(key, structuredClone(row))
+      writes++
+    },
+    delete(key) {
+      rows.delete(JSON.stringify(key))
+    },
+  }
+  return {
+    rows,
+    writes: () => writes,
+    open(name, version) {
+      assert.equal(name, 'riverlab-journal')
+      assert.equal(version, 1)
+      const tx = {
+        objectStore: (key) => {
+          assert.equal(key, 'hands')
+          return abort ? { getAllKeys: () => ({}) } : store
+        },
+      }
+      const request = { result: { transaction: () => tx, close() {} } }
+      queueMicrotask(() => {
+        request.onsuccess()
+        queueMicrotask(() => (abort ? tx.onabort() : tx.oncomplete()))
+      })
+      return request
+    },
+  }
+}
+const flush = () => new Promise((resolve) => setImmediate(resolve))
+test('independent journal records all five tables, hints, bots and retries exactly once', async () => {
+  const store = new Map(),
+    db = journalDB(),
+    ui = app(store, db)
+  await ui.send('hint')
+  await ui.send('close')
+  for (let i = 0; i < 5; i++) await ui.send('fold:' + i)
+  await flush()
+  assert.equal(db.rows.size, 5)
+  for (const entry of db.rows.values()) {
+    const t = ui.game().tables[entry.table - 1]
+    assert.equal(entry.source, 'exercise')
+    assert.equal(entry.depth, t.depth)
+    assert.equal(entry.netBB, t.net)
+    assert.equal(entry.version, require('../package.json').version)
+    assert.deepEqual(entry.winners, t.winners)
+    assert.equal(entry.actions.length, t.log.length)
+    assert.ok(!/("hole"|"deck"|"account"|"token")/.test(JSON.stringify(entry)))
+    const hero = entry.actions[t.scriptedCount]
+    assert.ok(hero.at && hero.at <= entry.completedAt)
+    assert.equal(hero.hinted, t.id === 0)
+    assert.equal(hero.source, 'player')
+    assert.ok(
+      entry.actions.slice(0, t.scriptedCount).every((a) => a.source === 'preset' && a.at === null),
+    )
+    assert.ok(
+      entry.actions
+        .slice(t.scriptedCount + 1)
+        .every((a) => a.source === 'bot' && a.at && a.hinted === null),
+    )
+  }
+  await ui.send('record:4')
+  await ui.send('retry:9')
+  await ui.send('fold:0')
+  await flush()
+  const retry = [...db.rows.values()].find((r) => r.source === 'retry')
+  assert.ok(retry.actions.slice(0, 9).every((a) => a.source === 'history' && a.at === null))
+  assert.equal(retry.actions[9].hinted, false)
+  app(store, db)
+  await flush()
+  assert.equal(db.writes(), 6)
+  const exported = await ui.download()
+  assert.deepEqual(exported[0].journal, retry)
+  assert.deepEqual(exported[0].decisions, [{ index: 9, at: retry.actions[9].at, hinted: false }])
+})
+test('migration preserves unknown values, failed writes leave both the original and export readable', async () => {
+  const store = new Map()
+  const ui = app(store, journalDB())
+  await ui.send('fold:0')
+  const legacy = ui.game(),
+    t = legacy.records[0]
+  delete t.completedAt
+  delete t.version
+  delete t.scriptedCount
+  t.log.forEach((a) => {
+    delete a.at
+    delete a.hinted
+  })
+  const raw = JSON.stringify(legacy)
+  store.set('riverlab2', raw)
+  const failed = app(store, {
+    open() {
+      throw Error('storage unavailable')
+    },
+  })
+  await flush()
+  assert.match(failed.warning(), /決策紀錄/)
+  assert.equal(store.get('riverlab2'), raw)
+  const exported = await failed.download()
+  assert.ok(exported[0].journal.actions.every((a) => a.at === null && a.hinted === null))
+  assert.equal(exported[0].journal.version, 'legacy')
+  const db = journalDB()
+  app(store, db)
+  await flush()
+  assert.deepEqual([...db.rows.values()], [exported[0].journal])
+  assert.equal(store.get('riverlab2'), raw)
+})
+test('stale tab and damaged game fallback cannot pollute the independent journal', async () => {
+  const store = new Map(),
+    db = journalDB()
+  const live = app(store, db),
+    stale = app(store, db)
+  await live.send('fold:0')
+  await stale.send('fold:4')
+  await flush()
+  assert.deepEqual(
+    [...db.rows.values()].map((x) => x.table),
+    [1],
+  )
+  store.set('riverlab2-previous', store.get('riverlab2'))
+  store.set('riverlab2', '{')
+  const empty = journalDB(),
+    fallback = app(store, empty)
+  await fallback.send('fold:1')
+  await flush()
+  assert.equal(empty.writes(), 0)
+})
+test('an aborted journal transaction is retried from the saved hand on reload', async () => {
+  const store = new Map(),
+    db = journalDB(true),
+    ui = app(store, db)
+  await ui.send('fold:2')
+  await flush()
+  assert.equal(db.rows.size, 0)
+  assert.match(ui.warning(), /決策紀錄/)
+  const recovered = journalDB(),
+    reloaded = app(store, recovered)
+  await flush()
+  assert.equal(recovered.writes(), 1)
+  assert.equal(reloaded.warning(), '')
+  assert.deepEqual([...recovered.rows.values()][0], (await reloaded.download())[0].journal)
+})
+test('a full journal keeps 500 recent hands without duplicating the existing ones', async () => {
+  const store = new Map(),
+    db = journalDB(),
+    ui = app(store, db)
+  for (let i = 0; i < 500; i++) {
+    const id = [i, 1, 1, i + 1]
+    db.rows.set(JSON.stringify(id), { id })
+  }
+  await ui.send('fold:0')
+  await ui.send('fold:1')
+  await flush()
+  app(store, db)
+  await flush()
+  assert.equal(db.writes(), 2)
+  assert.equal(db.rows.size, 500)
+  assert.deepEqual([...db.rows.values()][0].id, [2, 1, 1, 3])
+  assert.deepEqual(
+    [...db.rows.values()].slice(-2).map((r) => r.table),
+    [1, 2],
+  )
 })

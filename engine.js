@@ -270,6 +270,7 @@ function exercise(id) {
     else if (step === 'r' || step === 'b') act(t, 'raise', step === 'r' ? 2.5 : t.street === 1 ? 4 : 12)
     else act(t, 'call')
   }
+  t.scriptedCount = t.log.length
   t.exercise = true
   return t
 }
@@ -299,8 +300,9 @@ function bot(t) {
     attack = (e > (call ? 0.81 : 0.58) && noise < 0.73) || (noise < 0.085 && e < 0.38)
     target = t.price + (potSize + call) * [0.33, 0.55, 0.75, 1][Math.floor(Math.random() * 4)]
   }
-  if (raise && attack) return act(t, 'raise', Math.max(min, Math.min(max, half(target))))
-  act(t, call && !defend ? 'fold' : 'call')
+  if (raise && attack) act(t, 'raise', Math.max(min, Math.min(max, half(target))))
+  else act(t, call && !defend ? 'fold' : 'call')
+  t.log.at(-1).at = Date.now()
 }
 function untilHero(t) {
   while (!t.done && (t.turn !== 0 || t.p[0].fold)) bot(t)

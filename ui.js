@@ -80,9 +80,37 @@ if (savedGame) {
   if (savedGame.tableDepths?.length === 5) tableDepths = savedGame.tableDepths
 }
 if (!tables.length) tables = seats.slice(0, 5).map((_, i) => exercise(i))
+let journalWarning = '',
+  syncedHand = null,
+  syncing = false
 function save() {
-  gameSlot.write({ schema: 1, tables, focus, records, config, started, tableDepths })
-  const message = [gameSlot.warning, practiceSlot.warning].filter(Boolean).join(' ')
+  if (gameSlot.write({ schema: 1, tables, focus, records, config, started, tableDepths })) syncJournal()
+  storageStatus()
+}
+function syncJournal() {
+  if (syncing || !records.length || syncedHand === records[0]) return
+  const head = records[0]
+  syncing = true
+  const since = records.indexOf(syncedHand)
+  const batch = records.slice(0, since < 0 ? records.length : since)
+  appendJournal(batch, started).then(
+    () => {
+      syncing = false
+      syncedHand = head
+      journalWarning = ''
+      storageStatus()
+      // Catch hands completed while the previous transaction was outstanding.
+      if (records[0] !== head) save()
+    },
+    () => {
+      syncing = false
+      journalWarning = '獨立決策紀錄寫入失敗。仍可從手牌紀錄匯出，重新載入後會再嘗試。'
+      storageStatus()
+    },
+  )
+}
+function storageStatus() {
+  const message = [gameSlot.warning, practiceSlot.warning, journalWarning].filter(Boolean).join(' ')
   $('#storageWarning').textContent = message
   $('#storageWarning').hidden = !message
 }
@@ -618,6 +646,7 @@ async function dispatch(cmd, element) {
             JSON.stringify(
               records.map((t) => ({
                 ...summary(t),
+                journal: journalHand(t, started),
                 table: t.id + 1,
                 number: t.num,
                 depth: t.depth,
@@ -685,7 +714,7 @@ async function dispatch(cmd, element) {
 }
 function archive(t) {
   t.completedAt = Date.now()
-  t.version = '1.1.2'
+  t.version = '1.2.0'
   records.unshift(t)
   records.length = Math.min(500, records.length)
 }
