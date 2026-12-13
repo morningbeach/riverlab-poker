@@ -108,6 +108,9 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
     },
     queryArchive: (...args) => context.queryArchive(...args),
     warning: () => select('#storageWarning').textContent,
+    preview: file => context.previewDrills(file),
+    dialog: () => select('#modal').innerHTML,
+    inspect: (hand) => context.review(hand),
     html: () => select('#root').innerHTML,
     send: (k) => context.dispatch(k),
     data: () => JSON.parse(store.get('riverlab-study-1')),
@@ -2472,4 +2475,144 @@ test('coach: direction-specific reminders require missed EV in two distinct blin
   await next.send('nav:coach')
   assert.match(next.html(), /最近 2 組盲測的 10 手已評分決策中，有 3 手選了跟注而損失 EV/)
   assert.match(next.html(), /先排除對手不會全下的牌/)
+})
+
+function headsUpRiver() {
+  const { deal, act } = require('../engine')
+  const t = deal(4, 42, 100, 0, 'Ts Th 2h 4d 6c 8s 9d'.split(' '))
+  for (const a of ['fold','fold','fold','call','fold','call','call','call','call','call'])
+    act(t, a)
+  act(t, 'raise', 2)
+  act(t, 'call')
+  return t
+}
+
+test('river workshop: public replay, range counterexample and separate practice with no table writes', async () => {
+  const db = drillDB(), ui = app(new Map(), db), before = ui.game()
+  const t = headsUpRiver(), original = structuredClone(t)
+  ui.inspect(t)
+  assert.match(ui.dialog(), /workshop:11/)
+  await ui.send('workshop:11')
+  assert.match(ui.dialog(), /BTN · BB 下注 2 BB/)
+  assert.match(ui.dialog(), /2 ÷ \(4.5 \+ 2\) = 30.8%/)
+  assert.doesNotMatch(ui.dialog(), /跟注 EV|跟注較高|棄牌較高|workshop:11-0-call/)
+  await ui.send('workshop:11-0')
+  assert.match(ui.dialog(), /workshop:11-0-call/)
+  await ui.send('workshop:11-0-call')
+  const result = ui.dialog()
+  assert.match(result, /18 組中贏 0、平 0、輸 18/)
+  assert.match(result, /34 組中贏 16、平 0、輸 18/)
+  assert.match(result, /-2 BB.*棄牌較高/s)
+  assert.match(result, /\+1.06 BB.*跟注較高/s)
+  assert.match(result, /GTO 未評分/)
+  assert.deepEqual(t, original)
+  ;[t.p[2].hole, t.p[1].hole] = [t.p[1].hole, t.p[2].hole]
+  ui.inspect(t)
+  await ui.send('workshop:11-0-call')
+  assert.equal(ui.dialog(), result)
+  assert.deepEqual(ui.game(), before)
+  assert.equal(db.entries.length, 0)
+  await ui.send('riverCourse')
+  await ui.send('coach.answer:1')
+  assert.equal(db.entries[0].q.role, 'call')
+  assert.equal(db.entries[0].q.model, 'river-lp-1')
+  assert.deepEqual(ui.game().tables, before.tables)
+})
+
+test('river workshop excludes inconsistent amounts, hidden replay prefixes and unsupported spots', () => {
+  const ui = app()
+  for (const alter of [
+    t => t.log[11].before++,
+    t => t.log[11].call++,
+    t => t.log[10].amount++,
+    t => t.log[2].i++,
+    t => { t.replay = true; t.sourceStep = 12 },
+    t => { t.exercise = true; t.scriptedCount = 12 },
+    t => { t.board[0] = t.p[0].hole[0] },
+    t => { t.log[4].action = 'call' },
+  ]) {
+    const t = headsUpRiver()
+    alter(t)
+    ui.inspect(t)
+    assert.doesNotMatch(ui.dialog(), /workshop:/)
+  }
+})
+
+test('short courses: jump ahead, withhold unfinished lessons and recommend the next missing guided spot', async () => {
+  const store = new Map(), db = drillDB(), ui = app(store, db)
+  const at = +new Date(2026, 11, 10, 18)
+  ui.setTime(at)
+  await ui.send('nav:coach')
+  assert.match(ui.html(), /循序短課 · 0 \/ 4/)
+  assert.equal(ui.html().match(/看解法與反例/g).length, 4)
+  assert.match(ui.html(), /底池賠率<small>建議下一課/)
+  await completeCoachBlock(ui, 'coach.blind:push', at)
+  await ui.send('coach.home')
+  assert.match(ui.html(), /循序短課 · 0 \/ 4/)
+  await completeCoachBlock(ui, 'coach.start:river', at + 10000)
+  const restored = app(store, db)
+  restored.setTime(at + 86400000)
+  await restored.send('nav:coach')
+  assert.match(restored.html(), /循序短課 · 1 \/ 4/)
+  assert.match(restored.html(), /範圍與權益<small>建議下一課/)
+  assert.match(restored.html(), /底池賠率<small>待驗收/)
+  await restored.send('coach.blind:river')
+  await restored.send('coach.home')
+  assert.doesNotMatch(restored.html(), /循序短課|看解法與反例|coach.miss:/)
+  assert.equal(db.entries.length, 5)
+})
+
+test('short courses: inspect a completed mistake without adding a first attempt or revealing a partial block', async () => {
+  const db = drillDB(), D = require('../drill')
+  let seed = 40266
+  const rng = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32
+  const at = Date.now() - 60000
+  for (let i = 0; i < 6; i++) {
+    const q = D.deal('call', rng, 0.5)
+    const row = D.grade(q, 0)
+    db.entries.push({ ...(row.loss > 0 ? row : D.grade(q, 1)), at: at + i, mode: 'coach',
+      retry: false, blind: true, coachId: i === 5 ? 'partial' : 'full', coachIndex: i % 5 })
+  }
+  const ui = app(new Map(), db)
+  await ui.send('nav:coach')
+  assert.match(ui.html(), /coach.miss:river/)
+  await ui.send('coach.miss:river')
+  assert.match(ui.html(), /dr.retry/)
+  assert.match(ui.html(), /drFeedback/)
+  assert.equal(db.entries.length, 6)
+})
+
+test('preview only: local and file duplicates, bad rows, missing streets and partial reads cannot write', async () => {
+  const db = drillDB(), D = require('../drill'), store = new Map(), ui = app(store, db)
+  const row = D.grade(D.deal('bet'), 1)
+  const other = D.unscored({ ...row, at: row.at + 1 })
+  db.entries.push(row)
+  const saved = [...store]
+  const legacy = await ui.preview([row, other, other])
+  assert.equal(legacy.river.duplicate, 2)
+  assert.equal(legacy.river.fresh, 1)
+  assert.equal(legacy.river.unscored, 2)
+  const lesson = { ...row, mode: 'coach', coachId: 'a', coachIndex: 0, blind: true }
+  const file = { format: 'riverlab-drills', schemaVersion: 1, complete: false,
+    streets: { river: { model: 'river-lp-1', readStatus: 'skipped', count: 6, pending: 1,
+      skipped: 2, rows: [row, lesson, { ...lesson, choice: 0 }, null, { ...row, q: {} }] } } }
+  const report = await ui.preview(file)
+  assert.equal(report.turn, null)
+  assert.equal(report.river.missing, 3)
+  assert.equal(report.river.partial, true)
+  assert.equal(report.river.pending, 1)
+  assert.equal(report.river.unresolved, 3)
+  assert.equal(report.river.duplicate, 1)
+  assert.equal(report.river.fresh, 1)
+  db.setAbort(true)
+  const failed = await ui.preview([row])
+  assert.equal(failed.river.unreadable, true)
+  assert.equal(failed.river.unresolved, 1)
+  assert.equal(failed.river.fresh, 0)
+  for (const bad of [null, [], {}, [null], [row, other, {}], { ...file, schemaVersion: 2 }])
+    await assert.rejects(ui.preview(bad))
+  await ui.send('preview')
+  await ui.send('close')
+  assert.deepEqual([...store], saved)
+  assert.deepEqual(db.entries, [row])
 })

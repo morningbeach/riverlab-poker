@@ -3,10 +3,10 @@
 // source of answers, including after a crash between writes.
 const Coach = (() => {
   const starters = {
-    river: ['底池賠率', 'call', 0.5],
-    turn: ['最後一張牌', 'call', 0.75],
-    flop: ['過牌還是全下', 'bet', 1],
-    push: ['短碼推棄', 'bet', 8],
+    river: ['call', 0.5],
+    turn: ['call', 0.75],
+    flop: ['bet', 1],
+    push: ['bet', 8],
   }
   const keys = Object.keys(starters)
   const trainer = street => streetTrainers[street]
@@ -15,7 +15,7 @@ const Coach = (() => {
   const title = s => streetNames[s.street] + ' · ' +
     (s.role === 'call' ? 'BB 防守' : s.street === 'push' ? 'SB 進攻' : 'BTN 進攻') + ' · ' +
     (s.street === 'push' ? s.ratio + ' BB' : s.ratio * 100 + '% 底池')
-  const starter = street => ({ street, role: starters[street][1], ratio: starters[street][2] })
+  const starter = street => ({ street, role: starters[street][0], ratio: starters[street][1] })
   const fmt = (n, unit) => n == null ? '—' :
     (n > 0 && n < 0.01 ? '&lt;0.01' : String(+n.toFixed(2))) + unit
   const hand = (q) => (q.role === 'bet' ? q.btn : q.bb)[q.index]
@@ -162,6 +162,40 @@ const Coach = (() => {
       <p>${previous ? dayStamp(previous.at) + ' 上一次　' + detail(previous) : '這個情境還沒有可對照的盲測成績。'}</p>
       ${pattern(group, series)}</section>`
   }
+  // Lessons use existing spots and their verified histories, with no
+  // separate completion flags that could drift from the local journals.
+  const course = [
+    ['river', '底池賠率', '底池 12 BB，對手全下 6 BB。你的跟注要贏多少才打平？',
+      '跟注後共有 12 + 6 + 6 = 24 BB。門檻是 6 ÷ 24 = 25%。權益只有 20% 時，跟注 EV = 0.2 × 24 − 6 = −1.2 BB。別漏算自己的跟注。'],
+    ['turn', '範圍與權益', '底池 12 BB，對手全下 9 BB。假設兩組合法對手牌的權益分別讓你拿到 10% 和 50%，可以跟嗎？',
+      '門檻是 9 ÷ 30 = 30%。兩組等權時剛好打平。若第一組出現機率是第二組的三倍，權益只有 (3 × 10% + 50%) ÷ 4 = 20%。新題會依對手全下頻率加權。'],
+    ['push', '阻擋牌', '你在小盲剩 8 BB，手持一張 A。對手能拿到的 AA 從幾組變成幾組？',
+      '四張 A 選兩張有 4 × 3 ÷ 2 = 6 組，剩三張時只有 3 組。你也可能擋住會棄牌的 Ax。練習時只算題目列出的合法組合，不能只憑有 A 就推。'],
+    ['flop', '半詐唬', '底池 10 BB，全下 10 BB。假設對手棄牌四成，被跟時你有 30% 權益。全下一定比過牌好嗎？',
+      '全下 EV = 0.4 × 10 + 0.6 × (0.3 × 30 − 10) = 3.4 BB。若過牌到底對整體範圍有 40% 權益，過牌值 4 BB，反而高出 0.6 BB。'],
+  ]
+  function courseHistory(street, timeline) {
+    const group = timeline.groups.find(g => spotKey(g) === spotKey(starter(street)))
+    const completed = group?.guided.length || 0
+    const ids = new Set(group ? [...group.guided, ...group.blind].map(s => s.id) : [])
+    const miss = journal(street).findIndex(r => ids.has(r.coachId) && r.status !== 'unscored' && r.loss > 0)
+    return { completed, miss, due: timeline.due.includes(group) }
+  }
+  function syllabus(timeline) {
+    const progress = course.map(([street]) => courseHistory(street, timeline))
+    const next = progress.findIndex(p => !p.completed)
+    return `<section class="coachLog syllabus"><h2>循序短課 · ${progress.filter(p => p.completed).length} / 4</h2>
+      <p>從第一課開始，或自選一課。先心算，再展開例題解法。各課完成一組逐手練習就會留下紀錄，隔天可用新題驗收。</p>
+      ${course.map(([street, name, question, solution], i) => {
+        const { completed, miss, due } = progress[i]
+        return `<details ${i === next ? 'open' : ''}><summary>${i + 1}　${name}<small>${due ? '待驗收' : completed ? '練過 ' + completed + ' 組' : i === next ? '建議下一課' : streetNames[street]}</small></summary>
+          <p>${question}</p><details class="example"><summary>看解法與反例</summary><p>${solution}</p></details>
+          <p>${title(starter(street))}</p><div class="coachActions">
+          ${btn('coach.start:' + street, '逐手練 5 手', 'primary')}
+          ${btn('coach.blind:' + street, due ? '隔日驗收' : '盲測 5 手', 'secondary')}
+          ${miss < 0 ? '' : btn('coach.miss:' + street, '回看最近失誤', 'secondary')}</div></details>`
+      }).join('')}</section>`
+  }
   function home() {
     const inProgress = lesson && !complete()
     const timeline = inProgress ? null : CoachPlan.timeline(journals())
@@ -180,9 +214,7 @@ const Coach = (() => {
       ${timeline ? followUp(timeline.due) : ''}
       ${complete() ? `<section class="coachLast"><span>上一組　${title(lesson)}</span>${btn('coach.resume', '查看回顧 →', 'secondary')}</section>` : ''}
       ${inProgress && lesson.blind ? '' : queue()}
-      ${inProgress ? '' : `<h2>自己選一課</h2><div class="coachCourses">${keys.map(k =>
-        btn('coach.start:' + k, `<span><small>${streetNames[k]} · 5 手</small><b>${starters[k][0]}</b></span>${icon('chev')}`)
-      ).join('')}</div>`}
+      ${timeline ? syllabus(timeline) : ''}
       ${timeline ? learningLog(timeline) : ''}
       <details class="drHelp"><summary>教練怎麼選題？練習和盲測有什麼不同？</summary>
       <p>逐手練習會顯示答案和算式。盲測隱藏提示與評分，五手結束再一起回看。兩種模式的首答都會加入該街連練紀錄。</p>
@@ -315,6 +347,18 @@ const Coach = (() => {
       ending = false
       issue = ''
       t.revealRows()
+    } else if (k === 'miss' && screen === 'home' && (!lesson || complete()) && keys.includes(arg)) {
+      const target = trainer(arg)
+      const { miss } = courseHistory(arg, CoachPlan.timeline(journals()))
+      if (miss < 0) return
+      if (target.snapshot().busy) return toast('請先結束該街的複習或回看。')
+      const row = journal(arg)[miss]
+      await dispatch('street:' + arg)
+      if (page === 'drill' && Trainer === target && journal(arg).includes(row)) {
+        await target.command('history')
+        await target.command('open', String(journal(arg).indexOf(row)))
+      }
+      return
     } else if (k === 'retest' && screen === 'home' && (!lesson || complete())) {
       const spot = CoachPlan.timeline(journals()).groups.find(s => spotKey(s) === arg)
       if (!spot || !current() || trainer(spot.street).isSaving() || trainer(spot.street).hasUnsaved()) return

@@ -84,10 +84,16 @@ function createTrainer(Drill, street) {
     revealRows()
     return flush()
   }
-  function data(row) {
+  function data(row, preview = false) {
     return new Promise((resolve, reject) => {
       const req = indexedDB.open(dbName, 1)
-      req.onupgradeneeded = () => req.result.createObjectStore('answers', { autoIncrement: true })
+      req.onupgradeneeded = () => {
+        if (preview) {
+          // Opening a missing journal must not create an empty store.
+          req.transaction.abort()
+          resolve([])
+        } else req.result.createObjectStore('answers', { autoIncrement: true })
+      }
       let abandoned = false
       req.onerror = req.onblocked = () => {
         abandoned = true
@@ -335,6 +341,7 @@ function createTrainer(Drill, street) {
    </div>
    <div class="drBackup">
      ${btn('dr.backup', backingUp ? '正在準備…' : '四街一鍵備份', 'secondary', '', backingUp ? 'disabled' : '')}
+     ${btn('preview', '預覽備份', 'secondary')}
      <small role="status">${backupNote || '包含四街所有可讀作答與本頁待補存手牌，不受上方篩選影響。'}</small>
    </div>
    ${mistakes ? `<div class="drBatch">${btn('dr.batch', '連續重練 ' + mistakes + ' 手', 'primary')}
@@ -770,6 +777,8 @@ function createTrainer(Drill, street) {
     }
   }
   const instance = {
+    validRow: Drill.valid,
+    readForPreview: async () => (await data(null, true)).filter(Drill.valid).concat(unsaved),
     load, view, command, pause, snapshot, backupStreet, isSaving: () => saving,
     hasUnsaved: () => unsaved.length > 0, storeAnswer, flush,
     table, labels, revealRows, allRows: () => allRows, reviews: () => Drill.reviews(rows),
@@ -779,7 +788,7 @@ function createTrainer(Drill, street) {
   }
   return instance
 }
-const riverlabVersion = '1.3.5'
+const riverlabVersion = '1.3.6'
 const streetNames = { push: '翻前', flop: '翻牌', turn: '轉牌', river: '河牌' }
 let backingUp = false, backupNote = ''
 // Keep arbitrary storage metadata, account and general-table state out of
@@ -863,3 +872,81 @@ function updateExperiment(input, reset = false) {
 document.addEventListener('toggle', e => {
   if (page === 'drill' && e.target.open && e.target.matches?.('.coachReason')) Trainer.command('pauseMath')
 }, true)
+
+// Only counts leave this routine. Read each local journal again so that
+// another tab's saved answers are included, without restoring any file rows.
+async function previewDrills(file) {
+  const legacy = Array.isArray(file)
+  const ids = Object.keys(streetTrainers)
+  const street = legacy && ids.find(k => file[0]?.q?.model === k + '-lp-1')
+  if (legacy ? !street || file.some(r => r?.q?.model !== street + '-lp-1') :
+      file?.format !== 'riverlab-drills' || file.schemaVersion !== 1 ||
+      !file.streets || typeof file.streets !== 'object' || Array.isArray(file.streets))
+    throw Error('Unknown backup')
+  const report = {}
+  const count = v => Number.isSafeInteger(v) && v >= 0
+  for (const id of legacy ? [street] : ids) {
+    const section = legacy ? { rows: file, count: file.length, skipped: 0, pending: 0,
+      model: id + '-lp-1', readStatus: 'ok' } : file.streets[id]
+    if (!Array.isArray(section?.rows) || section.model !== id + '-lp-1') {
+      report[id] = null
+      continue
+    }
+    const t = streetTrainers[id]
+    let local
+    try { local = await t.readForPreview() } catch {}
+    const known = new Map()
+    const identify = row => {
+      const signature = JSON.stringify([row.at, row.q, row.choice, row.retry, row.mode,
+        row.retryOf, row.reviewKey, row.reviewStage, row.blind], drillKeys)
+      const key = row.mode === 'coach' ? JSON.stringify([row.coachId, row.coachIndex]) : signature
+      const prior = known.get(key)
+      if (!prior) known.set(key, signature)
+      return !prior ? 'fresh' : prior === signature ? 'duplicate' : 'conflict'
+    }
+    for (const row of local || []) identify(row)
+    const { rows, pending, skipped } = section
+    const stats = report[id] = {
+      fresh: 0, duplicate: 0, unresolved: 0, unscored: 0,
+      pending: !legacy && count(pending) && pending <= rows.length ? pending : null,
+      missing: count(section.count) && count(skipped) ? Math.max(0, section.count - rows.length) + skipped : null,
+      partial: section.readStatus !== 'ok' || section.count !== rows.length || skipped !== 0 ||
+        !count(pending) || pending > rows.length || (!legacy && file.complete !== true),
+      unreadable: !local,
+    }
+    for (const row of rows) {
+      if (!t.validRow(row) || (row.mode === 'coach' && (typeof row.coachId !== 'string' ||
+          !row.coachId.trim() || !Number.isInteger(row.coachIndex) || row.coachIndex < 0 ||
+          row.coachIndex > 4 || typeof row.blind !== 'boolean'))) {
+        stats.unresolved++
+        continue
+      }
+      if (row.status === 'unscored') stats.unscored++
+      const result = identify(row)
+      if (result === 'conflict' || (!local && result === 'fresh')) stats.unresolved++
+      else stats[result]++
+    }
+  }
+  return report
+}
+
+async function showPreview(input) {
+  const file = input.files?.[0]
+  if (!file) return
+  const output = $('#previewResult')
+  const current = () => modal.open && $('#previewResult') === output && input.files[0] === file
+  output.textContent = '正在比對本機紀錄…'
+  try {
+    const report = await previewDrills(JSON.parse(await file.text()))
+    if (!current()) return
+    output.innerHTML = Object.entries(report).map(([id, s]) =>
+      `<section><b>${streetNames[id]}</b>${!s ? ' · 缺少資料或版本不符，缺漏筆數未知' :
+        `<p>可還原候選 ${s.fresh} · 重複 ${s.duplicate} · 待處理 ${s.unresolved}</p>
+        <p>未評分 ${s.unscored} · 原待存 ${s.pending ?? '未知'} · 已知缺漏 ${s.missing ?? '未知'}</p>
+        ${s.partial ? '<p>備份不完整或標記異常，可能另有缺漏。</p>' : ''}
+        ${s.unreadable ? '<p>本機紀錄讀取失敗，無法確認新舊。</p>' : ''}`}</section>`
+    ).join('')
+  } catch {
+    if (current()) output.textContent = '無法辨識備份。請選擇四街 v1 或單街 JSON。未寫入資料。'
+  }
+}

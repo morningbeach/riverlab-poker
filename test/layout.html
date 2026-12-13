@@ -56,7 +56,7 @@
         '.drSide', '.streetSwitch', '.drCross', '.drBackup', '.drWindows', '.journalActions',
         '.drLine', '.drRange', '.runoutGrid', '.drFeedback', '.coachHome', '.coachHome section',
         '.coachReason', '.coachReason details', '.coachReason summary', '.coachReason li',
-        '.coachReport', '.coachReport section', '.coachLog', '.coachColumns', '.coachColumns > div', '.blindReview',
+        '.coachReport', '.coachReport section', '.coachLog', '.coachColumns', '.coachColumns > div', '.blindReview', '.riverWorkshop', '#modal', '.syllabus details',
       ].join(', '))
       const over = [...elements].filter(e => e.offsetWidth > 0 && e.scrollWidth > e.clientWidth + 2)
       if (over.length || document.documentElement.scrollWidth > innerWidth + 1)
@@ -107,7 +107,22 @@
       await dispatch('nav:coach')
       requireCount('.coachHome', 1)
       fits('教練首頁')
-      await dispatch('coach.start:river')
+      requireCount('.syllabus > details', 4)
+      for (const d of document.querySelectorAll('.syllabus details')) d.open = true
+      fits('短課與反例')
+      const hand = deal(4, 42, 100, 0, 'Ts Th 2h 4d 6c 8s 9d'.split(' '))
+      for (const action of ['fold', 'fold', 'fold', 'call', 'fold', 'call', 'call', 'call', 'call', 'call'])
+        act(hand, action)
+      act(hand, 'raise', 2)
+      act(hand, 'call')
+      review(hand)
+      requireCount('[data-do="workshop:11"]', 1)
+      await dispatch('workshop:11-1')
+      fits('選擇範圍')
+      await dispatch('workshop:11-1-call')
+      requireCount('.riverWorkshop section', 2)
+      fits('河牌反例')
+      await dispatch('riverCourse')
       for (let i = 1; i <= 5; i++) {
         const step = '教練第 ' + i + ' 手'
         requireCount('.drGrid .drMoves', 1)
@@ -146,7 +161,7 @@
       requireCount('.coachHome', 1)
       requireCount('.coachReport', 0)
       fits('返回教練首頁')
-      const log = document.querySelector('.coachLog details')
+      const log = document.querySelector('.coachLog:not(.syllabus) details')
       if (!log) throw Error('缺少學習紀錄')
       log.open = true
       fits('學習紀錄')
@@ -162,7 +177,7 @@
       requireCount('.blindReview', 1)
       fits('盲測比較')
       await dispatch('coach.home')
-      document.querySelector('.coachLog details').open = true
+      document.querySelector('.coachLog:not(.syllabus) details').open = true
       requireCount('.coachColumns table', 2)
       fits('兩種課程紀錄')
     } catch (error) {

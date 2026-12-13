@@ -693,7 +693,64 @@ function displayFrame(i) {
  ${!t.done && t.turn === 0 ? btn('retry:' + i, '從這裡重打', 'secondary wide') : ''}`,
   )
 }
+// Reconstruct only the public decision. Never condition the range on the
+// actual opponent cards, folded hands, action chosen or showdown result.
+function riverSpot(hand, index) {
+  const a = hand?.log?.[index]
+  if (!hand?.done || !a || a.i !== 0 || a.s !== 3 || !(a.call > 0) ||
+      journalActionSource(hand, a, index) !== 'player') return null
+  try {
+    const t = handFrame(hand, index), last = t.log.at(-1)
+    if (t.done || t.turn !== 0 || t.street !== 3 || live(t).length !== 2 ||
+        last?.action !== 'raise' || last.s !== 3 || last.i === 0 ||
+        !Number.isInteger(t.btn) || t.btn < 0 || t.btn > 5) return null
+    const { call } = limits(t), before = pot(t)
+    if (call !== a.call || before !== a.before || t.price !== call ||
+        t.p[0].bet || t.p[last.i].total !== t.p[0].total + call ||
+        t.log.some((step, j) => ['amount', 'before', 'call'].some(k => step[k] !== hand.log[j][k])))
+      return null
+    const hole = t.p[0].hole, board = t.board
+    if (hole.length !== 2 || board.length !== 5 || new Set([...hole, ...board]).size !== 7 ||
+        ![...hole, ...board].every(c => Study.deck.includes(c))) return null
+    return { hole, board, call, before, hero: pos(t, 0), opponent: pos(t, last.i), index }
+  } catch {
+    return null
+  }
+}
+const riverRanges = [['AA', 'KK', 'QQ'], ['AA', 'KK', 'QQ', 'AKs', 'AKo']]
+function riverWorkshop(index, range, choice) {
+  const spot = riverSpot(reviewing, index)
+  if (!spot) return
+  const { hole, board, call, before, hero, opponent } = spot
+  const total = call + before, pct = v => (100 * v).toFixed(1) + '%'
+  const cmd = 'workshop:' + index
+  const selected = riverRanges[range]
+  const answer = selected && ['call', 'fold'].includes(choice)
+  const results = answer ? [range, 1 - range].map((r, i) => {
+    const { n, wins, ties, losses, equity } = Study.river(hole, board, riverRanges[r], evaluate)
+    const ev = equity * total - call
+    const edge = (2 * wins + ties) * total - 2 * n * call
+    const verdict = !edge ? '兩者相同' : edge > 0 ? '跟注較高' : '棄牌較高'
+    return `<section><b>${i ? '換個假設' : '你選了' + (choice === 'call' ? '跟注' : '棄牌')} · ${riverRanges[r].join('、')}</b>
+      <p>${n} 組中贏 ${wins}、平 ${ties}、輸 ${losses}。權益 = (${wins} + ${ties} ÷ 2) ÷ ${n} = ${pct(equity)}。</p>
+      <p>跟注 EV = 權益 × ${total} − ${call} = <strong>${signed(+ev.toFixed(2))} BB</strong>。棄牌 EV = 0，${verdict}。</p></section>`
+  }).join('') : ''
+  show('我的教練 · 河牌跟注', `<div class="riverWorkshop">
+    <b>你在 ${hero} · ${opponent} 下注 ${call} BB</b>
+    <div class="cards mini">${cards(hole)}</div><div class="cards mini">${cards(board)}</div>
+    <p>下注前 ${before - call} BB，現在 ${before} BB。跟注門檻 = ${call} ÷ (${before} + ${call}) = ${pct(call / total)}。</p>
+    ${answer ? results + btn(cmd, '換範圍再試', 'secondary wide') :
+      `<b>假設對手只用哪些牌下注？</b>
+      ${riverRanges.map((list, r) => btn(cmd + '-' + r, list.join('、'), 'secondary wide', '', 'aria-pressed="' + (range === r) + '"')).join('')}
+      ${selected ? `<div class="coachActions">${btn(cmd + '-' + range + '-fold', '棄牌', 'secondary')}${btn(cmd + '-' + range + '-call', '跟注 ' + call + ' BB', 'primary')}</div>` : ''}`}
+    <p>原牌 GTO 未評分。這裡只比較跟注與棄牌，不考慮加注。對手範圍是假設，扣除可見牌後逐組等權枚舉，EV 用完整權益計算。試算不計入成績。</p>
+    ${answer ? btn('riverCourse', '練 5 手新題 · BB 面對半池全下', 'primary wide') : ''}
+    ${btn('retry:' + index, '從原決策重打', 'secondary wide')}
+    ${btn('summary', '回到覆盤', 'secondary wide')}
+  </div>`)
+}
 function review(t) {
+  const workshop = t.log.findIndex((_, j) => riverSpot(t, j))
   reviewing = t
   const corrected = showdownAudit(t)
   const streetActions = t.log.filter((a) => a.s === 3)
@@ -709,7 +766,7 @@ function review(t) {
   const decisions = t.log.filter((a) => !a.i && a.call)
   show(
     '手牌覆盤 · 桌 ' + pad(t.id + 1) + ' / #' + t.num,
-    `<div class="cards">${cards(t.p[0].hole)}　${cards(t.board)}</div>
+    `${workshop >= 0 ? btn('workshop:' + workshop, '我的教練 · 試算河牌跟注', 'secondary wide') : ''}<div class="cards">${cards(t.p[0].hole)}　${cards(t.board)}</div>
  ${btn('frame:0', '逐步重播 ' + icon('arrow'), 'secondary wide')}
  <h3>${signed(t.net)} BB · ${t.winners.map((i) => seats[i]).join('、')} 勝出</h3>
  ${corrected ? `<p class="green">上方為舊版結算。依最佳五張牌重新計算，應為 ${signed(corrected.netBB)} BB · ${corrected.winners.map(i => seats[i]).join('、')} 勝出。重播採新規則，原帳面紀錄保留。</p>` : ''}
@@ -780,6 +837,12 @@ async function dispatch(cmd, element) {
     return
   }
   switch (key) {
+    case 'preview':
+      return show('預覽備份', `<p>只在本機比對，不上傳、不匯入。選擇四街或單街 JSON。</p>
+        <input id="previewFile" type="file" accept=".json,application/json" aria-label="備份檔案">
+        <div id="previewResult" role="status"></div>
+        <p>依作答時間、題目、選擇和複習關聯比對。候選只檢查格式，未驗證分數。待處理含格式錯誤或課程題號衝突。未評分與原待存可能和其他項目重疊。</p>
+        ${btn('close', '關閉預覽', 'secondary wide')}`)
     case 'close':
       return modal.close()
     case 'street':
@@ -895,6 +958,14 @@ async function dispatch(cmd, element) {
     }
     case 'frame':
       return displayFrame(i)
+    case 'workshop': {
+      const [index, range, choice] = arg.split('-')
+      return riverWorkshop(+index, Number(range), choice)
+    }
+    case 'riverCourse':
+      modal.close()
+      await dispatch('nav:coach')
+      return Coach.command('start', 'river')
     case 'summary':
       return review(reviewing)
     case 'review':
@@ -1037,6 +1108,7 @@ document.addEventListener('input', (e) => {
     setRaise(+e.target.value, e.target.id === 'slider')
 })
 document.addEventListener('change', (e) => {
+  if (e.target.id === 'previewFile') return showPreview(e.target)
   if (e.target.id === 'amount') setRaise(+e.target.value)
   if (['amount', 'slider'].includes(e.target.id)) save()
 })
