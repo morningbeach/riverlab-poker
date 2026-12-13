@@ -89,6 +89,13 @@ function save() {
 }
 let timer
 function toast(msg) {
+  if (modal.open) {
+    let alert = modal.querySelector('.modalAlert') || document.createElement('p')
+    alert.className = 'modalAlert red'
+    alert.textContent = msg
+    modal.querySelector('.content').append(alert)
+    return
+  }
   $('#notice').textContent = msg
   $('#notice').className = 'show'
   clearTimeout(timer)
@@ -115,6 +122,7 @@ function topBar() {
   document.body.classList.toggle('four', config.colors)
   $('#nav').innerHTML = [
     ['play', 'table', '訓練桌'],
+    ['lab', 'bolt', '專項訓練'],
     ['history', 'history', '手牌紀錄'],
     ['stats', 'chart', '數據分析'],
   ]
@@ -231,7 +239,15 @@ function mosaic() {
 function render() {
   topBar()
   root.innerHTML =
-    page === 'play' ? (grid ? mosaic() : training()) : page === 'history' ? historyPage() : statsPage()
+    page === 'play'
+      ? grid
+        ? mosaic()
+        : training()
+      : page === 'lab'
+        ? Academy.renderPage()
+        : page === 'history'
+          ? historyPage()
+          : statsPage()
   let stream = $('#stream')
   if (stream) stream.scrollTop = stream.scrollHeight
   save()
@@ -293,23 +309,44 @@ function historyPage() {
   return `<section class="library"><div class="title"><h2>手牌紀錄</h2><div class="grow"></div>${btn('filter', onlyStar ? '顯示全部' : '只看標記', 'secondary')}${btn('export', '匯出 JSON', 'secondary')}</div>
  <div class="panel">${records.map((t, i) => (onlyStar && !t.star ? '' : recordRow(t, i))).join('') || '<p>尚無符合的紀錄。完成一手後即可在此逐街覆盤。</p>'}</div><p>這台裝置保留最近 500 手。點選任一手可查看攤牌、行動與跟注門檻。</p></section>`
 }
+let statsScope = 'random'
 function statsPage() {
-  let n = records.length,
-    total = records.reduce((sum, r) => sum + r.net, 0)
+  const pool = records.filter(
+    (t) =>
+      statsScope === 'all' ||
+      (statsScope === 'random'
+        ? !t.exercise && !t.replay
+        : statsScope === 'retry'
+          ? t.replay
+          : t.exercise && !t.replay),
+  )
+  const d = Study.diagnose(pool, Academy.ranges)
+  const diff = Object.values(d.report).flatMap((r) => r.diff)
+  const ratio = (a, b) => (b ? Study.pct(a / b) : '—')
+
+  let n = pool.length,
+    total = pool.reduce((sum, r) => sum + r.net, 0)
   function percentage(fn) {
     return n
-      ? ((records.filter((t) => t.log.some((a) => !a.i && !a.s && fn(a))).length * 100) / n).toFixed(
-          1,
-        ) + '%'
+      ? ((pool.filter((t) => t.log.some((a) => !a.i && !a.s && fn(a))).length * 100) / n).toFixed(1) +
+          '%'
       : '—'
   }
   let series = [0]
-  for (let t of [...records].reverse()) series.push(series.at(-1) + t.net)
+  for (let t of [...pool].reverse()) series.push(series.at(-1) + t.net)
   let max = Math.max(...series),
     min = Math.min(...series),
     y = (v) => 180 - (160 * (v - min)) / (max - min || 1)
   let line = series.map((v, i) => [(i * 800) / (n || 1), y(v)].join(',')).join(' ')
   return `<section class="library"><div class="title"><h2>數據分析</h2></div>
+<div class="segments scope">${[
+    ['random', '隨機牌局'],
+    ['preset', '指定情境'],
+    ['retry', '重打'],
+    ['all', '全部'],
+  ]
+    .map(([k, name]) => btn('scope:' + k, name, statsScope === k ? 'chosen' : ''))
+    .join('')}</div>
  <div class="metrics">${[
    ['完成手數', n],
    ['淨輸贏', signed(total) + ' BB'],
@@ -318,14 +355,42 @@ function statsPage() {
  ]
    .map(([label, v]) => `<div>${label}<b>${v}</b></div>`)
    .join('')}</div>
- <div class="panel chart"><h3>累計輸贏 · BB</h3>${n ? `<svg viewBox="0 0 800 200"><path d="M0 ${y(0)}h800" stroke="#525960" stroke-dasharray="5 5"/><polyline points="${line}" fill="none" stroke="#bfff55" stroke-width="3"/></svg>` : '<p>完成第一手即可查看折線圖。</p>'}
+ <div class="panel chart"><h3>累計輸贏 · BB</h3>${n ? `<svg viewBox="0 0 800 200"><path d="M0 ${y(0)}h800" stroke="#525960" stroke-dasharray="5 5"/><polyline points="${line}" fill="none" stroke="#bfff55" stroke-width="3"/></svg>` : '<p>這組還沒有完成的手牌。首手在「指定情境」，下一手起才是隨機牌局。</p>'}
  ${positions
    .map((p) => {
-     let a = records.filter((t) => pos(t, 0) === p)
+     let a = pool.filter((t) => pos(t, 0) === p)
      return `<div class="event"><b>${p}</b>${a.length} 手<span>${signed(a.reduce((s, r) => s + r.net, 0))} BB</span></div>`
    })
    .join('')}</div>
- <p>統計採最近 500 手，含指定情境與模擬對手。指定翻牌前動作與重打亦計入，結果僅供訓練參考。</p></section>`
+
+ <p>上方依最近 500 手篩選，含電腦對手。預設排除指定情境與重打。以下進階分析只看目前篩選中的隨機牌局。</p>
+ <section class="panel box"><div class="studyHeading">翻牌前與持續下注<small>實際次數 / 機會數</small></div>
+ <div class="metrics">${[
+   ['3-bet 再加注', d.three, d.threeOpp],
+   ['翻牌持續下注', d.cbet, d.cbetOpp],
+ ]
+   .map(([k, a, b]) => `<div>${k}<b>${ratio(a, b)}　<small>${a} / ${b}</small></b></div>`)
+   .join('')}</div>
+ <div class="studyHeading">開池對照 · 100 BB<small>目前參考表</small></div>
+ ${Study.spots
+   .map((p) => {
+     let a = d.report[p]
+     return `<div class="event breakdown"><b>${p}</b>${a.raised} / ${a.opp}　${ratio(a.raised, a.opp)}<span>${a.diff.length} 手不同</span>${btn('lab.mode:' + p, '加練 ' + icon('chev', 14), 'studyLink')}</div>`
+   })
+   .join('')}
+ <p class="fine">僅對照起始 100 BB、前面無人入池的第一個決策。偏離目前開池表值得覆盤，不能單憑輸贏或表格認定是錯誤。</p>
+ ${
+   diff.length
+     ? `<h3>與參考表不同的手牌</h3>${diff
+         .slice(0, 12)
+         .map(
+           (a) =>
+             `<div class="event breakdown"><b>${a.spot}</b>${a.k} · ${a.label}<span>表內${a.expected ? '加注' : '棄牌'}</span>${btn('record:' + records.indexOf(a.t), '回看', 'studyLink')}${btn('lab.practice:' + a.spot + '-' + a.k, '練這題', 'studyLink')}</div>`,
+         )
+         .join('')}`
+     : ''
+ }
+ </section></section>`
 }
 function summary(t) {
   return {
@@ -341,6 +406,16 @@ function summary(t) {
 let reviewing = null
 function review(t) {
   reviewing = t
+  const streetActions = t.log.filter((a) => a.s === 3)
+  const riverDecision = streetActions.findIndex((a) => a.i === 0 && a.call)
+  const previous = streetActions.slice(0, riverDecision)
+  const canStudy =
+    riverDecision > 0 &&
+    t.log.filter((a) => a.s < 3 && a.action === 'fold').length === 4 &&
+    previous.filter((a) => a.action === 'raise').length === 1 &&
+    streetActions[riverDecision].call === previous.at(-1)?.amount &&
+    previous.at(-1)?.action === 'raise'
+  const recordIndex = records.findIndex((a) => a.num === t.num && a.id === t.id)
   const decisions = t.log.filter((a) => !a.i && a.call)
   show(
     '手牌覆盤 · 桌 ' + pad(t.id + 1) + ' / #' + t.num,
@@ -357,6 +432,7 @@ function review(t) {
      : '<p>其他玩家棄牌，未攤牌。</p>'
  }
  ${decisions.map((a) => `<p>${streets[a.s]}面對 ${a.call} BB，當時底池 ${a.before} BB。若之後不再下注，跟注門檻為 ${(a.odds * 100).toFixed(1)}%。你選擇${a.label}。</p>`).join('')}
+ ${canStudy && recordIndex !== -1 ? btn('lab.load:' + recordIndex, '帶入河牌分析 · 自訂對手範圍', 'secondary wide') : ''}
  <p>啟用 AI 時，僅送出這手的牌面、位置、籌碼、行動與結果，使用你的 ChatGPT 方案額度。</p>
  ${btn(account.model ? 'analyze' : 'account', icon('star') + (account.model ? '用 ' + esc(account.model.name) + ' 覆盤' : '連接 ChatGPT 教練'), 'primary wide')}
  <div id="answer"></div>
@@ -390,7 +466,7 @@ function login() {
     `<p>Riverlab 免費開源。連接後可用你的 ChatGPT 方案分析已完成的模擬牌局。模型和額度以帳號授權為準。一般訓練無需登入。</p>
  ${
    !local
-     ? `<h3>目前為離線訓練版</h3><p>請下載 <a href="https://github.com/morningbeach/riverlab-poker" target="_blank" rel="noopener">GitHub 完整版</a>，在 Mac 執行 Start.command，或使用 Node.js 22 以上執行 npm start。於開啟的本機頁面選擇「登入」。</p>`
+     ? `<h3>目前為免登入訓練版</h3><p>請下載 <a href="https://github.com/morningbeach/riverlab-poker/archive/refs/heads/main.zip" target="_blank" rel="noopener">GitHub 完整版</a>，在 Mac 執行 Start.command，或使用 Node.js 22 以上執行 npm start。於開啟的本機頁面選擇「登入」。</p>`
      : account.email
        ? `<h3>${esc(account.email)}</h3><p>${account.model ? '使用模型 · ' + esc(account.model.name) : esc(account.issue || '此帳號未提供 GPT-6.3 Astra。')}</p>${btn('auth', '重新授權', 'secondary')} ${btn('logout', '登出', 'secondary')}`
        : `${btn('auth', 'Continue with ChatGPT', 'auth wide')}${account.saved ? btn('different', '使用其他帳號', 'secondary wide') : ''}`
@@ -402,11 +478,21 @@ async function dispatch(cmd, element) {
   let [key, arg] = cmd.split(':'),
     i = Number(arg),
     t = current()
+  if (key.startsWith('lab.')) {
+    const from = page
+    Academy.handle(key.slice(4), arg)
+    if (from !== page) window.scrollTo(0, 0)
+    return
+  }
   switch (key) {
     case 'close':
       return modal.close()
     case 'nav':
       page = arg
+      window.scrollTo(0, 0)
+      break
+    case 'scope':
+      statsScope = arg
       break
     case 'settings':
       return settings()

@@ -1,0 +1,308 @@
+// Pure training functions shared by the web UI, offline build and tests.
+const Study = (() => {
+  const ranks = 'AKQJT98765432',
+    suits = 'shdc',
+    spots = ['UTG', 'HJ', 'CO', 'BTN', 'SB']
+  const deck = [...ranks].flatMap((r) => [...suits].map((s) => r + s))
+  function key([a, b]) {
+    if (a[0] === b[0]) return a[0] + b[0]
+    if (ranks.indexOf(a[0]) > ranks.indexOf(b[0])) [a, b] = [b, a]
+    return a[0] + b[0] + (a[1] === b[1] ? 's' : 'o')
+  }
+  const grid = [...ranks].flatMap((r, i) =>
+    [...ranks].map((q, j) => (i === j ? r + r : i < j ? r + q + 's' : q + r + 'o')),
+  )
+  const combos = Object.fromEntries(grid.map((k) => [k, []]))
+  for (let i = 0; i < deck.length; i++)
+    for (let j = i + 1; j < deck.length; j++) {
+      let pair = [deck[i], deck[j]]
+      combos[key(pair)].push(pair)
+    }
+  // One illustrative open/fold chart. Every row is a minimum kicker for the high rank.
+  // Big blind cannot open a folded pot.
+  const charts = {
+    UTG: ['6', 'A2 K9 Q9 J9 T9 98', 'AJ KQ'],
+    HJ: ['5', 'A2 K8 Q9 J9 T8 98 87 76', 'AT KJ QJ'],
+    CO: ['3', 'A2 K5 Q8 J8 T8 97 87 76 65 54', 'A9 KT QT JT'],
+    BTN: ['2', 'A2 K2 Q3 J5 T6 96 85 75 64 53 43', 'A2 K8 Q9 J9 T9 98'],
+    SB: ['2', 'A2 K2 Q5 J7 T7 96 86 75 65 54', 'A2 K9 Q9 J9 T9'],
+  }
+  function preset(spot) {
+    let [pair, s, o] = charts[spot]
+    return grid.filter((k) => {
+      if (k.length === 2) return ranks.indexOf(k[0]) <= ranks.indexOf(pair)
+      return (k[2] === 's' ? s : o)
+        .split(' ')
+        .some((row) => row[0] === k[0] && ranks.indexOf(k[1]) <= ranks.indexOf(row[1]))
+    })
+  }
+  function count(range) {
+    return range.reduce((s, k) => s + combos[k].length, 0)
+  }
+  function randomItem(a) {
+    return a[Math.floor(Math.random() * a.length)]
+  }
+  function shuffled(a) {
+    let copy = a.slice()
+    for (let i = copy.length - 1; i > 0; i--) {
+      let j = Math.floor(Math.random() * (i + 1))
+      ;[copy[i], copy[j]] = [copy[j], copy[i]]
+    }
+    return copy
+  }
+  function opening(spot, k, range) {
+    let raise = range.includes(k),
+      size = spot === 'SB' ? 3 : 2.5
+    let n = 5 - spots.indexOf(spot)
+    return {
+      kind: 'open',
+      group: spot,
+      id: spot + '-' + k,
+      spot,
+      k,
+      hole: randomItem(combos[k]),
+      title: spot + ' · ' + (n === 5 ? '輪到你率先行動' : '前面皆棄牌'),
+      prompt: '六人桌，100 BB，無前注。依目前開池表，這手要怎麼打？',
+      choices: ['棄牌', '加注至 ' + size + ' BB'],
+      correct: Number(raise),
+      why:
+        k +
+        (raise ? ' 在' : ' 不在') +
+        ' ' +
+        spot +
+        ' 的開池範圍內。身後還有 ' +
+        n +
+        ' 位玩家。此處只練習加注或棄牌，略去混合頻率與平跟。',
+    }
+  }
+  const pct = (n) => (100 * n).toFixed(1) + '%'
+  function numbers(kind, pot, bet) {
+    let call = kind === 'price',
+      denom = pot + (call ? 2 : 1) * bet,
+      rate = bet / denom
+    let candidates = [
+      ...new Set([
+        pct(rate),
+        pct(bet / (pot + (call ? 1 : 2) * bet)),
+        pct(bet / pot),
+        pct(rate * 0.8),
+        pct(rate * 1.25),
+      ]),
+    ]
+    let choices = shuffled(candidates.filter((v) => parseFloat(v) < 100).slice(0, 3))
+    return {
+      kind,
+      group: call ? '跟注門檻' : '詐唬門檻',
+      id: kind + '-' + pot + '-' + bet,
+      pot,
+      bet,
+      title: call ? '河牌 · 跟注門檻' : '河牌 · 純詐唬',
+      prompt: call
+        ? '單挑，對手已下注。若跟注便攤牌，至少需要多少權益才能打平？'
+        : '單挑，你打算下注，被跟時一定輸。對手至少要棄牌多少次才能打平？',
+      choices,
+      correct: choices.indexOf(pct(rate)),
+      why:
+        (call ? '跟注成本 ÷ 跟注後總底池' : '下注風險 ÷（原底池 ＋ 下注風險）') +
+        ' ＝ ' +
+        bet +
+        ' ÷ ' +
+        denom +
+        ' ＝ ' +
+        pct(rate) +
+        '。假設無抽水且沒有其他玩家。',
+    }
+  }
+  function question(mode, ranges, errors, history, focus) {
+    if (focus) return opening(focus.spot, focus.k, ranges[focus.spot])
+    const candidates = errors.filter(
+      (e) => mode === 'misses' || mode === 'mix' || e.group === mode || e.kind === mode,
+    )
+    const eligible = candidates.filter((e) => !history.slice(-3).some((h) => h.id === e.id))
+    if (candidates.length && (mode === 'misses' || (eligible.length && Math.random() < 0.32))) {
+      const q = randomItem(eligible.length ? eligible : candidates)
+      return q.kind === 'open' ? opening(q.spot, q.k, ranges[q.spot]) : numbers(q.kind, q.pot, q.bet)
+    }
+    let kind =
+      mode === 'mix' || mode === 'misses'
+        ? randomItem(['open', 'open', 'open', 'price', 'bluff'])
+        : mode
+    if (kind === 'price' || kind === 'bluff') {
+      let p = randomItem([6, 12, 18, 24, 30, 36, 48, 60])
+      return numbers(kind, p, randomItem([p / 3, p / 2, (2 * p) / 3, p * 0.75, p, p * 1.5]))
+    }
+    let spot = spots.includes(kind) ? kind : randomItem(spots),
+      range = ranges[spot]
+    let options = Math.random() < 0.5 ? range : grid.filter((k) => !range.includes(k))
+    let pool = options.filter((k) => !history.slice(-8).some((h) => h.id === spot + '-' + k))
+    return opening(spot, randomItem(pool.length ? pool : options.length ? options : grid), range)
+  }
+  function grade(state, index, date) {
+    let q = state.q
+    if (!q || q.answer != null || !Number.isInteger(index) || index < 0 || index >= q.choices.length)
+      return false
+    q.answer = index
+    let ok = q.correct === index,
+      prior = state.misses.find((e) => e.id === q.id)
+    state.misses = state.misses.filter((e) => e.id !== q.id)
+    if (!ok || prior?.streak === 0)
+      state.misses.push({
+        kind: q.kind,
+        id: q.id,
+        spot: q.spot,
+        k: q.k,
+        group: q.group,
+        pot: q.pot,
+        bet: q.bet,
+        streak: ok ? 1 : 0,
+      })
+    state.history.push({ id: q.id, group: q.group, ok, date })
+    state.history = state.history.slice(-3000)
+    return true
+  }
+  function diagnose(records, ranges) {
+    const report = Object.fromEntries(spots.map((p) => [p, { opp: 0, raised: 0, diff: [] }]))
+    let three = 0,
+      threeOpp = 0,
+      cbet = 0,
+      cbetOpp = 0
+    for (let t of records) {
+      if (t.replay || t.exercise || t.tournament) continue
+      const spot = ['BTN', 'SB', 'BB', 'UTG', 'HJ', 'CO'][(6 - t.btn) % 6]
+      let pre = t.log.filter((a) => a.s === 0),
+        i = pre.findIndex((a) => !a.i)
+      if (i < 0) continue
+      let before = pre.slice(0, i),
+        action = pre[i],
+        raised = action.action === 'raise'
+      if (
+        before.filter((a) => a.action === 'raise').length === 1 &&
+        action.canRaise !== false &&
+        action.call < t.p[0].initial - (spot === 'SB' ? 0.5 : spot === 'BB' ? 1 : 0)
+      ) {
+        threeOpp++
+        if (raised) three++
+      }
+      let flop = t.log.filter((a) => a.s === 1),
+        j = flop.findIndex((a) => !a.i)
+      if (
+        pre.filter((a) => a.action === 'raise').at(-1)?.i === 0 &&
+        j >= 0 &&
+        !flop.slice(0, j).some((a) => a.action === 'raise')
+      ) {
+        cbetOpp++
+        if (flop[j].action === 'raise') cbet++
+      }
+      if (!report[spot] || before.some((a) => a.action !== 'fold') || t.depth !== 100) continue
+      let row = report[spot],
+        k = key(t.p[0].hole),
+        expected = ranges[spot].includes(k)
+      row.opp++
+      if (raised) row.raised++
+      if (expected !== raised || action.action === 'call')
+        row.diff.push({ k, spot, t, expected, label: action.label })
+    }
+    return { report, three, threeOpp, cbet, cbetOpp }
+  }
+  function river(hole, board, range, score) {
+    const known = new Set([...hole, ...board])
+    if (
+      hole.length !== 2 ||
+      board.length !== 5 ||
+      known.size !== 7 ||
+      ![...known].every((c) => deck.includes(c))
+    )
+      throw Error('請選擇七張不重複的牌。')
+    let wins = 0,
+      ties = 0,
+      losses = 0,
+      hero = score([...hole, ...board]),
+      groups = []
+    for (let k of new Set(range)) {
+      let win = 0,
+        tie = 0,
+        loss = 0
+      for (let pair of combos[k]) {
+        if (pair.some((c) => known.has(c))) continue
+        let opp = score(pair.concat(board))
+        if (opp > hero) loss++
+        else if (opp === hero) tie++
+        else win++
+      }
+      wins += win
+      ties += tie
+      losses += loss
+      if (win + tie + loss) groups.push({ k, win, tie, loss })
+    }
+    let n = wins + ties + losses
+    return { n, wins, ties, losses, groups, equity: n ? (wins + 0.5 * ties) / n : null }
+  }
+  // Compute exact placement probabilities via a subset dynamic program.
+  function icm(stacks, prizes) {
+    let n = stacks.length
+    if (
+      n < 2 ||
+      n > 9 ||
+      !prizes.length ||
+      prizes.length > n ||
+      stacks.some((x) => !Number.isFinite(x) || x <= 0 || x > 1e8) ||
+      prizes.some((x, i) => !Number.isFinite(x) || x < 0 || x > 1e8 || (i > 0 && x > prizes[i - 1])) ||
+      prizes[0] <= 0
+    )
+      throw Error('請輸入 2–9 組正籌碼，獎金由高到低排列，名次不可超過人數。')
+    let states = Array(1 << n).fill(0),
+      ev = Array(n).fill(0),
+      place = stacks.map(() => Array(n).fill(0))
+    states[0] = 1
+    for (let mask = 0; mask < states.length - 1; mask++) {
+      let total = 0,
+        rank = 0
+      for (let i = 0; i < n; i++)
+        if (mask & (1 << i)) rank++
+        else total += stacks[i]
+      for (let i = 0; i < n; i++)
+        if (!(mask & (1 << i))) {
+          let prob = (states[mask] * stacks[i]) / total
+          states[mask | (1 << i)] += prob
+          place[i][rank] += prob
+          ev[i] += prob * (prizes[rank] || 0)
+        }
+    }
+    return { place, ev }
+  }
+  function bubble(stacks, prizes) {
+    let risk = Math.min(stacks[0], stacks[1]),
+      base = icm(stacks, prizes).ev[0]
+    function outcome(change) {
+      let next = stacks.slice()
+      next[0] += change
+      next[1] -= change
+      if (next[0] === 0) return prizes[stacks.length - 1] || 0
+      if (next[1] === 0) next.splice(1, 1)
+      if (next.length === 1) return prizes[0]
+      return icm(next, prizes.slice(0, next.length)).ev[0]
+    }
+    const win = outcome(risk),
+      lose = outcome(-risk)
+    return { risk, base, win, lose, need: win - lose > 1e-9 ? (base - lose) / (win - lose) : null }
+  }
+  return {
+    grid,
+    deck,
+    key,
+    combos,
+    spots,
+    preset,
+    count,
+    opening,
+    numbers,
+    question,
+    grade,
+    diagnose,
+    river,
+    icm,
+    bubble,
+    pct,
+  }
+})()
+if (typeof module !== 'undefined') module.exports = Study

@@ -202,7 +202,17 @@ function act(t, action, to) {
   if (!p.stack) label = action === 'call' ? '跟注全下' : '全下至'
   p.at = t.price
   p.action = label + (amount ? ' ' + amount : '')
-  t.log.push({ i, s: t.street, action, label, amount, before, call: l.call, odds: l.odds })
+  t.log.push({
+    i,
+    s: t.street,
+    action,
+    label,
+    amount,
+    before,
+    call: l.call,
+    odds: l.odds,
+    canRaise: l.raise,
+  })
   advance(t)
 }
 function deal(id, num = 1, depth = 100, btn = 0, preset) {

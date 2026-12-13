@@ -10,6 +10,8 @@ const files = {
   '/index.html': 'index.html',
   '/engine.js': 'engine.js',
   '/ui.js': 'ui.js',
+  '/study.js': 'study.js',
+  '/academy.js': 'academy.js',
   '/style.css': 'style.css',
 }
 function handler(origin, auth) {

@@ -1,0 +1,111 @@
+const test = require('node:test'),
+  assert = require('node:assert/strict')
+const S = require('../study'),
+  E = require('../engine')
+const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-8, a + ' vs ' + b)
+const ranges = Object.fromEntries(S.spots.map((p) => [p, S.preset(p)]))
+test('169 unique classes partition all 1326 holdings and five RFI charts', () => {
+  assert.equal(new Set(S.grid).size, 169)
+  const all = new Set()
+  for (let k of S.grid) {
+    assert.equal(S.combos[k].length, k.length === 2 ? 6 : k[2] === 's' ? 4 : 12)
+    for (let h of S.combos[k]) {
+      all.add(h.join(''))
+      assert.equal(S.key(h), k)
+      assert.equal(S.key([...h].reverse()), k)
+    }
+  }
+  assert.equal(all.size, 1326)
+  for (let p of S.spots) {
+    assert.ok(ranges[p].includes('AA'))
+    assert.ok(!ranges[p].includes('72o'))
+  }
+  assert.equal(S.count(ranges.BTN), 586)
+  assert.equal(S.key(['6s', '4s']), '64s')
+})
+test('RFI questions follow custom ranges. Answers can only be submitted once', () => {
+  const t = { history: [], misses: [], q: S.opening('UTG', 'AA', []) }
+  assert.equal(t.q.correct, 0)
+  assert.ok(S.grade(t, 1, 'day'))
+  assert.ok(!S.grade(t, 0, 'day'))
+  assert.equal(t.history.length, 1)
+  for (let n of [1, 0]) {
+    t.q = S.question('misses', ranges, t.misses, t.history)
+    assert.equal(t.q.id, 'UTG-AA')
+    assert.equal(t.q.correct, 1)
+    S.grade(t, 1, 'day')
+    assert.equal(t.misses.length, n)
+  }
+})
+test('every math question has three distinct options including the correct price', () => {
+  for (let k of ['price', 'bluff'])
+    for (let i = 0; i < 200; i++) {
+      const q = S.question(k, ranges, [], [])
+      assert.equal(new Set(q.choices).size, 3)
+      assert.equal(q.choices[q.correct], S.pct(q.bet / (q.pot + (k === 'price' ? 2 : 1) * q.bet)))
+    }
+  let q = S.numbers('price', 20, 12)
+  assert.equal(q.choices[q.correct], '27.3%')
+})
+test('range enumeration accounts for blockers, board ties, nuts, empty and invalid input', () => {
+  const royal = ['Ah', 'Kh', 'Qh', 'Jh', 'Th']
+  const a = S.river(['2d', '2c'], royal, S.grid, E.evaluate)
+  assert.equal(a.n, 990)
+  assert.equal(a.ties, 990)
+  assert.equal(a.equity, 0.5)
+  assert.equal(S.river(['Ac', 'Ad'], royal, ['AA'], E.evaluate).equity, null)
+  let b = S.river(['Ah', 'Kh'], ['Qh', 'Jh', 'Th', '3s', '4s'], S.grid, E.evaluate)
+  assert.equal(b.wins, 990)
+  assert.throws(() => S.river(['Ah', 'Ad'], royal, S.grid, E.evaluate))
+})
+test('statistics separate scripted and replay decisions and identify 100BB discrepancies', () => {
+  const utg = E.deal(0, 1, 100, 3)
+  utg.p[0].hole = ['As', 'Ac']
+  E.act(utg, 'fold')
+  let d = S.diagnose(
+    [utg, { ...utg, replay: true }, { ...utg, exercise: true }, { ...utg, depth: 40 }],
+    ranges,
+  )
+  assert.equal(d.report.UTG.opp, 1)
+  assert.equal(d.report.UTG.diff[0].k, 'AA')
+  d = S.diagnose(
+    [
+      {
+        ...utg,
+        log: [
+          { i: 3, s: 0, action: 'raise' },
+          { i: 0, s: 0, action: 'raise', call: 3 },
+          { i: 3, s: 0, action: 'call' },
+          { i: 3, s: 1, action: 'call' },
+          { i: 0, s: 1, action: 'raise' },
+        ],
+      },
+    ],
+    ranges,
+  )
+  assert.deepEqual([d.three, d.threeOpp, d.cbet, d.cbetOpp], [1, 1, 1, 1])
+})
+test('ICM placement and prize conservation for two through nine players', () => {
+  for (let n = 2; n <= 9; n++) {
+    let stacks = Array.from({ length: n }, (_, i) => 10 * (i + 1)),
+      prizes = [55, 28, 17].slice(0, n)
+    let { ev, place } = S.icm(stacks, prizes),
+      sum = (a) => a.reduce((a, b) => a + b, 0)
+    close(sum(ev), sum(prizes))
+    for (let j = 0; j < n; j++) {
+      close(sum(place[j]), 1)
+      close(sum(place.map((a) => a[j])), 1)
+      close(place[j][0], stacks[j] / sum(stacks))
+    }
+  }
+  for (let v of S.icm([25, 25, 25, 25], [50, 30, 20]).ev) close(v, 25)
+  assert.throws(() => S.icm([10, 0], [100]))
+  assert.throws(() => S.icm([10, 30], [30, 70]))
+  assert.throws(() => S.icm([10, 30], [30, 20, 10]))
+})
+test('ICM duel handles winner-take-all, paid eliminations, and equal payouts', () => {
+  close(S.bubble([40, 30, 20, 10], [100]).need, 0.5)
+  close(S.bubble([10, 10], [60, 40]).need, 0.5)
+  assert.equal(S.bubble([10, 10], [50, 50]).need, null)
+  assert.ok(S.bubble([40, 30, 20, 10], [50, 30, 20]).need > 0.5)
+})
