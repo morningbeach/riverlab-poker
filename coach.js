@@ -1,0 +1,302 @@
+// A lesson owns its question, not the ordinary trainer's pending hand.
+// Keep one small cursor in localStorage. The street journals are the only
+// source of answers, including after a crash between writes.
+const Coach = (() => {
+  const starters = {
+    river: ['底池賠率', 'call', 0.5],
+    turn: ['最後一張牌', 'call', 0.75],
+    flop: ['過牌還是全下', 'bet', 1],
+    push: ['短碼推棄', 'bet', 8],
+  }
+  const keys = Object.keys(starters)
+  const trainer = street => streetTrainers[street]
+  const journal = street => trainer(street).snapshot().rows
+  const journals = () => Object.fromEntries(keys.map(k => [k, journal(k)]))
+  const title = s => streetNames[s.street] + ' · ' +
+    (s.role === 'call' ? 'BB 防守' : s.street === 'push' ? 'SB 進攻' : 'BTN 進攻') + ' · ' +
+    (s.street === 'push' ? s.ratio + ' BB' : s.ratio * 100 + '% 底池')
+  const starter = street => ({ street, role: starters[street][1], ratio: starters[street][2] })
+  const fmt = (n, unit) => n == null ? '—' :
+    (n > 0 && n < 0.01 ? '&lt;0.01' : String(+n.toFixed(2))) + unit
+  const hand = (q) => (q.role === 'bet' ? q.btn : q.bb)[q.index]
+    .map(c => `<span class="suit-${c[1]}">${c[0] === 'T' ? '10' : c[0]}${suits[c[1]]}</span>`).join(' ')
+  const valid = s => {
+    if (s.schema === 1 && s.ended === true) return true
+    const b = s.baseline
+    return s.schema === 1 && typeof s.id === 'string' && /^[a-z0-9]+-[a-z0-9]+$/.test(s.id) &&
+      keys.includes(s.street) && Number.isInteger(s.index) && s.index >= 0 && s.index < 5 &&
+      typeof s.blind === 'boolean' && typeof s.answered === 'boolean' &&
+      trainer(s.street).validQuestion(s.q) && s.q.role === s.role && Drill.sizeOf(s.q) === s.ratio &&
+      b && Number.isInteger(b.n) && b.n >= 0 && b.n <= 20 && Number.isInteger(b.clean) &&
+      b.clean >= 0 && b.clean <= b.n && [b.loss, b.relative, b.delta].every(n => b.n ? Number.isFinite(n) : n === null)
+  }
+  const slot = progressSlot('riverlab-coach-1', '教練課程', valid)
+  let lesson, ready = false, screen = 'home', selected = 0, issue = '', busy = false, ending = false
+  let rows = []
+  const complete = () => rows.length === 5 && !trainer(lesson.street).hasUnsaved()
+  function cursor() {
+    if (lesson === undefined) {
+      lesson = slot.load()
+      if (lesson?.ended) lesson = null
+    }
+    return lesson
+  }
+  function hiddenId(street) {
+    const s = cursor()
+    if (!s?.blind || s.street !== street) return null
+    const t = trainer(street)
+    if (!t.hasUnsaved() && t.allRows().filter(r => r.coachId === s.id).length === 5) return null
+    return s.id
+  }
+  function canCommit(row) {
+    return row.coachId === lesson?.id && row.coachIndex === lesson.index && slot.isCurrent()
+  }
+  async function load() {
+    screen = 'home'
+    ending = false
+    if (ready) return
+    await Promise.all(keys.map(k => trainer(k).load()))
+    if (ready) return
+    ready = true
+    if (!cursor()) return
+    rows = trainer(lesson.street).allRows().filter(r => r.coachId === lesson.id && r.mode === 'coach').reverse()
+    const inconsistent = rows.length < lesson.index + Number(lesson.answered) ||
+      rows.length > 5 || rows.some((r, i) => r.coachIndex !== i || r.retry ||
+        r.q.role !== lesson.role || Drill.sizeOf(r.q) !== lesson.ratio || r.blind !== lesson.blind) ||
+      (rows[lesson.index] && JSON.stringify(rows[lesson.index].q) !== JSON.stringify(lesson.q))
+    if (inconsistent) issue = '課程和作答紀錄不一致，已暫停這組。請先確認原分頁和備份，再重新載入。'
+    else if (rows.length > lesson.index) {
+      // If the cursor write ran out of space, an intact answer sequence
+      // still lets us resume at the last committed decision.
+      lesson.index = rows.length - 1
+      lesson.q = rows[lesson.index].q
+      lesson.answered = true
+    }
+  }
+  function current() {
+    if (!slot.isCurrent()) issue = '課程已由其他分頁變更或無法讀取。請重新整理後再繼續。'
+    if (issue) render()
+    return !issue
+  }
+  function begin(spot, blind) {
+    const { street, role, ratio } = spot
+    const q = trainer(street).deal(role, ratio)
+    lesson = {
+      schema: 1, id: Date.now().toString(36) + '-' + Math.floor(Math.random() * 2 ** 48).toString(36),
+      street, role, ratio, q, index: 0, answered: false, blind,
+      baseline: CoachPlan.baseline(journals(), spot),
+    }
+    rows = []
+    screen = 'play'
+    slot.write(lesson)
+  }
+  function queue() {
+    const all = keys.map(street => ({ street, ...trainer(street).reviews() }))
+    const pending = all.reduce((n, s) => n + s.pending, 0)
+    const waiting = all.filter(s => s.due.length).sort((a, b) => a.next - b.next)
+    const next = pending ? new Date(Math.min(...all.filter(s => s.pending).map(s => s.next))) : null
+    const label = waiting.length ? '今天可複習 ' + waiting.reduce((n, s) => n + s.due.length, 0) + ' 手'
+      : next ? '下次複習 ' + next.toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+        : '還沒有待複習的牌'
+    return `<section class="coachQueue"><div><b>${label}</b>
+      <p>有損失的牌會在 1 天後回來。通過後，隔 3 天、7 天再練。</p></div>
+      <div class="coachActions">${waiting.map(s =>
+        btn('coach.due:' + s.street, streetNames[s.street] + ' ' + s.due.length + ' 手 →', 'secondary')).join('')}</div></section>`
+  }
+  function home() {
+    const inProgress = lesson && !complete()
+    const plan = inProgress ? lesson : CoachPlan.suggest(journals())
+    const focus = CoachPlan.focusFor(plan)
+    return `<div class="coachHome">
+      <section class="coachHero"><div>
+        <div class="coachLabel">${icon('star', 17)} ${inProgress ? '繼續' + (lesson.blind ? '盲測' : '練習') + ' · 已答 ' + rows.length + ' / 5 手' : '今日建議 · 5 手'}</div>
+        <h1>${title(plan)}</h1>
+        ${inProgress ? '' : '<p>' + esc(plan.reason) + '</p>'}
+        ${inProgress && lesson.blind ? '' : '<p class="coachFocus">' + esc(focus) + '</p>'}
+        <div class="coachActions">${inProgress ? btn('coach.resume', '繼續這一組 →', 'primary') +
+          (ending ? btn('coach.end', '保留紀錄並結束', 'secondary') + btn('coach.home', '取消', 'secondary') : btn('coach.stop', '結束這組', 'secondary'))
+          : btn('coach.start', '開始練 5 手 →', 'primary') + btn('coach.blind', '盲測 5 手', 'secondary')}</div>
+      </div></section>
+      ${complete() ? `<section class="coachLast"><span>上一組　${title(lesson)}</span>${btn('coach.resume', '查看回顧 →', 'secondary')}</section>` : ''}
+      ${inProgress && lesson.blind ? '' : queue()}
+      ${inProgress ? '' : `<h2>自己選一課</h2><div class="coachCourses">${keys.map(k =>
+        btn('coach.start:' + k, `<span><small>${streetNames[k]} · 5 手</small><b>${starters[k][0]}</b></span>${icon('chev')}`)
+      ).join('')}</div>`}
+      <details class="drHelp"><summary>教練怎麼選題？練習和盲測有什麼不同？</summary>
+      <p>逐手練習會顯示答案和算式。盲測隱藏提示與評分，五手結束再一起回看。兩種模式的首答都會加入該街連練紀錄。</p>
+      <p>只看近 30 天、同一街與位置、相同深度或尺度的最近 20 手已評分首答。至少 2 手有損失，按損失手數 ÷（樣本數 + 5）排序。最近 5 手都無損失就先換題。沒有反覆失誤時先補足 5 手，再試較少練的情境。</p>
+      <p>教練依本機紀錄與單挑模型選題，雙方各 6 組起手牌，動作受限。EV 是期望值，BB 是大盲。結果只適用於本題，無法代表多人實戰。紀錄留在這個瀏覽器，清除網站資料前可在連續練牌的「全部紀錄」備份。</p></details>
+    </div>`
+  }
+  function play() {
+    const review = screen === 'review'
+    const index = review ? selected : lesson.index
+    const row = rows[index], q = row?.q || lesson.q
+    const blind = !review && lesson.blind
+    const steps = Array.from({ length: 5 }, (_, i) =>
+      `<i class="${i === index ? 'here' : i < rows.length ? 'done' : ''}"></i>`).join('')
+    const header = `<div class="coachBar"><strong>${review ? '回看' : blind ? '盲測' : '練習'} · ${index + 1} / 5</strong>
+      <span aria-hidden="true">${steps}</span>${btn(review ? 'coach.report' : 'coach.home', review ? '回到回顧' : '稍後繼續', 'secondary')}</div>`
+    let next = btn('coach.next', busy ? '紀錄中…' : index === 4 ? '看本組回顧 →' : '下一手 →', 'primary', '',
+      busy || trainer(lesson.street).hasUnsaved() ? 'disabled' : '')
+    if (review) next = btn('coach.report', '回到回顧', 'secondary') +
+      (row.status === 'unscored' ? '' : btn('coach.retry:' + index, '重練這手', 'primary'))
+    return trainer(lesson.street).table({ q, row, index, blind, header, next })
+  }
+  function report() {
+    const stats = CoachPlan.score(rows), prior = lesson.baseline
+    const graded = rows.filter(r => StreetComparison.eligible(r, lesson.street, null, Date.now()))
+    const worst = graded.filter(r => r.loss > 0).sort((a, b) => b.loss - a.loss)[0]
+    const note = worst && DecisionCoach.explain(worst)
+    const metric = (label, a, b) => `<div><span>${label}</span><b>${a}</b><span>${b}</span></div>`
+    const columns = [
+      metric('已評分首答', '本組 ' + stats.n + ' 手', '先前 ' + prior.n + ' 手'),
+      metric('零損失', stats.clean + ' 手', prior.n ? prior.clean + ' 手' : '—'),
+      metric('平均損失', fmt(stats.loss, ' BB'), fmt(prior.loss, ' BB')),
+      metric('損失占原底池', fmt(stats.relative, '%'), fmt(prior.relative, '%')),
+      metric((lesson.role === 'call' ? '跟注' : '全下') + '偏差', fmt(stats.delta, ' 點'), fmt(prior.delta, ' 點')),
+    ]
+    const focus = worst ? '先看第 ' + (worst.coachIndex + 1) + ' 手' : stats.n === 5
+      ? '五手都選到最高期望值的動作' : stats.n ? '已評分的手牌都沒有損失' : '這組沒有可用的評分'
+    return `<div class="coachReport">
+      <div class="coachLast"><h1>本組回顧</h1>${btn('coach.home', '我的教練', 'secondary')}</div>
+      <p>${title(lesson)}　·　${lesson.blind ? '盲測' : '逐手練習'}</p>
+      <div class="coachSplit"><section>
+        <h2>${focus}</h2>
+        ${worst ? `<p>${hand(worst.q)}　${trainer(lesson.street).labels(worst.q)[worst.choice]}，這手損失 ${fmt(worst.loss, ' BB')}。</p>` : ''}
+        <p>${note ? esc(note.reason) + '</p><p class="coachFocus">' + esc(note.cue) : stats.n ? esc(CoachPlan.focusFor(lesson)) : '已留下作答，未評分的決策不計入比較。'}</p>
+        ${worst ? btn('coach.retry:' + worst.coachIndex, '重練第 ' + (worst.coachIndex + 1) + ' 手', 'primary') : ''}
+      </section>
+      <section class="coachStats">${columns.join('')}
+        <small>對照開課前 30 天同情境最多 20 手。偏差為動作頻率減均衡頻率的百分點。五手樣本小，尚不足以判定長期進步。</small>
+      </section></div>
+      <h2>逐手回看</h2><section class="coachRows">${rows.map((r, i) =>
+        btn('coach.open:' + i, `<span>${i + 1}</span><b>${hand(r.q)}</b><span>${trainer(lesson.street).labels(r.q)[r.choice]}</span>
+        <span class="${r.loss > 0 ? 'red' : r.loss === 0 ? 'green' : ''}">${r.status === 'unscored' ? '未評分' : r.loss ? '損失 ' + fmt(r.loss, ' BB') : '零損失'}</span>${icon('chev', 15)}`)
+      ).join('')}</section>
+      <div class="coachActions">${btn('coach.test', '同情境盲測', worst ? 'secondary' : 'primary')}${btn('coach.again', '再練 5 手', 'secondary')}${btn('coach.home', '看下個建議 →', 'secondary')}</div>
+    </div>`
+  }
+  function view() {
+    if (!ready) return '<p>讀取四街紀錄…</p>'
+    const notices = keys.map(k => {
+      const t = trainer(k)
+      const warning = t.hasUnsaved() && !t.isSaving() ? '作答尚未寫入，離開前請補存或備份。' : t.snapshot().warning
+      if (!warning) return ''
+      return `<div class="coachNotice" role="alert">${streetNames[k]} · ${esc(warning)}${t.hasUnsaved() ?
+        btn('coach.flush:' + k, '重新儲存', 'secondary') + btn('coach.backup', '備份四街', 'secondary') : ''}</div>`
+    }).join('')
+    const problem = [issue, slot.warning].filter(Boolean).join(' ')
+    return `<section class="dr coachPage">${problem ? '<p role="alert" class="coachNotice">' + esc(problem) + '</p>' : ''}${notices}
+      ${issue ? btn('coach.backup', '備份可讀紀錄', 'secondary') +
+        (slot.isCurrent() ? btn('coach.discard', '保留已存作答並結束這組', 'secondary') : '') : screen === 'home' ? home() : screen === 'report' ? report() : play()}</section>`
+  }
+  async function practice(street, index) {
+    if (!keys.includes(street)) return
+    const t = trainer(street)
+    if (t.snapshot().busy) return toast('請先回到' + streetNames[street] + '連練，結束原本的複習或回看。')
+    if (index == null && !t.reviews().due.length) return
+    const row = index == null ? null : rows[index]
+    if (index != null && (!row || row.status === 'unscored')) return
+    await dispatch('street:' + street)
+    if (page !== 'drill' || Trainer !== t) return
+    if (row) {
+      await t.command('open', String(journal(street).indexOf(row)))
+      if (page === 'drill' && Trainer === t) await t.command('retry')
+    } else {
+      await t.command('progress')
+      if (page === 'drill' && Trainer === t) await t.command('due')
+    }
+  }
+  async function command(k, arg) {
+    if (page !== 'coach' || !ready || busy || backingUp) return
+    const t = lesson && trainer(lesson.street)
+    if (k === 'backup') {
+      await backupDrills()
+      if (page === 'coach') {
+        render()
+        toast(backupNote)
+      }
+      return
+    }
+    if (k === 'flush') {
+      const target = keys.includes(arg) ? trainer(arg) : t
+      if ((arg && !keys.includes(arg)) || !target || !target.hasUnsaved() || target.isSaving()) return
+      busy = true
+      try { await target.flush() } finally { busy = false }
+      if (target === t && rows[lesson.index] && !target.hasUnsaved()) {
+        lesson.answered = true
+        slot.write(lesson)
+      }
+      if (page === 'coach') render()
+      return
+    }
+    if (issue && k !== 'discard') return
+    if (k === 'home') {
+      screen = 'home'
+      ending = false
+    } else if (k === 'due' && screen === 'home') return practice(arg)
+    else if (k === 'resume' && lesson && screen === 'home') screen = complete() ? 'report' : 'play'
+    else if (k === 'open' && screen === 'report' && /^[0-4]$/.test(arg)) {
+      selected = +arg
+      screen = 'review'
+    } else if (k === 'report' && screen === 'review') screen = 'report'
+    else if (k === 'retry' && ['report', 'review'].includes(screen) && /^[0-4]$/.test(arg)) return practice(lesson.street, +arg)
+    else if (k === 'stop' && screen === 'home' && lesson && !complete()) ending = true
+    else if ((k === 'end' && screen === 'home' && ending && current()) ||
+      (k === 'discard' && issue && slot.isCurrent())) {
+      if (!t || t.hasUnsaved() || !slot.write({ schema: 1, ended: true })) return render()
+      lesson = null
+      rows = []
+      ending = false
+      issue = ''
+      t.revealRows()
+    } else if (['start', 'blind'].includes(k) && screen === 'home' && (!lesson || complete())) {
+      if (arg !== undefined && !keys.includes(arg)) return
+      const spot = arg ? starter(arg) : CoachPlan.suggest(journals())
+      if (!current() || trainer(spot.street).isSaving() || trainer(spot.street).hasUnsaved()) return
+      begin(spot, k === 'blind')
+    } else if (['again', 'test'].includes(k) && screen === 'report') {
+      if (!current() || t.hasUnsaved()) return
+      begin(lesson, k === 'test')
+    } else if (k === 'answer' && screen === 'play' && ['0', '1'].includes(arg)) {
+      if (rows.length !== lesson.index || t.isSaving() || t.hasUnsaved() || !current()) return
+      const row = { ...t.grade(lesson.q, +arg), retry: false, mode: 'coach',
+        coachId: lesson.id, coachIndex: lesson.index, blind: lesson.blind }
+      // Mark this attempt before yielding to IndexedDB so a second open
+      // lesson in another tab can detect the changed cursor immediately.
+      lesson.attempt = Date.now().toString(36) + Math.random().toString(36)
+      slot.write(lesson)
+      if (!current()) return
+      rows.push(row)
+      busy = true
+      try {
+        const pending = t.storeAnswer(row)
+        clickTone()
+        render()
+        await pending
+      } finally { busy = false }
+      if (!t.hasUnsaved()) {
+        lesson.answered = true
+        slot.write(lesson)
+      }
+      if (page !== 'coach') return
+      render()
+      document.querySelector('.drFeedback, .drQuestion')?.scrollIntoView?.({ block: 'nearest' })
+      return
+    } else if (k === 'next' && screen === 'play' && rows[lesson.index]) {
+      if (t.hasUnsaved() || !current()) return
+      if (complete()) screen = 'report'
+      else {
+        lesson.q = t.deal(lesson.role, lesson.ratio)
+        lesson.index++
+        lesson.answered = false
+        delete lesson.attempt
+        slot.write(lesson)
+      }
+    } else return
+    render()
+    window.scrollTo(0, 0)
+  }
+  return { load, view, command, hiddenId, canCommit }
+})()

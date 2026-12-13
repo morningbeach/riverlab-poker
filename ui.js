@@ -148,7 +148,7 @@ function storageStatus() {
   }
 }
 window.addEventListener?.('beforeunload', event => {
-  if (checkpointed || !pendingHands.size) return
+  if ((checkpointed || !pendingHands.size) && !Object.values(streetTrainers).some(t => t.hasUnsaved())) return
   event.preventDefault()
   event.returnValue = true
 })
@@ -186,13 +186,18 @@ const current = () => tables[focus],
 function topBar() {
   document.body.classList.toggle('four', config.colors)
   $('#nav').innerHTML = [
+    ['coach', 'star', '我的教練'],
     ['drill', 'chip', '連續練牌'],
     ['play', 'table', '訓練桌'],
     ['lab', 'bolt', '專項訓練'],
     ['history', 'history', '手牌紀錄'],
     ['stats', 'chart', '數據分析'],
   ]
-    .map(([id, img, name]) => btn('nav:' + id, icon(img) + name, page === id ? 'selected' : ''))
+    .map(([id, img, name], i) => {
+      const compact = ['教練', '連練', '牌桌', '專項', '紀錄', '分析'][i]
+      const label = icon(img) + '<span class="navFull">' + name + '</span><span class="navShort">' + compact + '</span>'
+      return btn('nav:' + id, label, page === id ? 'selected' : '', name, page === id ? 'aria-current="page"' : '')
+    })
     .join('')
   $('#tools').innerHTML =
     btn('sound', icon(config.sound ? 'sound' : 'mute'), 'square', '音效') +
@@ -309,8 +314,8 @@ function mosaic() {
 function render() {
   topBar()
   root.innerHTML =
-    page === 'drill'
-      ? Trainer.view()
+    page === 'coach' ? Coach.view()
+      : page === 'drill' ? Trainer.view()
       : page === 'play'
         ? grid
           ? mosaic()
@@ -766,6 +771,7 @@ async function dispatch(cmd, element) {
   let [key, arg] = cmd.split(':'),
     i = Number(arg),
     t = current()
+  if (key.startsWith('coach.')) return Coach.command(key.slice(6), arg)
   if (key.startsWith('dr.')) return Trainer.command(key.slice(3), arg)
   if (key.startsWith('lab.')) {
     const from = page
@@ -790,15 +796,16 @@ async function dispatch(cmd, element) {
       if (
         typeof history !== 'undefined' &&
         location.protocol !== 'file:' &&
-        (!location.hash || ['#drill', '#push', '#flop', '#turn', '#archive'].includes(location.hash))
+        (!location.hash || ['#coach', '#drill', '#push', '#flop', '#turn', '#archive'].includes(location.hash))
       ) {
         const hash = arg === 'drill'
           ? (Trainer === pushTrainer ? '#push' : Trainer === flopTrainer ? '#flop' : Trainer === turnTrainer ? '#turn' : '#drill')
-          : ''
+          : arg === 'coach' ? '#coach' : ''
         if (hash !== location.hash)
           history.replaceState(null, '', location.pathname + (location.search || '') + hash)
       }
       if (page === 'drill') await Trainer.load()
+      if (page === 'coach') await Coach.load()
       window.scrollTo(0, 0)
       break
     case 'scope':
@@ -1022,6 +1029,7 @@ function setRaise(n, replace = true, el) {
     .forEach((b) => b.classList.toggle('on', b === el && b.dataset.do.startsWith('size')))
 }
 document.addEventListener('input', (e) => {
+  if (e.target.matches?.('.coachExperiment input')) return updateExperiment(e.target)
   if (page === 'history' && e.target.id?.startsWith('archive')) {
     archiveMessage('條件已變更。請按「套用篩選」更新下方結果。')
   }
@@ -1033,12 +1041,14 @@ document.addEventListener('change', (e) => {
   if (['amount', 'slider'].includes(e.target.id)) save()
 })
 document.addEventListener('click', (e) => {
+  const reset = e.target.closest('.coachExperiment [data-original]')
+  if (reset) return updateExperiment(reset.closest('.coachExperiment').querySelector('input'), true)
   let b = e.target.closest('[data-do]')
   if (b && !b.disabled) dispatch(b.dataset.do, b).catch((err) => toast(err.message))
 })
 document.addEventListener('keydown', (e) => {
   if (
-    page === 'drill' &&
+    (page === 'drill' || page === 'coach') &&
     !modal.open &&
     !e.repeat &&
     !e.metaKey &&
@@ -1050,7 +1060,7 @@ document.addEventListener('keydown', (e) => {
     const action = { 1: 'dr.answer:0', 2: 'dr.answer:1', ' ': 'dr.next' }[e.key]
     if (action) {
       e.preventDefault()
-      dispatch(action).catch((err) => toast(err.message))
+      dispatch(page === 'coach' ? action.replace('dr.', 'coach.') : action).catch((err) => toast(err.message))
     }
     return
   }
@@ -1074,7 +1084,8 @@ document.addEventListener('keydown', (e) => {
     dispatch(action + ':' + focus)
   }
 })
-if (location.hash === '#push') dispatch('street:push')
+if (location.hash === '#coach') dispatch('nav:coach')
+else if (location.hash === '#push') dispatch('street:push')
 else if (location.hash === '#flop') dispatch('street:flop')
 else if (location.hash === '#turn') dispatch('street:turn')
 else if (location.hash === '#archive') {

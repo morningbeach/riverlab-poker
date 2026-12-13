@@ -19,6 +19,7 @@ function createTrainer(Drill, street) {
     filter = 'all',
     offset = 0,
     rows = [],
+    allRows = [],
     warning = '',
     saving = false,
     showRivers = false,
@@ -47,10 +48,24 @@ function createTrainer(Drill, street) {
     })
   const unsaved = []
   let writeFailed = false
+  // String keys enforce one committed answer per lesson question in the
+  // existing auto-increment store. IndexedDB sorts them after numeric keys,
+  // so combine the two key types in time order before presenting the log.
+  function restoreRows(valid) {
+    const ordered = valid.reverse()
+    if (ordered.some(r => r.mode === 'coach')) ordered.sort((a, b) =>
+      b.at - a.at || (a.coachId && a.coachId === b.coachId ? b.coachIndex - a.coachIndex : 0))
+    return pre ? ordered : ordered.map(Drill.restore)
+  }
+  function revealRows() {
+    const hidden = Coach.hiddenId(street)
+    rows = hidden ? allRows.filter(r => r.coachId !== hidden) : allRows
+  }
   async function flush() {
     saving = true
     try {
       while (unsaved.length) {
+        if (unsaved[0].mode === 'coach' && !Coach.canCommit(unsaved[0])) throw Error('stale lesson')
         await data(unsaved[0])
         unsaved.shift()
       }
@@ -60,7 +75,14 @@ function createTrainer(Drill, street) {
       pause()
     } finally {
       saving = false
+      revealRows()
     }
+  }
+  function storeAnswer(row) {
+    allRows.unshift(row)
+    unsaved.push(row)
+    revealRows()
+    return flush()
   }
   function data(row) {
     return new Promise((resolve, reject) => {
@@ -78,7 +100,9 @@ function createTrainer(Drill, street) {
         try {
           const tx = db.transaction('answers', row ? 'readwrite' : 'readonly')
           const store = tx.objectStore('answers')
-          const op = row ? store.add(row) : store.getAll()
+          const op = !row ? store.getAll() : row.mode === 'coach'
+            ? store.add(row, 'coach/' + row.coachId + '/' + row.coachIndex)
+            : store.add(row)
           tx.oncomplete = () => resolve(op.result)
           tx.onabort = () => reject(tx.error)
         } catch (e) {
@@ -96,9 +120,9 @@ function createTrainer(Drill, street) {
         q = Drill.deal(mode)
         try {
           const all = await data()
-          rows = all.filter(Drill.valid).reverse()
-          if (!pre) rows = rows.map(Drill.restore)
-          if (rows.length !== all.length) warning = '部分紀錄格式不符，已保留原始資料並略過顯示。'
+          allRows = restoreRows(all.filter(Drill.valid))
+          revealRows()
+          if (allRows.length !== all.length) warning = '部分紀錄格式不符，已保留原始資料並略過顯示。'
         } catch {
           warning = '無法讀取舊紀錄。請在離開前匯出本頁紀錄。'
         }
@@ -114,11 +138,11 @@ function createTrainer(Drill, street) {
       const saved = await data()
       const valid = saved.filter(Drill.valid)
       skipped = saved.length - valid.length
-      items = unsaved.slice().reverse().concat(valid.reverse().map(r => pre ? r : Drill.restore(r)))
+      items = unsaved.slice().reverse().concat(restoreRows(valid))
       if (skipped) readStatus = 'skipped'
     } catch {
-      // rows already contains each unsaved answer. Never prepend them twice.
-      items = rows.slice()
+      // allRows already contains each unsaved answer. Never prepend them twice.
+      items = allRows.slice()
       readStatus = loaded ? 'memory-only' : 'unavailable'
     }
     return {
@@ -148,8 +172,7 @@ function createTrainer(Drill, street) {
       .map((c) => `<span class="suit-${c[1]}">${c[0] === 'T' ? '10' : c[0]}${suits[c[1]]}</span>`)
       .join(' ')
   }
-  function ranges(q, row) {
-    const r = row && scored(row) ? Drill.analyze(q) : null
+  function ranges(q, r) {
     return ['btn', 'bb']
       .map((seat, i) => {
         const mine = (q.role === 'bet') === !i
@@ -164,7 +187,8 @@ function createTrainer(Drill, street) {
         ${btn('dr.flush', saving ? '補存中…' : '重新儲存', 'secondary', '', saving ? 'disabled' : '')}
         ${btn('dr.export', '匯出本街紀錄', 'secondary')}`
       : ''
-    return recovery + (warning ? `<p role="alert" class="red">${warning}</p>` : '')
+    const blind = rows.length !== allRows.length ? '<p>進行中的盲測暫時隱藏，結束後再顯示評分。四街備份仍保留原始作答。</p>' : ''
+    return recovery + blind + (warning ? `<p role="alert" class="red">${warning}</p>` : '')
   }
   function riverBreakdown(q) {
     const toggle = btn('dr.rivers', (showRivers ? '▾ ' : '▸ ') + ('哪張' + nextCard + '對我有利？'),
@@ -181,33 +205,38 @@ function createTrainer(Drill, street) {
       <p>上排是攤牌權益，下排是${nextCard}出現機率${flop ? "，權益已計入所有可能的河牌" : ""}。按權益由高到低排列。</p>
     </div>`
   }
-  function details(row) {
-    if (runout) {
-      const equity = row.showdownEquity == null ? '—' : pc(row.showdownEquity)
-      const q = row.q
-      const note = q.role === 'bet'
-        ? '過牌到底權益 ' + pc(row.checkEquity) + '　對手棄牌率 ' + pc(row.foldEquity) + '　被跟注時權益 ' + equity
-        : '對全下範圍權益 ' + equity + '　跟注門檻 ' + pc(q.bet / (q.pot + 2 * q.bet))
-      return `<p class="pushNote">${note}</p>`
-    }
-    if (!pre) return row.originalGrade ? '<p>舊紀錄已用 best5-v2 重新計算。</p>' : ''
-    const equity = row.showdownEquity == null ? '—' : pc(row.showdownEquity)
-    const note = row.q.role === 'bet'
-      ? '對手棄牌率 ' + pc(row.foldEquity) + '　被跟注時權益 ' + equity
-      : '對推牌範圍權益 ' + equity + '　跟注門檻 ' + pc((row.q.depth - 1) / (2 * row.q.depth))
-    return `<p class="pushNote">${note}</p>`
+  function experiment(note, q) {
+    const e = note.experiment
+    if (!e) return ''
+    const call = e.axis === 'equity'
+    const axis = call ? '我的攤牌權益' : '對手棄牌率'
+    const [first, second] = labels(q)
+    return `<details class="coachReason coachExperiment">
+      <summary>${call ? '權益不同，還要跟嗎？' : '對手更常棄牌，該全下嗎？'}</summary>
+      <p>${call ? '保持底池和跟注金額不變，估算不同勝算下的跟注價值。' : '固定被跟注時的權益，只調整對手棄牌率。'}試算不更改評分。</p>
+      <label>${axis}<input type="range" min="0" max="100" step="any" value="${e.base * 100}"
+        data-first="${first}" data-second="${second}" data-values="${esc(JSON.stringify(e))}"></label>
+      <output aria-live="polite">${esc(experimentText(e, e.base, first, second))}</output>
+      <button type="button" data-original>回到原值 ${pc(e.base)}</button>
+    </details>`
   }
-  function feedback(row) {
-    if (!scored(row)) return `<div class="drFeedback">${alertMessage()}<strong>GTO 未評分</strong><p>這次決策沒有可用的均衡基準。已保留動作，不計入頻率與損失。</p></div>`
+  function feedback(row, solution, guided) {
+    const notice = guided ? '' : alertMessage()
+    if (!scored(row)) return `<div class="drFeedback">${notice}<strong>GTO 未評分</strong><p>這次決策沒有可用的均衡基準。已保留動作，不計入頻率與損失。</p></div>`
+    const note = DecisionCoach.explain(row, solution)
     const { q, ev, loss, choice, freq, frequency } = row
-    return `<div class="drFeedback">${alertMessage()}<div class="drLine"><strong class="${loss ? 'red' : 'green'}">${loss ? 'EV 損失 ' + fmt(loss) + ' BB' : '無 EV 損失'}</strong><small>所選動作頻率 ${pc(frequency)}</small></div>
+    return `<div class="drFeedback">${notice}<div class="drLine"><strong class="${loss ? 'red' : 'green'}">${loss ? 'EV 損失 ' + fmt(loss) + ' BB' : '無 EV 損失'}</strong><small>所選動作頻率 ${pc(frequency)}</small></div>
   ${labels(q)
     .map(
       (label, i) =>
         `<div class="drResult"><b>${i === choice ? '✓ ' : ''}${label}</b><span><i style="width:${pc(i ? freq : 1 - freq)}"></i></span><b>${pc(i ? freq : 1 - freq)}</b><small>${fmt(ev[i])} BB</small></div>`,
     )
     .join('')}
-  ${details(row)}<p>${loss ? '面對均衡對手，' + labels(q)[1 - choice] + ' 的期望值較高。' : freq > 1e-7 && freq < 1 - 1e-7 ? '兩個動作等值。混合策略要用多次決策判斷。' : '此結果只比較目前範圍和可選動作。'}</p>${runout ? riverBreakdown(q) : ''}</div>`
+  ${row.originalGrade ? '<p>舊紀錄已用 best5-v2 重新計算。</p>' : ''}
+  ${note ? `<div class="coachTip"><strong>${esc(note.title)}</strong><p>${esc(note.reason)}</p><p>${esc(note.cue)}</p>
+    <details class="coachReason"><summary>看計算過程</summary><ol>${note.steps.map(s => '<li>' + esc(s) + '</li>').join('')}</ol></details>${experiment(note, q)}</div>`
+    : '<p>此結果只比較目前範圍和可選動作。</p>'}
+  ${runout && !guided ? riverBreakdown(q) : ''}</div>`
   }
   function summary(set) {
     const total = set.length
@@ -216,9 +245,13 @@ function createTrainer(Drill, street) {
       avg = (f) => (n ? set.reduce((s, r) => s + f(r), 0) / n : 0)
     return `<div class="drMetrics"><div>${n === total ? '已練手數' : '已評分 / 全部'}<b>${n === total ? n : n + ' / ' + total}</b></div><div>有 EV 損失<b>${set.filter((r) => r.loss > 0).length}</b></div><div>每手平均損失<b>${n ? fmt(avg((r) => r.loss)) : '—'} <small>BB</small></b></div></div>`
   }
-  function table() {
-    const row = review || answer,
-      t = row?.q || q,
+  // The guided lesson uses the same felt, actions, math and ranges, but
+  // never takes over a pending ordinary drill, redo or spaced review.
+  function table(lesson) {
+    const row = lesson ? lesson.row : review || answer,
+      t = lesson ? lesson.q : row?.q || q,
+      reveal = row && !lesson?.blind ? row : null,
+      solution = reveal && scored(reveal) ? Drill.analyze(t) : null,
       bet = t.role === 'bet'
     const sit = pre ? (bet ? '已下大盲 1 BB' : '全下至 ' + t.depth + ' BB')
       : bet ? '大盲已過牌' : '莊位全下 ' + t.bet + ' BB'
@@ -231,13 +264,14 @@ function createTrainer(Drill, street) {
     const hint = runout && bet ? '過牌就直接發' + (flop ? '轉牌與河牌' : '河牌') + '攤牌，雙方不再下注。'
       : bet ? '全下後對手只能跟注或棄牌。'
       : '跟注需要 ' + pc(cost / (pre ? 2 * t.depth : t.pot + 2 * t.bet)) + ' 的攤牌權益。'
-    return `<div class="drGrid"><section class="drDesk">
-  <div class="drLine drSetup drModes">${redo ? '<strong>重練 ' + (redo.index + 1) + ' / ' + redo.items.length + '</strong>' : dueItem ? '<strong>間隔複習 · 第 ' + (dueItem.stage + 1) + ' 階段</strong>' : review ? btn('dr.back', '← 返回紀錄', 'secondary') : ['mix', 'bet', 'call', 'focus'].map((m, i) => btn('dr.mode:' + m, ['混合', '進攻', '防守', '弱點加練'][i], mode === m ? 'active' : '')).join('')}<div class="grow"></div>
+    const setup = lesson ? lesson.header : `  <div class="drLine drSetup drModes">${redo ? '<strong>重練 ' + (redo.index + 1) + ' / ' + redo.items.length + '</strong>' : dueItem ? '<strong>間隔複習 · 第 ' + (dueItem.stage + 1) + ' 階段</strong>' : review ? btn('dr.back', '← 返回紀錄', 'secondary') : ['mix', 'bet', 'call', 'focus'].map((m, i) => btn('dr.mode:' + m, ['混合', '進攻', '防守', '弱點加練'][i], mode === m ? 'active' : '')).join('')}<div class="grow"></div>
   ${redo ? btn('dr.train', '返回原練習') : dueItem ? btn('dr.progress','返回趨勢') : review ? stamp(row.at) : btn('dr.auto', auto ? '自動下一手 ✓' : '自動下一手', auto ? 'active' : '')}</div>
   ${auto && !review && !dueItem ? `<div class="drSpeed" role="group" aria-label="作答後自動換牌時間">
     <span>結果停留時間</span>${speeds.map(n => btn('dr.speed:' + n, n + ' 秒', delay === n ? 'active' : '', '', 'aria-pressed="' + (delay === n) + '"')).join('')}
   </div>` : ''}
-  ${redo ? redoStatus() : dueItem ? '' : focusInfo()}<div class="drFelt">
+  ${redo ? redoStatus() : dueItem ? '' : focusInfo()}`
+    return `<div class="drGrid"><section class="drDesk">
+  ${setup}<div class="drFelt">
     <div class="drVillain"><i></i><i></i><span>${bet ? 'BB' : attacker} · ${sit}</span></div>
     <div class="drPot"><span aria-hidden="true"></span>底池 <strong>${t.pot + (bet ? 0 : t.bet)} BB</strong></div>
     ${pre ? `<div class="pushDepth"><small>起手有效籌碼</small><strong>${t.depth} BB</strong></div>
@@ -249,7 +283,7 @@ function createTrainer(Drill, street) {
   </div>
   <div class="drMoves">${
     row
-      ? review
+      ? lesson ? lesson.next : review
         ? (scored(review) ? btn('dr.retry', '重練這手', 'primary') : '') + btn('dr.back', '返回紀錄', 'secondary')
         : btn(
             'dr.next',
@@ -261,18 +295,19 @@ function createTrainer(Drill, street) {
       : labels(t)
           .map((label, i) =>
             btn(
-              'dr.answer:' + i,
+              (lesson ? 'coach.answer:' : 'dr.answer:') + i,
               label + (i ? (pre && bet ? '至 ' + t.depth : ' ' + cost) + ' BB' : '') + '<kbd>' + (i + 1) + '</kbd>',
               i ? 'primary' : 'secondary',
             ),
           )
           .join('')
-  }${auto && answer && !saving && !review && !dueItem ? btn('dr.auto', '暫停', 'secondary drStop', '暫停自動換牌') : ''}</div>
+  }${!lesson && auto && answer && !saving && !review && !dueItem ? btn('dr.auto', '暫停', 'secondary drStop', '暫停自動換牌') : ''}</div>
   </section>
   <section class="drSide">
-  ${summary(rows)}
-  ${row ? feedback(row) : `<div class="drQuestion"><small>第 ${rows.length + 1} 手　/　${role(t)}</small><h3>${question}</h3><p>${hint} 作答後顯示 GTO 頻率和 EV。</p></div>`}
-  <div class="drRanges">${ranges(t, row)}<small>雙方各 6 組等權起手牌，排除撞牌。對手實際手牌未知。${pre ? '僅限推棄子局 · push-lp-1' : flop ? '翻牌過牌到底或全下 · flop-lp-1' : runout ? '轉牌過牌到底或全下 · turn-lp-1' : ''}</small></div>
+  ${lesson ? '' : summary(rows)}
+  ${reveal ? feedback(row, solution, !!lesson) : row ? `<div class="drQuestion"><h3>已選擇${labels(t)[row.choice]}</h3><p>完成五手後一起看解析。</p></div>`
+    : `<div class="drQuestion"><small>${lesson ? '第 ' + (lesson.index + 1) + ' / 5 手' : '第 ' + (rows.length + 1) + ' 手'}　/　${role(t)}</small><h3>${question}</h3><p>${lesson?.blind ? '盲測中，請自行判斷。五手後公布結果。' : hint + ' 作答後顯示 GTO 頻率和 EV。'}</p></div>`}
+  <div class="drRanges">${ranges(t, solution)}<small>雙方各 6 組等權起手牌，排除撞牌。對手實際手牌未知。${pre ? '僅限推棄子局 · push-lp-1' : flop ? '翻牌過牌到底或全下 · flop-lp-1' : runout ? '轉牌過牌到底或全下 · turn-lp-1' : '河牌過牌或全下 · river-lp-1'}</small></div>
   </section></div>`
   }
   let sample = 'both', historySize = 0, lossesOnly = false
@@ -340,7 +375,7 @@ function createTrainer(Drill, street) {
        .slice(offset, offset + 12)
        .map(
          ({ r, i }) =>
-           `<button data-do="dr.open:${i}"><span>${mini(hole(r.q))}<small>${scale(Drill.sizeOf(r.q))}</small></span><span>${role(r.q)} · ${labels(r.q)[r.choice]}${r.reviewKey ? ' · 間隔複習' : r.retry ? ' · 重練' : ''}<small>${stamp(r.at)}</small></span><span>${scored(r) ? 'GTO ' + pc(r.frequency) : '未評分'}<small>所選動作</small></span><b class="${r.loss ? 'red' : 'green'}">${scored(r) ? fmt(r.loss) + ' BB' : '—'}<small>EV 損失</small></b>›</button>`,
+           `<button data-do="dr.open:${i}"><span>${mini(hole(r.q))}<small>${scale(Drill.sizeOf(r.q))}</small></span><span>${role(r.q)} · ${labels(r.q)[r.choice]}${r.reviewKey ? ' · 間隔複習' : r.retry ? ' · 重練' : r.mode === 'coach' ? (r.blind ? ' · 盲測' : ' · 教練') : ''}<small>${stamp(r.at)}</small></span><span>${scored(r) ? 'GTO ' + pc(r.frequency) : '未評分'}<small>所選動作</small></span><b class="${r.loss ? 'red' : 'green'}">${scored(r) ? fmt(r.loss) + ' BB' : '—'}<small>EV 損失</small></b>›</button>`,
        )
        .join('') || '<p>目前沒有符合的手牌。</p>'
    }</div>
@@ -581,6 +616,20 @@ function createTrainer(Drill, street) {
       if (Trainer === destination) await destination.command('target', spot.role + '-' + spot.ratio)
       return
     }
+    if (k === 'pauseMath') {
+      if (!auto) return
+      pause()
+      const toggle = document.querySelector('[data-do="dr.auto"]')
+      const next = document.querySelector('[data-do="dr.next"]')
+      if (toggle) {
+        toggle.textContent = '自動下一手'
+        toggle.classList?.toggle('active', false)
+      }
+      if (next) next.textContent = '下一手 →'
+      document.querySelector('.drStop')?.remove?.()
+      document.querySelector('.drSpeed')?.remove?.()
+      return
+    }
     if (k === 'rivers') {
       if (!runout || !(review || answer) || !scored(review || answer)) return
       pause()
@@ -606,9 +655,7 @@ function createTrainer(Drill, street) {
         answer.reviewKey = dueItem.key
         answer.reviewStage = dueItem.stage + 1
       }
-      rows.unshift(answer)
-      unsaved.push(answer)
-      const operation = flush()
+      const operation = storeAnswer(answer)
       clickTone()
       render()
       await operation
@@ -722,10 +769,17 @@ function createTrainer(Drill, street) {
       scenes?.scrollIntoView?.({ block: 'start' })
     }
   }
-  const instance = { load, view, command, pause, snapshot, backupStreet, isSaving: () => saving }
+  const instance = {
+    load, view, command, pause, snapshot, backupStreet, isSaving: () => saving,
+    hasUnsaved: () => unsaved.length > 0, storeAnswer, flush,
+    table, labels, revealRows, allRows: () => allRows, reviews: () => Drill.reviews(rows),
+    deal: (role, ratio) => Drill.deal(role, Math.random, ratio),
+    grade: Drill.grade,
+    validQuestion: q => Drill.valid({ q, at: 0, choice: 0, status: 'unscored', ev: null, loss: null }),
+  }
   return instance
 }
-const riverlabVersion = '1.3.3'
+const riverlabVersion = '1.3.4'
 const streetNames = { push: '翻前', flop: '翻牌', turn: '轉牌', river: '河牌' }
 let backingUp = false, backupNote = ''
 // Keep arbitrary storage metadata, account and general-table state out of
@@ -736,7 +790,7 @@ const drillKeys = [
   'q', 'model', 'role', 'pot', 'bet', 'btn', 'bb', 'index', 'board', 'depth', 'ids', 'shift',
   'choice', 'at', 'hero', 'action', 'position', 'street', 'blinds', 'additionalBB', 'boardsPerPair',
   'evaluator', 'status', 'freq', 'frequency', 'ev', 'loss', 'gap', 'deviationPP', 'originalGrade',
-  'checkEquity', 'showdownEquity', 'foldEquity', 'retry', 'mode', 'retryOf', 'reviewKey', 'reviewStage',
+  'checkEquity', 'showdownEquity', 'foldEquity', 'retry', 'mode', 'retryOf', 'reviewKey', 'reviewStage', 'coachId', 'coachIndex', 'blind',
 ]
 function downloadDrill(payload, filename) {
   const a = document.createElement('a')
@@ -790,3 +844,22 @@ document.addEventListener('visibilitychange', () => {
     if (page === 'drill') render()
   }
 })
+// Counterfactuals only change this output, never the journal or solver.
+function experimentText(e, x, first, second) {
+  const result = DecisionCoach.simulate(e, x)
+  if (!result) return '無法試算'
+  const bb = n => Math.abs(n) < 1e-7 ? '0' : Math.abs(n) < 0.01 ? (n < 0 ? '−' : '') + '<0.01' : String(+n.toFixed(2))
+  const { diff, active } = result
+  const better = Math.abs(diff) < 1e-7 ? '兩者等值' : (diff > 0 ? second : first) + ' 多 ' + bb(Math.abs(diff)) + ' BB'
+  return +(x * 100).toFixed(2) + '% 時，' + second + ' EV 為 ' + bb(active) + ' BB，' + better + '。'
+}
+function updateExperiment(input, reset = false) {
+  const { values, first, second } = input.dataset
+  const e = JSON.parse(values)
+  if (reset) input.value = e.base * 100
+  input.closest('.coachExperiment').querySelector('output').textContent =
+    experimentText(e, reset ? e.base : +input.value / 100, first, second)
+}
+document.addEventListener('toggle', e => {
+  if (page === 'drill' && e.target.open && e.target.matches?.('.coachReason')) Trainer.command('pauseMath')
+}, true)

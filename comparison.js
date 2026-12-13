@@ -62,6 +62,6 @@ const StreetComparison = (() => {
     const from = days === 0 ? null : new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1 - days).getTime()
     return streets.map(street => summarizeStreet(street, journals?.[street], from, now))
   }
-  return { summarize }
+  return { summarize, eligible }
 })()
 if (typeof module !== 'undefined') module.exports = StreetComparison

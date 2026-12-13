@@ -12,7 +12,7 @@
   summary { cursor: pointer; }
 </style>
 <h1>Riverlab · 連練版面測試</h1>
-<p>用隔離的模擬資料測試七種視窗寬度，不會讀寫你的訓練紀錄或下載檔案。展開可查看畫面。</p>
+<p>用模擬資料測試七種視窗寬度，涵蓋四街連練、備份與教練的五手訓練。測試後可展開各尺寸試玩。每個畫面都有獨立的暫存紀錄，不會讀寫你的訓練紀錄或下載檔案。</p>
 <button id="run">執行測試</button>
 <p id="status" role="status"></p>
 <main></main>
@@ -51,10 +51,18 @@
   }
   async function exerciseLayout() {
     function fits(step) {
-      const elements = document.querySelectorAll('button, .drDesk, .drFelt, .drHead, .drMoves, .drSide, .streetSwitch, .drCross, .drBackup, .drWindows, .journalActions, .drLine, .drRange, .runoutGrid')
+      const elements = document.querySelectorAll([
+        'button', 'header .bar', '#nav', '.drGrid', '.drDesk', '.drFelt', '.drHead', '.drMoves',
+        '.drSide', '.streetSwitch', '.drCross', '.drBackup', '.drWindows', '.journalActions',
+        '.drLine', '.drRange', '.runoutGrid', '.drFeedback', '.coachHome', '.coachHome section',
+        '.coachReason', '.coachReason details', '.coachReason summary', '.coachReason li',
+        '.coachReport', '.coachReport section',
+      ].join(', '))
       const over = [...elements].filter(e => e.offsetWidth > 0 && e.scrollWidth > e.clientWidth + 2)
       if (over.length || document.documentElement.scrollWidth > innerWidth + 1)
-        throw Error(step + ' 溢出 ' + over.map(e => e.dataset.do || e.className).join(' '))
+        throw Error(step + ' 溢出 ' + over.map(e =>
+          (e.dataset.do || e.id || e.className || e.tagName) + ' ' + e.scrollWidth + '/' + e.clientWidth
+        ).join(' '))
     }
     function requireCount(selector, n) {
       if (document.querySelectorAll(selector).length !== n) throw Error(selector + ' 數量錯誤')
@@ -93,6 +101,51 @@
       fits('封存提示')
       await dispatch('street:flop')
       fits('結果')
+
+      // Keep the backup checks above independent of the five new coach answers.
+      requireCount('#nav [data-do="nav:coach"]', 1)
+      await dispatch('nav:coach')
+      requireCount('.coachHome', 1)
+      fits('教練首頁')
+      await dispatch('coach.start:river')
+      for (let i = 1; i <= 5; i++) {
+        const step = '教練第 ' + i + ' 手'
+        requireCount('.drGrid .drMoves', 1)
+        requireCount('.drMoves [data-do="coach.answer:0"]', 1)
+        requireCount('.drMoves [data-do="coach.answer:1"]', 1)
+        requireCount('.drFeedback, .coachReason', 0)
+        fits(step + '作答前')
+        await dispatch('coach.answer:0')
+        requireCount('.drFeedback', 1)
+        requireCount('[data-do="coach.next"]', 1)
+        fits(step + '作答後')
+        const reason = document.querySelector('details.coachReason, .coachReason details')
+        if (!reason) throw Error(step + '缺少解說')
+        reason.open = true
+        fits(step + '展開解說')
+        const lab = document.querySelector('.coachExperiment')
+        if (!lab) throw Error(step + '缺少試算')
+        lab.open = true
+        const input = lab.querySelector('input'), output = lab.querySelector('output')
+        const original = output.textContent
+        for (const value of [0, 100]) {
+          input.value = value
+          input.dispatchEvent(new Event('input', { bubbles: true }))
+          if (!output.textContent.includes(value ? '跟注 多' : '棄牌 多')) throw Error(step + '試算結果錯誤')
+        }
+        lab.querySelector('[data-original]').click()
+        if (output.textContent !== original) throw Error(step + '試算無法還原')
+        fits(step + '展開試算')
+        await dispatch('coach.next')
+      }
+      requireCount('.coachReport', 1)
+      if (!document.querySelector('.coachReport').textContent.includes('本組回顧'))
+        throw Error('缺少本組回顧')
+      fits('本組回顧')
+      await dispatch('coach.home')
+      requireCount('.coachHome', 1)
+      requireCount('.coachReport', 0)
+      fits('返回教練首頁')
     } catch (error) {
       status = '失敗 · ' + error.message
     }

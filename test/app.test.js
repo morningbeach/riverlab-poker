@@ -63,6 +63,11 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
   for (let match of read('index.html').matchAll(/<script src="([^"?]+)/g))
     vm.runInContext(read(match[1]), context)
   return {
+    setTime(at) {
+      context.Date = class extends Date {
+        static now() { return at }
+      }
+    },
     warnsOnClose() {
       let prevented = false
       for (const fn of unload) fn({ preventDefault() { prevented = true } })
@@ -646,6 +651,12 @@ test('a corrupted overflow queue preserves the original and cannot inject replay
 
 function drillDB(abort = false) {
   const general = journalDB(), river = [], pushes = [], turns = [], flops = []
+  // Directly seeded fixtures have numeric keys in insertion order. Explicit
+  // IndexedDB string keys sort after all numbers, independent of write time.
+  const keys = new WeakMap()
+  const keyOf = (row, i) => keys.get(row) ?? i + 1
+  const compare = (a, b) => typeof a !== typeof b ? (typeof a === 'number' ? -1 : 1)
+    : a === b ? 0 : a < b ? -1 : 1
   const journals = { 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops }
   return {
     entries: river, pushes, turns, flops,
@@ -658,11 +669,19 @@ function drillDB(abort = false) {
         objectStore() {
           return {
             getAll() {
-              return { result: structuredClone(entries) }
+              const ordered = entries.map((r, i) => ({ r, key: keyOf(r, i) }))
+                .sort((a, b) => compare(a.key, b.key))
+              return { result: structuredClone(ordered.map(x => x.r)) }
             },
-            add(r) {
-              if (!abort) entries.push(structuredClone(r))
-              return { result: entries.length }
+            add(r, key) {
+              if (key !== undefined && entries.some((row, i) => keyOf(row, i) === key))
+                throw new DOMException('Key already exists', 'ConstraintError')
+              if (!abort) {
+                const row = structuredClone(r)
+                if (key !== undefined) keys.set(row, key)
+                entries.push(row)
+              }
+              return { result: key ?? entries.length }
             },
           }
         },
@@ -677,7 +696,7 @@ function drillDB(abort = false) {
       }
       queueMicrotask(() => {
         request.onsuccess()
-        queueMicrotask(() => (abort ? tx.onabort() : tx.oncomplete()))
+        queueMicrotask(() => (abort ? tx.onabort() : tx.oncomplete?.()))
       })
       return request
     },
@@ -1879,4 +1898,442 @@ test('four-street date filter selects only its own fresh questions for a focused
   await ui.send('dr.practice:flop')
   assert.match(ui.html(), /連練 · BB 防守 · 50%/)
   assert.equal(db.flops.length, 3)
+})
+
+test('coach: a five-hand lesson grades each river choice once without replacing the ordinary drill or tables', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  const tables = ui.game().tables
+  await ui.send('street:river')
+  const felt = () => ui.html().split('class="drFelt"')[1].split('class="drMoves"')[0]
+  const waiting = felt()
+  await ui.send('nav:coach')
+  await ui.send('coach.start')
+  for (let i = 0; i < 5; i++) {
+    assert.match(ui.html(), /data-do="coach.answer:0"/)
+    assert.match(ui.html(), /data-do="coach.answer:1"/)
+    assert.doesNotMatch(ui.html(), /所選動作頻率|對全下範圍權益|跟注 EV ≈|權益足夠，跟注較好|權益不足，棄牌較好/)
+    await Promise.all([ui.send('coach.answer:' + (i % 2)), ui.send('coach.answer:' + (1 - i % 2))])
+    assert.equal(db.entries.length, i + 1)
+    const row = db.entries[i]
+    assert.equal(row.q.model, 'river-lp-1')
+    assert.equal(row.q.role, 'call')
+    assert.equal(row.q.bet / row.q.pot, 0.5)
+    assert.equal(row.choice, i % 2)
+    assert.equal(row.mode, 'coach')
+    assert.equal(row.retry, false)
+    assert.ok(row.coachId)
+    assert.equal(row.coachId, db.entries[0].coachId)
+    assert.equal(row.coachIndex, i)
+    assert.deepEqual(row.ev, require('../drill').grade(row.q, row.choice).ev)
+    await ui.send('coach.next')
+  }
+  assert.match(ui.html(), /本組回顧/)
+  await ui.send('coach.home')
+  await ui.send('coach.resume')
+  assert.match(ui.html(), /本組回顧/)
+  await ui.send('street:river')
+  assert.equal(felt(), waiting)
+  assert.deepEqual(await ui.drillDownload(), db.entries.slice().reverse())
+  assert.deepEqual(ui.game().tables, tables)
+  assert.equal(db.flops.length + db.turns.length + db.pushes.length, 0)
+})
+
+test('coach: a reload resumes the same unfinished lesson and keeps the completed review available', async () => {
+  const store = new Map(), db = drillDB()
+  let ui = app(store, db)
+  await ui.send('nav:coach')
+  await ui.send('coach.start:turn')
+  await ui.send('coach.answer:1')
+  await ui.send('coach.next')
+  const cards = () => [...ui.html().matchAll(/class="card [shdc]" aria-label="([^"]+)"/g)].map(m => m[1])
+  const waiting = cards()
+  assert.ok(waiting.length >= 6)
+  const first = structuredClone(db.turns[0])
+  ui = app(store, db)
+  await ui.send('nav:coach')
+  await ui.send('coach.resume')
+  assert.deepEqual(cards(), waiting)
+  for (let i = 1; i < 5; i++) {
+    await ui.send('coach.answer:0')
+    await ui.send('coach.next')
+  }
+  assert.match(ui.html(), /本組回顧/)
+  assert.deepEqual(db.turns[0], first)
+  assert.deepEqual(db.turns.map(r => r.coachIndex), [0, 1, 2, 3, 4])
+  assert.ok(db.turns.every(r => r.coachId === first.coachId))
+  ui = app(store, db)
+  await ui.send('nav:coach')
+  await ui.send('coach.resume')
+  assert.match(ui.html(), /本組回顧/)
+  assert.equal(db.turns.length, 5)
+})
+
+test('coach: a failed write blocks the next hand, then repeated flushes commit the original answer once', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  await ui.send('nav:coach')
+  await ui.send('coach.start:flop')
+  db.setAbort(true)
+  await ui.send('coach.answer:1')
+  await ui.send('coach.next')
+  await ui.send('coach.answer:0')
+  await ui.send('coach.flush:flop')
+  assert.match(ui.html(), /data-do="coach.flush:flop"/)
+  assert.equal(db.flops.length, 0)
+  db.setAbort(false)
+  await Promise.all([ui.send('coach.flush:flop'), ui.send('coach.flush:flop')])
+  await ui.send('coach.flush:flop')
+  assert.equal(db.flops.length, 1)
+  assert.equal(db.flops[0].choice, 1)
+  assert.equal(db.flops[0].coachIndex, 0)
+  await ui.send('coach.next')
+  await ui.send('coach.answer:0')
+  assert.deepEqual(db.flops.map(r => r.coachIndex), [0, 1])
+  assert.equal(db.flops[1].coachId, db.flops[0].coachId)
+  assert.equal(db.flops[1].choice, 0)
+})
+
+test('coach: each starter writes to its own street and the joint backup retains lesson IDs and indices', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  const journals = { push: db.pushes, flop: db.flops, turn: db.turns, river: db.entries }
+  await ui.send('nav:coach')
+  for (const [street, rows] of Object.entries(journals)) {
+    await ui.send('coach.start:' + street)
+    for (let i = 0; i < 5; i++) {
+      await ui.send('coach.answer:1')
+      await ui.send('coach.next')
+    }
+    assert.equal(rows.length, 5)
+    assert.ok(rows.every(r => r.mode === 'coach' && !r.retry && r.q.model === street + '-lp-1'))
+    await ui.send('coach.home')
+  }
+  await ui.send('street:push')
+  await ui.send('dr.history')
+  const backup = await ui.download('dr.backup')
+  assert.equal(backup.complete, true)
+  assert.equal(backup.total, 20)
+  assert.equal(backup.pending, 0)
+  for (const [street, rows] of Object.entries(journals)) {
+    assert.deepEqual(backup.streets[street].rows, rows.slice().reverse())
+    assert.deepEqual(backup.streets[street].rows.map(r => r.coachIndex), [4, 3, 2, 1, 0])
+  }
+})
+
+test('coach: blind answers stay hidden through five hands, then individual analysis and manual retry preserve the score', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  await ui.send('nav:coach')
+  await ui.send('coach.blind')
+  const hidden = /跟注需要|跟注門檻|全下頻率|跟注頻率|所選動作頻率|EV 損失|drFeedback|coachTip|coachReason/
+  for (let i = 0; i < 5; i++) {
+    assert.match(ui.html(), /盲測中/)
+    assert.doesNotMatch(ui.html(), hidden)
+    await ui.send('coach.answer:1')
+    assert.match(ui.html(), /已選擇跟注/)
+    assert.doesNotMatch(ui.html(), hidden)
+    assert.equal(db.entries[i].blind, true)
+    await ui.send('coach.next')
+  }
+  assert.match(ui.html(), /本組回顧/)
+  assert.match(ui.html(), /本組 5 手/)
+  assert.equal((ui.html().match(/data-do="coach.open:/g) || []).length, 5)
+  await ui.send('coach.open:0')
+  assert.match(ui.html(), /回看 · 1 \/ 5/)
+  assert.match(ui.html(), /所選動作頻率/)
+  assert.match(ui.html(), /對全下範圍權益/)
+  await ui.send('coach.report')
+  assert.match(ui.html(), /本組回顧/)
+  await ui.send('coach.open:0')
+  await ui.send('coach.retry:0')
+  assert.match(ui.html(), /重練 1 \/ 1/)
+  await ui.send('dr.answer:0')
+  assert.equal(db.entries.length, 6)
+  const retry = db.entries[5]
+  assert.deepEqual(retry.q, db.entries[0].q)
+  assert.equal(retry.retry, true)
+  assert.equal(retry.mode, 'manual')
+  assert.equal(retry.retryOf, db.entries[0].at)
+  await ui.send('dr.next')
+  await ui.send('dr.progress')
+  assert.match(ui.html(), /近 7 天 · 5 手/)
+  await ui.send('nav:coach')
+  await ui.send('coach.resume')
+  assert.match(ui.html(), /本組 5 手/)
+})
+
+test('coach: opening a due river hand starts spaced review exactly once, never a new first attempt', async () => {
+  const D = require('../drill'), db = drillDB()
+  let seed = 20271217, missed
+  const random = () => ((seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 2 ** 32)
+  for (let i = 0; i < 12 && !missed; i++) {
+    const q = D.deal('call', random, 0.5)
+    missed = [D.grade(q, 0), D.grade(q, 1)].find(r => r.loss > 0)
+  }
+  assert.ok(missed)
+  db.entries.push({ ...missed, at: Date.now() - 2 * 86400000,
+    mode: 'coach', retry: false, blind: false, coachId: 'old-group', coachIndex: 0 })
+  const due = D.reviews(db.entries).due[0], ui = app(new Map(), db)
+  await ui.send('nav:coach')
+  assert.match(ui.html(), /data-do="coach.due:river"/)
+  await ui.send('coach.due:river')
+  assert.match(ui.html(), /間隔複習 · 第 1 階段/)
+  const answer = 'dr.answer:' + (1 - missed.choice)
+  await Promise.all([ui.send(answer), ui.send(answer)])
+  assert.equal(db.entries.length, 2)
+  const reviewed = db.entries[1]
+  assert.equal(reviewed.retry, true)
+  assert.equal(reviewed.mode, 'delayed')
+  assert.equal(reviewed.reviewKey, due.key)
+  assert.equal(reviewed.reviewStage, 1)
+  assert.equal(reviewed.loss, 0)
+  assert.deepEqual(reviewed.q, D.remix(missed.q, 0))
+  await ui.send('dr.next')
+  assert.match(ui.html(), /近 7 天 · 1 手/)
+  assert.match(ui.html(), /累計通過 1 \/ 1 次/)
+  await ui.send('nav:coach')
+  assert.doesNotMatch(ui.html(), /data-do="coach.due:river"/)
+  await ui.send('coach.due:river')
+  assert.equal(db.entries.length, 2)
+  assert.match(ui.html(), /下次複習/)
+})
+
+test('coach: an unsaved fifth answer cannot be replaced by another course, and recovery unlocks the report', async () => {
+  const store = new Map(), db = drillDB(), ui = app(store, db)
+  await ui.send('nav:coach')
+  await ui.send('coach.blind')
+  for (let i = 0; i < 4; i++) {
+    await ui.send('coach.answer:0')
+    await ui.send('coach.next')
+  }
+  const lessonId = db.entries[0].coachId
+  db.setAbort(true)
+  await ui.send('coach.answer:1')
+  assert.equal(db.entries.length, 4)
+  await ui.send('coach.home')
+  // Send commands directly so a disabled or hidden button alone cannot pass.
+  await ui.send('coach.start:turn')
+  assert.equal(JSON.parse(store.get('riverlab-coach-1')).id, lessonId)
+  await ui.send('coach.resume')
+  assert.doesNotMatch(ui.html(), /class="coachReport"/)
+  await ui.send('coach.next')
+  assert.doesNotMatch(ui.html(), /class="coachReport"/)
+  db.setAbort(false)
+  await ui.send('coach.flush:river')
+  assert.equal(db.entries.length, 5)
+  assert.equal(db.entries[4].coachId, lessonId)
+  assert.equal(db.entries[4].coachIndex, 4)
+  assert.equal(db.entries[4].choice, 1)
+  await ui.send('coach.home')
+  await ui.send('coach.resume')
+  assert.match(ui.html(), /class="coachReport"/)
+  assert.match(ui.html(), /本組 5 手/)
+  assert.equal(db.turns.length, 0)
+})
+
+test('coach: stale-tab commands cannot answer or advance the same saved question again', async () => {
+  const store = new Map(), db = drillDB(), active = app(store, db)
+  await active.send('nav:coach')
+  await active.send('coach.start:push')
+  const stale = app(store, db)
+  await stale.send('nav:coach')
+  await stale.send('coach.resume')
+  assert.match(stale.html(), /data-do="coach.answer:1"/)
+  await active.send('coach.answer:0')
+  const saved = store.get('riverlab-coach-1')
+  await stale.send('coach.answer:1')
+  await stale.send('coach.next')
+  assert.equal(store.get('riverlab-coach-1'), saved)
+  assert.deepEqual(db.pushes.map(r => r.choice), [0])
+  await active.send('coach.next')
+  await active.send('coach.answer:1')
+  assert.deepEqual(db.pushes.map(r => r.coachIndex), [0, 1])
+  assert.equal(db.pushes[0].coachId, db.pushes[1].coachId)
+})
+
+test('coach: ending an unfinished group keeps its first attempt and starts a distinct new group', async () => {
+  const store = new Map(), db = drillDB(), ui = app(store, db)
+  await ui.send('nav:coach')
+  await ui.send('coach.start:river')
+  await ui.send('coach.answer:1')
+  await ui.send('coach.next')
+  const saved = structuredClone(db.entries[0])
+  await ui.send('coach.home')
+  await ui.send('coach.stop')
+  assert.match(ui.html(), /data-do="coach.end"/)
+  await ui.send('coach.end')
+  const restored = app(store, db)
+  await restored.send('nav:coach')
+  assert.doesNotMatch(restored.html(), /data-do="coach.resume"/)
+  await restored.send('coach.start:river')
+  await restored.send('coach.answer:0')
+  assert.equal(db.entries.length, 2)
+  assert.deepEqual(db.entries[0], saved)
+  assert.notEqual(db.entries[1].coachId, saved.coachId)
+  assert.deepEqual(db.entries.map(r => r.coachIndex), [0, 0])
+  assert.ok(db.entries.every(r => !r.retry))
+  await restored.send('street:river')
+  await restored.send('dr.progress')
+  assert.match(restored.html(), /近 7 天 · 2 手/)
+})
+
+test('coach: a stale cursor after a quota error resumes at the latest committed result', async () => {
+  const store = new Map(), db = drillDB(), ui = app(store, db)
+  await ui.send('nav:coach')
+  await ui.send('coach.start:river')
+  const key = 'riverlab-coach-1', saved = store.get(key)
+  store.set = function (k, value) {
+    if (k === key) throw new DOMException('Storage full', 'QuotaExceededError')
+    return Map.prototype.set.call(this, k, value)
+  }
+  await ui.send('coach.answer:1')
+  await ui.send('coach.next')
+  await ui.send('coach.answer:0')
+  assert.equal(store.get(key), saved)
+  assert.deepEqual(db.entries.map(r => r.coachIndex), [0, 1])
+  delete store.set
+  const restored = app(store, db)
+  await restored.send('nav:coach')
+  await restored.send('coach.resume')
+  assert.match(restored.html(), /練習 · 2 \/ 5/)
+  assert.match(restored.html(), /drFeedback/)
+  await restored.send('coach.answer:1')
+  await restored.send('coach.next')
+  await restored.send('coach.answer:1')
+  assert.deepEqual(db.entries.map(r => [r.coachIndex, r.choice]), [[0, 1], [1, 0], [2, 1]])
+  assert.ok(db.entries.every(r => r.coachId === JSON.parse(saved).id))
+})
+
+for (const flush of ['coach.flush:river', 'dr.flush']) {
+  test('coach: another tab already saved this hand before ' + flush, async () => {
+    const store = new Map(), db = drillDB(), first = app(store, db)
+    await first.send('nav:coach')
+    await first.send('coach.start:river')
+    db.setAbort(true)
+    await first.send('coach.answer:1')
+    assert.equal(db.entries.length, 0)
+    db.setAbort(false)
+    const second = app(store, db)
+    await second.send('nav:coach')
+    await second.send('coach.resume')
+    await second.send('coach.answer:0')
+    const saved = store.get('riverlab-coach-1')
+    if (flush === 'dr.flush') await first.send('street:river')
+    await first.send(flush)
+    assert.equal(store.get('riverlab-coach-1'), saved)
+    assert.deepEqual(db.entries.map(r => r.choice), [0])
+    const restored = app(store, db)
+    await restored.send('nav:coach')
+    await restored.send('coach.resume')
+    await restored.send('coach.next')
+    await restored.send('coach.answer:1')
+    assert.deepEqual(db.entries.map(r => [r.coachIndex, r.choice]), [[0, 0], [1, 1]])
+  })
+}
+
+test('coach: a genuine gap can be dismissed without deleting any remaining hands', async () => {
+  const store = new Map(), db = drillDB(), ui = app(store, db)
+  await ui.send('nav:coach')
+  await ui.send('coach.start:river')
+  for (let i = 0; i < 3; i++) {
+    await ui.send('coach.answer:1')
+    await ui.send('coach.next')
+  }
+  db.entries.splice(1, 1)
+  const kept = structuredClone(db.entries)
+  const broken = app(store, db)
+  await broken.send('nav:coach')
+  assert.match(broken.html(), /data-do="coach.discard"/)
+  await broken.send('coach.discard')
+  const fresh = app(store, db)
+  await fresh.send('nav:coach')
+  assert.doesNotMatch(fresh.html(), /data-do="coach.discard"|data-do="coach.resume"/)
+  assert.deepEqual(db.entries, kept)
+  await fresh.send('coach.start:river')
+  await fresh.send('coach.answer:0')
+  assert.deepEqual(db.entries.slice(0, 2), kept)
+  assert.notEqual(db.entries[2].coachId, kept[0].coachId)
+  assert.equal(db.entries[2].coachIndex, 0)
+})
+
+test('coach: mixed drill and lesson entries reload and back up in time order across different key types', async () => {
+  const store = new Map(), db = drillDB(), ui = app(store, db)
+  const at = Date.UTC(2026, 2, 11, 7)
+  ui.setTime(at)
+  await ui.send('street:river')
+  await ui.send('dr.answer:0')
+  ui.setTime(at + 1000)
+  await ui.send('nav:coach')
+  await ui.send('coach.start:river')
+  await ui.send('coach.answer:1')
+  ui.setTime(at + 2000)
+  await ui.send('street:river')
+  await ui.send('dr.next')
+  await ui.send('dr.answer:1')
+  const fresh = app(store, db)
+  fresh.setTime(at + 3000)
+  await fresh.send('street:river')
+  await fresh.send('dr.history')
+  const times = [at + 2000, at + 1000, at]
+  assert.deepEqual((await fresh.drillDownload()).map(r => r.at), times)
+  const backup = await fresh.download('dr.backup')
+  assert.deepEqual(backup.streets.river.rows.map(r => r.at), times)
+})
+
+test('coach: pausing or reloading an unfinished blind test hides results from regular drills but not backup', async () => {
+  const store = new Map(), db = drillDB()
+  let ui = app(store, db)
+  await ui.send('nav:coach')
+  await ui.send('coach.blind:river')
+  await ui.send('coach.answer:0')
+  await ui.send('coach.home')
+  assert.doesNotMatch(ui.html(), /coachQueue|待複習|下次複習/)
+  for (let i = 0; i < 2; i++) {
+    if (i) ui = app(store, db)
+    await ui.send('street:river')
+    await ui.send('dr.history')
+    assert.match(ui.html(), /進行中的盲測暫時隱藏/)
+    assert.doesNotMatch(ui.html(), /data-do="dr.open:/)
+    const backup = await ui.download('dr.backup')
+    assert.equal(backup.total, 1)
+    assert.equal(backup.streets.river.rows[0].blind, true)
+    await ui.send('dr.progress')
+    assert.match(ui.html(), /近 7 天 · 0 手/)
+  }
+  await ui.send('nav:coach')
+  await ui.send('coach.resume')
+  assert.match(ui.html(), /已選擇棄牌/)
+  assert.doesNotMatch(ui.html(), /coachTip|coachExperiment/)
+  await ui.send('coach.next')
+  for (let i = 1; i < 5; i++) {
+    await ui.send('coach.answer:1')
+    await ui.send('coach.next')
+  }
+  await ui.send('street:river')
+  await ui.send('dr.history')
+  assert.equal((ui.html().match(/data-do="dr.open:/g) || []).length, 5)
+  await ui.send('dr.open:0')
+  assert.match(ui.html(), /class="coachReason coachExperiment"/)
+})
+
+test('coach: a new blind group freezes only the previous matching spot as its baseline', async () => {
+  const store = new Map(), db = drillDB(), ui = app(store, db)
+  await ui.send('nav:coach')
+  await ui.send('coach.start:turn')
+  for (let i = 0; i < 5; i++) {
+    await ui.send('coach.answer:0')
+    await ui.send('coach.next')
+  }
+  const base = require('../coach-plan').score(db.turns)
+  await ui.send('coach.test')
+  const lesson = () => JSON.parse(store.get('riverlab-coach-1'))
+  assert.deepEqual(lesson().baseline, base)
+  assert.notEqual(lesson().id, db.turns[0].coachId)
+  assert.equal(lesson().blind, true)
+  for (let i = 0; i < 5; i++) {
+    await ui.send('coach.answer:1')
+    await ui.send('coach.next')
+    assert.deepEqual(lesson().baseline, base)
+  }
+  assert.match(ui.html(), /先前 5 手/)
+  assert.match(ui.html(), /本組 5 手/)
+  assert.equal(db.turns.length, 10)
+  assert.equal(new Set(db.turns.map(r => JSON.stringify(r.q))).size, 10)
 })
