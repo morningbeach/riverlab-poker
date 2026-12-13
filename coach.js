@@ -214,6 +214,9 @@ const Coach = (() => {
       ${timeline ? followUp(timeline.due) : ''}
       ${complete() ? `<section class="coachLast"><span>上一組　${title(lesson)}</span>${btn('coach.resume', '查看回顧 →', 'secondary')}</section>` : ''}
       ${inProgress && lesson.blind ? '' : queue()}
+      ${timeline ? `<section class="coachQueue"><div><b>五桌河牌盲練</b>
+        <p>用自己的牌練跟棄決策。只比較假設範圍，原牌不計 GTO 分數。</p></div>
+        <div class="coachActions">${btn('blindLibrary', '挑選手牌', 'secondary')}${btn('blindHistory', '紀錄與複習', 'secondary')}</div></section>` : ''}
       ${timeline ? syllabus(timeline) : ''}
       ${timeline ? learningLog(timeline) : ''}
       <details class="drHelp"><summary>教練怎麼選題？練習和盲測有什麼不同？</summary>

@@ -122,6 +122,24 @@
       await dispatch('workshop:11-1-call')
       requireCount('.riverWorkshop section', 2)
       fits('河牌反例')
+      await dispatch('close')
+      // Use the isolated memory journal and one synthetic archive row.
+      archiveView = { criteria: { street: 'blind' }, ids: [[1000, 10, 5, 42]],
+        rows: [hand], total: 1, offset: 0 }
+      page = 'history'
+      render()
+      requireCount('.blindRow', 1)
+      fits('盲練清單')
+      await dispatch('blindStart:0')
+      requireCount('.riverWorkshop section', 0)
+      fits('盲練作答')
+      await dispatch('workshop:11-0-call')
+      requireCount('#blindSaved', 1)
+      fits('盲練結果')
+      await dispatch('blindNext')
+      await dispatch('blindHistory')
+      requireCount('[data-do="blindExport"]', 1)
+      fits('盲練紀錄')
       await dispatch('riverCourse')
       for (let i = 1; i <= 5; i++) {
         const step = '教練第 ' + i + ' 手'

@@ -254,6 +254,34 @@ function appendJournal(batch, session) {
   })
 }
 
+// Reconstruct only the public decision. Never condition the range on the
+// actual opponent cards, folded hands, action chosen or showdown result.
+function riverSpot(hand, index) {
+  const a = hand?.log?.[index]
+  if (!hand?.done || !a || a.i !== 0 || a.s !== 3 || !(a.call > 0) ||
+      journalActionSource(hand, a, index) !== 'player') return null
+  try {
+    const t = handFrame(hand, index), last = t.log.at(-1)
+    if (t.done || t.turn !== 0 || t.street !== 3 || live(t).length !== 2 ||
+        last?.action !== 'raise' || last.s !== 3 || last.i === 0 ||
+        !Number.isInteger(t.btn) || t.btn < 0 || t.btn > 5) return null
+    const { call } = limits(t), before = pot(t)
+    if (call !== a.call || before !== a.before || t.price !== call ||
+        t.p[0].bet || t.p[last.i].total !== t.p[0].total + call ||
+        t.log.some((step, j) => ['amount', 'before', 'call'].some(k => step[k] !== hand.log[j][k])))
+      return null
+    const hole = t.p[0].hole, board = t.board
+    if (hole.length !== 2 || board.length !== 5 || new Set([...hole, ...board]).size !== 7 ||
+        ![...hole, ...board].every(c => Study.deck.includes(c))) return null
+    return { hole, board, call, before, hero: pos(t, 0), opponent: pos(t, last.i), index }
+  } catch {
+    return null
+  }
+}
+function riverIndex(hand) {
+  return Array.isArray(hand?.log) ? hand.log.findIndex((_, j) => riverSpot(hand, j)) : -1
+}
+
 const archiveSize = 25
 
 function archiveActionIndex(a) {
@@ -294,7 +322,8 @@ function archiveDecisions(hand, street, bucket) {
 async function queryArchive(criteria = {}, offset = 0, serialize, analyze = false) {
   const { position, source, from, to } = criteria
   const number = (v) => v == null || v === '' ? null : Number(v)
-  const depth = number(criteria.depth), street = number(criteria.street)
+  const blind = criteria.street === 'blind'
+  const depth = number(criteria.depth), street = blind ? 3 : number(criteria.street)
   const start = from ? archiveMidnight(from) : -Infinity
   const end = to ? archiveMidnight(to, true) : Infinity
   if (start >= end) throw RangeError('Invalid archive date range')
@@ -307,7 +336,7 @@ async function queryArchive(criteria = {}, offset = 0, serialize, analyze = fals
     const stats = analyze
       ? Object.fromEntries(positions.map(p => [p, { hands: 0, counts: [0, 0, 0, 0] }]))
       : null
-    const result = { total: 0, rows: [], stats }
+    const result = { total: 0, rows: [], stats, ids: [], previous: null }
     if (fast) {
       const count = index.count(key)
       count.onsuccess = () => { result.total = count.result }
@@ -345,8 +374,13 @@ async function queryArchive(criteria = {}, offset = 0, serialize, analyze = fals
           (depth == null || hand.depth === depth) &&
           (!(from || to) || (Number.isFinite(hand.completedAt) &&
             hand.completedAt >= start && hand.completedAt < end)) &&
+          (!blind || riverIndex(hand) >= 0) &&
           ((street == null && !stats) || archiveDecisions(hand, street, stats?.[row.position]))
         ) {
+          if (blind && !serialize) {
+            if (result.total === offset - 1) result.previous = id
+            if (result.total >= offset && result.rows.length < archiveSize) result.ids.push(id)
+          }
           if (serialize) result.rows.push(serialize(hand, id[1]))
           else if (result.total >= offset && result.rows.length < archiveSize) result.rows.push(hand)
           result.total++
@@ -360,4 +394,133 @@ async function queryArchive(criteria = {}, offset = 0, serialize, analyze = fals
     }
     return result
   })
+}
+
+// Independent, append-only practice journals.
+function answerJournal(dbName, row, preview = false) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(dbName, 1)
+    req.onupgradeneeded = () => {
+      if (preview) {
+        // Opening a missing journal must not create an empty store.
+        req.transaction.abort()
+        resolve([])
+      } else req.result.createObjectStore('answers', { autoIncrement: true })
+    }
+    let abandoned = false
+    req.onerror = req.onblocked = () => {
+      abandoned = true
+      reject(Error('storage unavailable'))
+    }
+    req.onsuccess = () => {
+      const db = req.result
+      // A blocked open can succeed later, after the player already retried.
+      if (abandoned) return db.close()
+      try {
+        const tx = db.transaction('answers', row ? 'readwrite' : 'readonly')
+        const store = tx.objectStore('answers')
+        const op = !row ? store.getAll() : row.mode === 'coach'
+          ? store.add(row, 'coach/' + row.coachId + '/' + row.coachIndex)
+          : store.add(row)
+        tx.oncomplete = () => resolve(op.result)
+        tx.onabort = () => reject(tx.error)
+      } catch (e) {
+        reject(e)
+      } finally {
+        db.close()
+      }
+    }
+  })
+}
+
+// Blind practice is an assumption exercise, never an LP grade. Keep it
+// separate from both the immutable table journal and all four model stores.
+const blindQueue = []
+let blindWriting = null
+function flushBlind() {
+  if (blindWriting) return blindWriting
+  if (!blindQueue.length) return Promise.resolve()
+  blindWriting = (async () => {
+    try {
+      while (blindQueue.length) {
+        await answerJournal('riverlab-blind', blindQueue[0])
+        blindQueue.shift()
+      }
+    } catch {
+      // An aborted transaction leaves the head of the queue available.
+    } finally {
+      blindWriting = null
+      storageStatus()
+    }
+  })()
+  return blindWriting
+}
+async function readBlind() {
+  while (blindWriting) await blindWriting
+  // Take the pending snapshot before any later writer can start.
+  const pending = blindQueue.slice()
+  try {
+    const rows = await answerJournal('riverlab-blind')
+    return { rows: rows.concat(pending), pending: pending.length, complete: true }
+  } catch {
+    return { rows: pending, pending: pending.length, complete: false }
+  }
+}
+function validBlind(r) {
+  return r?.model === 'river-range-1' && Array.isArray(r.id) && r.id.length === 4 &&
+    r.id.every(Number.isFinite) && Number.isInteger(r.index) && Number.isFinite(r.at) &&
+    Number.isFinite(new Date(r.at).getTime()) && typeof r.retry === 'boolean' &&
+    [0, 1].includes(r.range) && ['fold', 'call'].includes(r.choice) && Number.isFinite(r.callEV) &&
+    positions.includes(r.hero) && positions.includes(r.opponent) && r.hero !== r.opponent &&
+    Number.isFinite(r.call) && r.call > 0 && Number.isFinite(r.before) && r.before > r.call &&
+    Array.isArray(r.hole) && r.hole.length === 2 && Array.isArray(r.board) && r.board.length === 5 &&
+    new Set([...r.hole, ...r.board]).size === 7 && [...r.hole, ...r.board].every(c => Study.deck.includes(c))
+}
+function blindStats(rows) {
+  const seen = new Set(), first = []
+  for (const row of rows) {
+    if (!validBlind(row) || row.retry) continue
+    const key = JSON.stringify([row.id, row.index])
+    if (seen.has(key)) continue
+    seen.add(key)
+    first.push(row)
+  }
+  const recent = first.slice(-100)
+  return [0, 1].map(range => {
+    const set = recent.filter(r => r.range === range)
+    const calls = set.filter(r => r.choice === 'call')
+    return {
+      n: set.length, calls: calls.length,
+      costlyCalls: calls.filter(r => r.callEV < -1e-7).length,
+      costlyFolds: set.filter(r => r.choice === 'fold' && r.callEV > 1e-7).length,
+    }
+  })
+}
+
+// Only the first exposure to each original decision can start a schedule.
+// An immediate retry or another visit from the archive cannot advance it.
+function blindReviews(rows, now = Date.now()) {
+  const seen = new Set(), waiting = new Map()
+  const lowerEV = row => row.choice === 'call' ? row.callEV < -1e-7 : row.callEV > 1e-7
+  const midnightAfter = (time, days) => {
+    const date = new Date(time)
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days).getTime()
+  }
+  for (const row of rows) {
+    if (!validBlind(row) || row.at > now) continue
+    const key = JSON.stringify([row.id, row.index])
+    if (!row.retry && !seen.has(key)) {
+      seen.add(key)
+      if (lowerEV(row)) waiting.set(key, { original: row, stage: 0, due: midnightAfter(row.at, 1) })
+    } else if (row.retry && row.delayed) {
+      const item = waiting.get(key)
+      if (!item || row.at < item.due || row.range !== item.original.range ||
+          row.reviewOf !== item.original.at || row.stage !== item.stage) continue
+      item.stage = lowerEV(row) ? 0 : item.stage + 1
+      if (item.stage === 3) waiting.delete(key)
+      else item.due = midnightAfter(row.at, [1, 3, 7][item.stage])
+    }
+  }
+  const queue = [...waiting.values()].sort((a, b) => a.due - b.due)
+  return { due: queue.filter(item => item.due <= now).slice(0, 10), pending: queue.length }
 }

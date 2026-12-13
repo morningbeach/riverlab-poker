@@ -52,6 +52,7 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
     structuredClone,
     localStorage: { getItem: (k) => store.get(k), setItem: (k, v) => store.set(k, v) },
     setTimeout(callback, ms) {
+      if (ms === 0 && !timers) queueMicrotask(callback)
       timers?.set(callback, ms)
       return callback
     },
@@ -109,6 +110,7 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
     queryArchive: (...args) => context.queryArchive(...args),
     warning: () => select('#storageWarning').textContent,
     preview: file => context.previewDrills(file),
+    audit: (...args) => context.auditDrills(...args),
     dialog: () => select('#modal').innerHTML,
     inspect: (hand) => context.review(hand),
     html: () => select('#root').innerHTML,
@@ -653,16 +655,16 @@ test('a corrupted overflow queue preserves the original and cannot inject replay
 })
 
 function drillDB(abort = false) {
-  const general = journalDB(), river = [], pushes = [], turns = [], flops = []
+  const general = journalDB(), river = [], pushes = [], turns = [], flops = [], blind = []
   // Directly seeded fixtures have numeric keys in insertion order. Explicit
   // IndexedDB string keys sort after all numbers, independent of write time.
   const keys = new WeakMap()
   const keyOf = (row, i) => keys.get(row) ?? i + 1
   const compare = (a, b) => typeof a !== typeof b ? (typeof a === 'number' ? -1 : 1)
     : a === b ? 0 : a < b ? -1 : 1
-  const journals = { 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops }
+  const journals = { 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops, 'riverlab-blind': blind }
   return {
-    entries: river, pushes, turns, flops,
+    entries: river, pushes, turns, flops, blind, replays: general.replays,
     setAbort(value) { abort = value },
     open(name, version) {
       const entries = journals[name]
@@ -2615,4 +2617,186 @@ test('preview only: local and file duplicates, bad rows, missing streets and par
   await ui.send('close')
   assert.deepEqual([...store], saved)
   assert.deepEqual(db.entries, [row])
+})
+
+function seedBlind(db, n = 53) {
+  const valid = headsUpRiver(), base = +new Date(2026, 11, 10, 12)
+  for (let i = 1; i <= n + 3; i++) {
+    const hand = structuredClone(valid)
+    hand.completedAt = base + i
+    hand.num = i
+    if (i === n + 1) hand.log[11].call++
+    if (i === n + 2) hand.log[10].before++
+    if (i === n + 3) hand.depth = 50
+    const id = [hand.completedAt, 123, 5, i]
+    db.replays.set(JSON.stringify(id), { id, hand, source: 'random', position: 'BTN' })
+  }
+}
+async function openBlind(ui) {
+  await ui.send('nav:history')
+  await ui.send('library:all')
+  ui.archiveFields({ source: 'random', position: 'BTN', depth: 100, street: 'blind',
+    from: '2026-12-10', to: '2026-12-10' })
+  await ui.send('archiveApply')
+}
+test('blind river: same filters across pages and export, no spoilers, carry range and preserve original page', async () => {
+  const db = journalDB(), ui = app(new Map(), db)
+  seedBlind(db)
+  await openBlind(ui)
+  assert.match(ui.html(), /1–25 \/ 53 手/)
+  assert.doesNotMatch(ui.html(), /class="red"|class="green"|archived:|archiveAnalyze|aria-label="T♠"/)
+  await ui.send('handPage:25')
+  assert.match(ui.html(), /26–50 \/ 53 手/)
+  const page = ui.html()
+  const exported = await ui.download('exportArchive')
+  assert.deepEqual(exported.map(x => x.number), Array.from({ length: 53 }, (_, i) => 53 - i))
+  await ui.send('blindStart:24')
+  assert.match(ui.dialog(), /河牌盲練 · 50 \/ 53/)
+  assert.doesNotMatch(ui.dialog(), /原牌動作|跟注門檻|跟注 EV|勝出|重打|summary|blindNext|Milo|Kira/)
+  await ui.send('blindNext')
+  await ui.send('workshop:11-1')
+  assert.match(ui.dialog(), /河牌盲練 · 50 \/ 53/)
+  await ui.send('workshop:11-1-fold')
+  assert.match(ui.dialog(), /原牌動作 · 跟注/)
+  assert.match(ui.dialog(), /30.8%/)
+  for (let i = 51; i <= 53; i++) {
+    await ui.send('blindNext')
+    assert.match(ui.dialog(), new RegExp('河牌盲練 · ' + i + ' / 53'))
+    assert.match(ui.dialog(), /workshop:11-1-call/)
+    assert.doesNotMatch(ui.dialog(), /原牌動作|跟注門檻|跟注 EV|勝出|重打|summary/)
+    await ui.send('workshop:11-1-call')
+  }
+  assert.match(ui.dialog(), /完成 · 回原清單/)
+  await ui.send('blindNext')
+  assert.equal(ui.html(), page)
+  assert.equal(db.writes(), 0)
+})
+test('blind river: archive changes or interrupted reads stop at the page boundary', async () => {
+  for (const abort of [false, true]) {
+    const db = journalDB(), ui = app(new Map(), db)
+    seedBlind(db)
+    await openBlind(ui)
+    await ui.send('blindStart:24')
+    await ui.send('workshop:11-0-fold')
+    if (abort) db.setAborted(true)
+    else db.replays.delete(db.replays.keys().next().value)
+    await ui.send('blindNext')
+    assert.match(ui.dialog(), /暫停連練/)
+    assert.match(ui.html(), /1–25 \/ 53 手/)
+  }
+})
+test('blind journal: first answers per hand, immediate retries and repeat visits stay separate from GTO', async () => {
+  const db = drillDB(), store = new Map(), ui = app(store, db)
+  seedBlind(db, 3)
+  await openBlind(ui)
+  await ui.send('blindStart:0')
+  await Promise.all([ui.send('workshop:11-0-call'), ui.send('workshop:11-0-call')])
+  await ui.send('workshop:11-1')
+  await ui.send('workshop:11-1-fold')
+  await ui.send('blindNext')
+  await ui.send('workshop:11-1-fold')
+  await ui.send('close')
+  await ui.send('blindStart:0')
+  await ui.send('workshop:11-0-fold')
+  await ui.send('close')
+  assert.equal(db.entries.length, 0)
+  assert.deepEqual(db.blind.map(r => r.retry), [false, true, false, false])
+  assert.deepEqual(db.blind.map(r => r.id[3]), [3, 3, 2, 3])
+  assert.ok(db.blind.every(r => r.status === 'unscored' && r.model === 'river-range-1'))
+  assert.equal(db.blind[0].callEV, -2)
+  assert.ok(Math.abs(db.blind[1].callEV - 18 / 17) < 1e-8)
+  const restored = app(store, db)
+  await restored.send('blindLibrary')
+  await restored.send('blindHistory')
+  assert.match(restored.dialog(), /共 4 次作答.*最近 2 手/)
+  assert.match(restored.dialog(), /負仍跟注 1 次/)
+  assert.match(restored.dialog(), /為正卻棄牌 1 次/)
+  const exported = await restored.download('blindExport')
+  assert.deepEqual(exported, db.blind)
+  assert.doesNotMatch(JSON.stringify(exported), /"deck"|"winners"|"net"|"log"|"account"/)
+})
+test('blind journal: interruption retains queue, partial export, unload protection and ordered recovery', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  seedBlind(db, 3)
+  await openBlind(ui)
+  db.setAbort(true)
+  await ui.send('blindStart:0')
+  await ui.send('workshop:11-0-call')
+  await ui.send('blindNext')
+  await ui.send('workshop:11-0-fold')
+  assert.equal(ui.warnsOnClose(), true)
+  assert.match(ui.warning(), /盲練有 2 筆/)
+  assert.equal(db.blind.length, 0)
+  const partial = await ui.download('blindExport')
+  assert.deepEqual(partial.map(r => r.choice), ['call', 'fold'])
+  db.setAbort(false)
+  await ui.send('blindFlush')
+  await ui.send('blindFlush')
+  assert.equal(ui.warnsOnClose(), false)
+  assert.deepEqual(db.blind, partial)
+  assert.equal(ui.warning(), '')
+})
+test('blind spacing: local midnight, 3/7 days, repeat error resets, original hypothesis stays fixed across reloads', async () => {
+  const db = drillDB(), store = new Map()
+  seedBlind(db, 1)
+  const ui = app(store, db)
+  const day = n => +new Date(2027, 2, 13 + n)
+  ui.setTime(day(1) - 1000)
+  await openBlind(ui)
+  await ui.send('blindStart:0')
+  await ui.send('workshop:11-0-call')
+  await ui.send('workshop:11-1')
+  await ui.send('workshop:11-1-call')
+  await ui.send('close')
+  await ui.send('blindHistory')
+  assert.match(ui.dialog(), /今天沒有到期題/)
+  for (const [n, choice, stage] of [[1,'fold',0], [4,'call',1], [5,'fold',0], [8,'fold',1], [15,'fold',2]]) {
+    const restored = app(store, db)
+    restored.setTime(day(n) - 1)
+    await restored.send('blindLibrary')
+    await restored.send('blindHistory')
+    assert.doesNotMatch(restored.dialog(), /blindDue/)
+    restored.setTime(day(n))
+    await restored.send('blindHistory')
+    assert.match(restored.dialog(), /練到期題 · 1 手/)
+    await restored.send('blindDue')
+    assert.match(restored.dialog(), /間隔複習 · 1 \/ 1/)
+    assert.doesNotMatch(restored.dialog(), /首答 ·|原牌動作|門檻|跟注 EV|workshop:11-1|重打/)
+    const count = db.blind.length
+    await restored.send('workshop:11-1-call')
+    assert.equal(db.blind.length, count)
+    await restored.send('workshop:11-0-' + choice)
+    assert.match(restored.dialog(), /首答 · 跟注/)
+    const r = db.blind.at(-1)
+    assert.equal(r.stage, stage)
+    assert.equal(r.reviewOf, db.blind[0].at)
+    assert.ok(r.delayed && r.retry)
+    await restored.send('blindNext')
+    assert.match(restored.dialog(), /最近 1 手/)
+    assert.doesNotMatch(restored.dialog(), /blindDue/)
+  }
+  ui.setTime(day(50))
+  await ui.send('blindHistory')
+  assert.doesNotMatch(ui.dialog(), /排程中|blindDue/)
+  assert.deepEqual(await ui.download('blindExport'), db.blind)
+})
+test('audit recomputes all four model grades, rejects changed numbers and leaves journals untouched', async () => {
+  const db = drillDB(), ui = app(new Map(), db), D = require('../drill')
+  const file = { format: 'riverlab-drills', schemaVersion: 1, streets: {} }
+  const models = { push: require('../push'), flop: require('../turn').Flop, turn: require('../turn'), river: D }
+  for (const [id, model] of Object.entries(models)) {
+    const r = model.grade(model.deal('bet'), 1)
+    const rows = [r, { ...r, loss: r.loss + 0.5 }, { ...r, freq: r.freq + 0.1 },
+      { ...r, ev: [r.ev[0] + 1, r.ev[1]] }, D.unscored(r), null, { ...r, q: { model: 'future' } }]
+    file.streets[id] = { model: r.q.model, rows }
+  }
+  const before = JSON.stringify(file)
+  const result = await ui.audit(file)
+  for (const id of Object.keys(models)) assert.deepEqual({ ...result[id] },
+    { match: 1, mismatch: 3, unscored: 1, invalid: 2 })
+  assert.equal(JSON.stringify(file), before)
+  assert.equal((await ui.audit([file.streets.river.rows[0]])).river.match, 1)
+  assert.equal(await ui.audit(file, () => false), null)
+  await assert.rejects(ui.audit({ ...file, schemaVersion: 2 }))
+  assert.equal(db.entries.length + db.pushes.length + db.flops.length + db.turns.length, 0)
 })

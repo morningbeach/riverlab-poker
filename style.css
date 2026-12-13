@@ -3159,3 +3159,19 @@ nav button[data-do='nav:drill']:not(.selected) {
 #previewFile { max-width: 100%; }
 #previewResult section { border-top: 1px solid var(--edge); padding: 10px 0; }
 #previewResult p { margin: 4px 0; }
+
+.blindRow {
+  width: 100%; min-height: 62px; padding: 12px 16px; text-align: left;
+  border-bottom: 1px solid var(--edge); border-radius: 0; color: var(--green);
+}
+.blindRow span { flex: 1; color: #eef6f8; }
+.blindRow small { display: block; color: var(--muted); margin-top: 4px; }
+.blindRow:last-child { border-bottom: 0; }
+.riverWorkshop .coachActions { display: flex; gap: 8px; flex-wrap: wrap; }
+.riverWorkshop .coachActions button { min-height: 48px; }
+.handLibrary > .wide { margin-bottom: 12px; }
+@media (max-height: 680px) {
+  .riverWorkshop { gap: 7px; }
+  .riverWorkshop p { font-size: 14px; }
+  .riverWorkshop .secondary { min-height: 42px; }
+}

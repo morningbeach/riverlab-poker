@@ -135,10 +135,18 @@ function storageStatus() {
     ? (journalFailed ? '獨立決策紀錄寫入失敗。' : '') + count + ' 手待封存。' +
       (checkpointed ? '已暫存於本機，重新開啟會再嘗試。' : '部分牌局只保留在本分頁，離開前請先匯出。')
     : ''
-  const message = [gameSlot.warning, practiceSlot.warning, journalWarning].filter(Boolean).join(' ')
+  const blindWarning = blindQueue.length && !blindWriting
+    ? '河牌盲練有 ' + blindQueue.length + ' 筆只保留在本頁，請在關閉前補存或匯出。' : ''
+  const message = [gameSlot.warning, practiceSlot.warning, journalWarning, blindWarning].filter(Boolean).join(' ')
   const bar = $('#storageWarning')
   bar.textContent = message
   bar.hidden = !message
+  if (blindWarning) {
+    const actions = document.createElement('div')
+    actions.className = 'journalActions'
+    actions.innerHTML = btn('blindFlush', '補存盲練', 'secondary') + btn('blindExport', '匯出盲練', 'secondary')
+    bar.append?.(actions)
+  }
   if (warn) {
     const actions = document.createElement('div')
     actions.className = 'journalActions'
@@ -148,7 +156,7 @@ function storageStatus() {
   }
 }
 window.addEventListener?.('beforeunload', event => {
-  if ((checkpointed || !pendingHands.size) && !Object.values(streetTrainers).some(t => t.hasUnsaved())) return
+  if (!blindQueue.length && (checkpointed || !pendingHands.size) && !Object.values(streetTrainers).some(t => t.hasUnsaved())) return
   event.preventDefault()
   event.returnValue = true
 })
@@ -400,6 +408,7 @@ function localDay(date) {
   return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
 }
 function archiveControls({ criteria: c, total, analyze }) {
+  const blind = c.street === 'blind'
   const select = (name, label, options, value) =>
     `<label>${label}<select id="archive${name}"><option value="">全部</option>${
       Object.entries(options).map(([k, text]) =>
@@ -415,7 +424,7 @@ function archiveControls({ criteria: c, total, analyze }) {
       ${select('Source', '牌局來源', archiveSources, c.source)}
       ${select('Position', '我的位置', options(positions), c.position)}
       ${select('Depth', '起始籌碼', options(archiveDepths, ' BB'), c.depth)}
-      ${select('Street', '我的決策街次', streets, c.street)}
+      ${select('Street', '我的決策街次', { ...streets, blind: '可盲練的河牌' }, c.street)}
       ${date('From', '完成日期起', c.from)}${date('To', '完成日期迄', c.to)}
     </div>
     <div class="archiveCommands">
@@ -426,7 +435,7 @@ function archiveControls({ criteria: c, total, analyze }) {
   </div>
   <div class="handTools archiveResults">
     <strong>${active ? '符合條件' : '全部封存'} · ${total} 手</strong><div class="grow"></div>
-    ${btn('archiveAnalyze', icon('chart', 16) + (analyze ? '收起分析' : '位置分析'), 'secondary', '', `aria-expanded="${analyze}" ${total ? '' : 'disabled'}`)}
+    ${blind ? btn('blindStart:0', '從這頁連練 →', 'primary', '', total ? '' : 'disabled') : btn('archiveAnalyze', icon('chart', 16) + (analyze ? '收起分析' : '位置分析'), 'secondary', '', `aria-expanded="${analyze}" ${total ? '' : 'disabled'}`)}
     ${btn('exportArchive', '匯出 ' + total + ' 手', 'secondary', '', total ? '' : 'disabled')}
   </div>`
 }
@@ -470,7 +479,7 @@ function archiveSelection(days) {
   }
   return openArchive({
     source, position, depth: depth ? Number(depth) : null,
-    street: street === '' || street == null ? null : Number(street),
+    street: street === 'blind' ? street : street === '' || street == null ? null : Number(street),
     from: from.value || '', to: to.value || '',
   }, 0, archiveView?.analyze)
 }
@@ -479,9 +488,10 @@ function archiveMessage(message) {
   if (!status) return
   status.textContent = message
   status.hidden = false
-  document.querySelectorAll('.handLibrary [data-do="exportArchive"], .handLibrary [data-do="archiveAnalyze"], .handLibrary [data-do^="handPage:"]').forEach(b => { b.disabled = true })
+  document.querySelectorAll('.handLibrary [data-do^="blindStart:"], .handLibrary [data-do="exportArchive"], .handLibrary [data-do="archiveAnalyze"], .handLibrary [data-do^="handPage:"]').forEach(b => { b.disabled = true })
 }
 async function openArchive(criteria, offset = 0, analyze = false) {
+  if (criteria.street === 'blind') analyze = false
   const request = ++archiveRequest
   archiveView = { loading: true }
   render()
@@ -510,8 +520,11 @@ function historyPage() {
   const total = full ? full.total : recent.length
   const last = Math.max(0, Math.floor((total - 1) / archiveSize) * archiveSize)
   const offset = full ? full.offset : Math.min(recentOffset, last)
+  const blind = full?.criteria.street === 'blind'
   const rows = full
-    ? full.rows.map((t, i) => recordRow(t, i, true))
+    ? full.rows.map((t, i) => blind ? btn('blindStart:' + i,
+        `<span>第 ${offset + i + 1} 手 · ${pos(t, 0)}<small>${handStamp(t)} · ${Number(t.depth)} BB</small></span>盲練 ${icon('chev', 15)}`, 'blindRow')
+        : recordRow(t, i, true))
     : recent.slice(offset, offset + archiveSize).map(({ t, i }) => recordRow(t, i))
   const move = (to, label) => btn('handPage:' + to, label, 'secondary', '', to === offset ? 'disabled' : '')
   const pager = `<div class="handTools">${move(Math.max(0, offset - archiveSize), '上一頁')}
@@ -520,10 +533,15 @@ function historyPage() {
   const tools = full
     ? archiveControls(full) + archiveReport(full)
     : `<div class="handTools">${btn('filter', onlyStar ? '顯示全部' : '只看標記', 'secondary')}${btn('export', '匯出近期 JSON', 'secondary')}</div>`
-  return section(`${tools}${pager}<div class="panel">${rows.join('') || '<p>尚無符合的紀錄。</p>'}</div>
+  const empty = blind ? '<p>這些條件下還沒有可盲練的河牌。可放寬篩選，或先用教練的新題練習底池賠率。</p>' +
+    btn('riverCourse', '先練半池全下 · 5 手', 'secondary wide') : '<p>尚無符合的紀錄。</p>'
+  const practice = blind
+    ? btn('blindHistory', '盲練紀錄與匯出', 'secondary wide') + '<p>只收錄可還原的單挑河牌首次面對下注、可完整跟注的決策。作答後揭示原動作。匯出的原牌含結局。</p>'
+    : btn('blindLibrary', '從封存盲練河牌 →', 'secondary wide')
+  return section(`${practice}${tools}${pager}<div class="panel">${rows.join('') || empty}</div>
     ${rows.length > 8 ? pager : ''}
     <p>${full ? '依完成時間排序，日期以裝置當地時間為準。只列成功封存的牌局，匯出包含所有符合條件的完整手牌摘要。' : '近期匯出包含最近 500 手，不受標記篩選影響。'}
-    點選手牌可重播或重打。一般牌桌缺少匹配基準，GTO 未評分。</p>`)
+    ${blind ? '選一手開始，作答後可連練下一手。' : '點選手牌可重播或重打。'}一般牌桌缺少匹配基準，GTO 未評分。</p>`)
 }
 
 function publicHand(t, session) {
@@ -693,64 +711,156 @@ function displayFrame(i) {
  ${!t.done && t.turn === 0 ? btn('retry:' + i, '從這裡重打', 'secondary wide') : ''}`,
   )
 }
-// Reconstruct only the public decision. Never condition the range on the
-// actual opponent cards, folded hands, action chosen or showdown result.
-function riverSpot(hand, index) {
-  const a = hand?.log?.[index]
-  if (!hand?.done || !a || a.i !== 0 || a.s !== 3 || !(a.call > 0) ||
-      journalActionSource(hand, a, index) !== 'player') return null
+async function blindHistory(download = false) {
+  const data = await readBlind()
+  const { rows, pending, complete } = data
+  if (download) {
+    // Only explicitly listed decision fields belong in a public export.
+    const fields = ['model', 'version', 'id', 'index', 'at', 'hole', 'board', 'hero', 'opponent',
+      'call', 'before', 'range', 'assumption', 'choice', 'retry', 'wins', 'ties', 'n', 'callEV', 'status', 'delayed', 'reviewOf', 'stage']
+    const items = rows.map(r => JSON.stringify(r, fields))
+    return downloadHands('riverlab-blind' + (complete ? '' : '-partial') + '.json', items)
+  }
+  const groups = blindStats(rows)
+  const { due, pending: waiting } = blindReviews(rows)
+  blindPlan = complete ? due : []
+  const reviewBox = complete && waiting ? `<section><b>間隔複習 · 排程中 ${waiting} 手</b>
+    <p>首答在假設下選了較低 EV 的動作，隔天再練。通過後隔 3、7 天再測，失誤回到隔天。只看原假設，當場重試不推進。</p>
+    ${due.length ? btn('blindDue', '練到期題 · ' + due.length + ' 手 →', 'primary wide') : '<p>今天沒有到期題。</p>'}</section>` : ''
+  show('河牌盲練紀錄', `<div class="riverWorkshop">
+    ${complete ? '' : '<b role="alert">讀取失敗，僅列本頁待存作答。</b>'}
+    <p>共 ${rows.length} 次作答，含待存 ${pending} 次。以下取最近 ${groups[0].n + groups[1].n} 手不同原牌的首次盲練（最多 100 手），換範圍重試和重複作答不計。</p>
+    ${reviewBox}
+    ${groups.map(({ n, calls, costlyCalls, costlyFolds }, i) => {
+      const tip = costlyCalls > costlyFolds ? '先數能贏的組合，確認權益足以支付跟注。' :
+        costlyFolds > costlyCalls ? '棄牌前先檢查是否低估了能贏或平手的組合。' : '比較兩種假設下的跟注門檻與權益。'
+      return `<section><b>${riverRanges[i].join('、')} · ${n} 手</b>
+        ${n ? `<p>跟注 ${calls} 次（${Study.pct(calls / n)}），棄牌 ${n - calls} 次。</p>
+        <p>跟注 EV 為負仍跟注 ${costlyCalls} 次，為正卻棄牌 ${costlyFolds} 次。</p>
+        <p>${tip}</p>` : '<p>還沒有這個假設的首答。</p>'}</section>`
+    }).join('')}
+    <p>river-range-1 · 假設範圍內每個合法組合等權，逐組枚舉，比較跟注與棄牌。原牌 GTO 未評分。樣本與選題不同，不能推論長期進步。</p>
+    ${pending ? btn('blindFlush', '重試寫入', 'secondary wide') : ''}
+    ${rows.length ? btn('blindExport', complete ? '匯出所有盲練作答' : '僅匯出待存作答', 'secondary wide') : ''}
+    ${btn('close', '關閉紀錄', 'primary wide')}</div>`)
+}
+let blindRun = null, blindPlan = []
+function presentBlind(i) {
+  const run = blindRun
+  run.i = i
+  run.answered = false
+  run.attempt = 0
+  if (run.plan) {
+    run.range = run.plan[i].original.range
+    return riverWorkshop(run.plan[i].original.index, run.range)
+  }
+  reviewing = run.batch.rows[i]
+  riverWorkshop(riverIndex(reviewing), run.range)
+}
+
+// Keep the original page mounted. Fetch just one further page when needed,
+// checking the boundary so another tab's new hands cannot repeat a decision.
+async function nextBlind() {
+  const run = blindRun
+  if (!run?.answered || run.busy || !modal.open || run.origin !== archiveView) return
+  const { batch, i, origin } = run
+  if (i + 1 < batch.rows.length) return presentBlind(i + 1)
+  const offset = batch.offset + batch.rows.length
+  if (run.plan) return blindHistory()
+  if (offset >= origin.total) return modal.close()
+  run.busy = true
+  const active = () => run === blindRun && modal.open && archiveView === origin
   try {
-    const t = handFrame(hand, index), last = t.log.at(-1)
-    if (t.done || t.turn !== 0 || t.street !== 3 || live(t).length !== 2 ||
-        last?.action !== 'raise' || last.s !== 3 || last.i === 0 ||
-        !Number.isInteger(t.btn) || t.btn < 0 || t.btn > 5) return null
-    const { call } = limits(t), before = pot(t)
-    if (call !== a.call || before !== a.before || t.price !== call ||
-        t.p[0].bet || t.p[last.i].total !== t.p[0].total + call ||
-        t.log.some((step, j) => ['amount', 'before', 'call'].some(k => step[k] !== hand.log[j][k])))
-      return null
-    const hole = t.p[0].hole, board = t.board
-    if (hole.length !== 2 || board.length !== 5 || new Set([...hole, ...board]).size !== 7 ||
-        ![...hole, ...board].every(c => Study.deck.includes(c))) return null
-    return { hole, board, call, before, hero: pos(t, 0), opponent: pos(t, last.i), index }
+    const data = await queryArchive(origin.criteria, offset)
+    if (!active()) return
+    if (data.total !== origin.total || !data.rows.length ||
+        JSON.stringify(data.previous) !== JSON.stringify(batch.ids[i]))
+      throw Error('Selection changed')
+    run.batch = { ...data, offset }
+    run.busy = false
+    presentBlind(0)
   } catch {
-    return null
+    if (active()) show('暫停連練', '<p>封存內容已變動或暫時讀不到，請重新套用篩選後繼續。</p>' +
+      btn('close', '回到原清單', 'secondary wide'))
+  } finally {
+    run.busy = false
   }
 }
 const riverRanges = [['AA', 'KK', 'QQ'], ['AA', 'KK', 'QQ', 'AKs', 'AKo']]
 function riverWorkshop(index, range, choice) {
-  const spot = riverSpot(reviewing, index)
+  const reviewItem = blindRun?.plan?.[blindRun.i]
+  const original = reviewItem?.original
+  const spot = original || riverSpot(reviewing, index)
   if (!spot) return
   const { hole, board, call, before, hero, opponent } = spot
   const total = call + before, pct = v => (100 * v).toFixed(1) + '%'
   const cmd = 'workshop:' + index
   const selected = riverRanges[range]
   const answer = selected && ['call', 'fold'].includes(choice)
+  const run = blindRun
+  if (run) {
+    if (original && (original.range !== range || original.index !== index || run.answered)) return
+    if (run.busy || run.origin !== archiveView || !selected || (run.answered && answer)) return
+    run.range = range
+    run.answered = !!answer
+  }
+  const number = run && run.batch.offset + run.i + 1
+  const size = run && (run.plan?.length ?? run.origin.total)
+  const last = run && number === size
+  const next = run && answer ? btn('blindNext', last ? (original ? '完成 · 看盲練紀錄' : '完成 · 回原清單') : '下一手 →', 'primary wide') : ''
+  const threshold = `跟注門檻 = ${call} ÷ (${before} + ${call}) = ${pct(call / total)}。`
+  let saved, feedback = ''
   const results = answer ? [range, 1 - range].map((r, i) => {
     const { n, wins, ties, losses, equity } = Study.river(hole, board, riverRanges[r], evaluate)
     const ev = equity * total - call
     const edge = (2 * wins + ties) * total - 2 * n * call
+    if (run && !i) {
+      const lower = choice === 'call' ? edge < 0 : edge > 0
+      feedback = !edge ? '此假設下跟棄等值。' :
+        lower ? `此假設下${choice === 'call' ? '棄牌' : '跟注'}多 ${+Math.abs(ev).toFixed(2)} BB。` :
+          `此假設下${choice === 'call' ? '跟注' : '棄牌'}較好。`
+      blindQueue.push({
+        model: 'river-range-1', version: riverlabVersion, status: 'unscored',
+        id: run.batch.ids[run.i], hole, board, call, before, hero, opponent, index,
+        at: Date.now(), range, assumption: selected, choice,
+        ...(original && { delayed: true, reviewOf: original.at, stage: reviewItem.stage }),
+        retry: !!original || run.attempt++ > 0, n, wins, ties, callEV: ev,
+      })
+      saved = flushBlind()
+    }
     const verdict = !edge ? '兩者相同' : edge > 0 ? '跟注較高' : '棄牌較高'
     return `<section><b>${i ? '換個假設' : '你選了' + (choice === 'call' ? '跟注' : '棄牌')} · ${riverRanges[r].join('、')}</b>
       <p>${n} 組中贏 ${wins}、平 ${ties}、輸 ${losses}。權益 = (${wins} + ${ties} ÷ 2) ÷ ${n} = ${pct(equity)}。</p>
       <p>跟注 EV = 權益 × ${total} − ${call} = <strong>${signed(+ev.toFixed(2))} BB</strong>。棄牌 EV = 0，${verdict}。</p></section>`
   }).join('') : ''
-  show('我的教練 · 河牌跟注', `<div class="riverWorkshop">
+  const options = original ? `<b>假設範圍 · ${selected.join('、')}</b>` :
+    '<b>假設對手只用哪些牌下注？</b>' + riverRanges.map((list, r) =>
+      btn(cmd + '-' + r, list.join('、'), 'secondary wide', '', 'aria-pressed="' + (range === r) + '"')
+    ).join('')
+  const moves = selected ? `<div class="coachActions">${btn(cmd + '-' + range + '-fold', '棄牌', 'secondary')}${btn(cmd + '-' + range + '-call', '跟注 ' + call + ' BB', 'primary')}</div>` : ''
+  show(run ? `${original ? '間隔複習' : '河牌盲練'} · ${number} / ${size}` : '我的教練 · 河牌跟注', `<div class="riverWorkshop">
     <b>你在 ${hero} · ${opponent} 下注 ${call} BB</b>
     <div class="cards mini">${cards(hole)}</div><div class="cards mini">${cards(board)}</div>
-    <p>下注前 ${before - call} BB，現在 ${before} BB。跟注門檻 = ${call} ÷ (${before} + ${call}) = ${pct(call / total)}。</p>
-    ${answer ? results + btn(cmd, '換範圍再試', 'secondary wide') :
-      `<b>假設對手只用哪些牌下注？</b>
-      ${riverRanges.map((list, r) => btn(cmd + '-' + r, list.join('、'), 'secondary wide', '', 'aria-pressed="' + (range === r) + '"')).join('')}
-      ${selected ? `<div class="coachActions">${btn(cmd + '-' + range + '-fold', '棄牌', 'secondary')}${btn(cmd + '-' + range + '-call', '跟注 ' + call + ' BB', 'primary')}</div>` : ''}`}
+    <p>下注前 ${before - call} BB，現在 ${before} BB。${run && !answer ? '先估算打平需要的權益。' : threshold}</p>
+    ${run && answer ? `<b class="green">${feedback}</b><span>${original ? '首答 · ' + (original.choice === 'call' ? '跟注' : '棄牌') : '原牌動作 · ' + esc(reviewing.log[index].label)}　GTO 未評分</span>${next}<small id="blindSaved" role="status">儲存中…</small>` : ''}
+    ${answer ? results + (original ? '' : btn(run ? cmd + '-' + (1 - range) : cmd, '換範圍再試', 'secondary wide')) : options + moves}
     <p>原牌 GTO 未評分。這裡只比較跟注與棄牌，不考慮加注。對手範圍是假設，扣除可見牌後逐組等權枚舉，EV 用完整權益計算。試算不計入成績。</p>
     ${answer ? btn('riverCourse', '練 5 手新題 · BB 面對半池全下', 'primary wide') : ''}
-    ${btn('retry:' + index, '從原決策重打', 'secondary wide')}
-    ${btn('summary', '回到覆盤', 'secondary wide')}
+    ${original || (run && !answer) ? '' : btn('retry:' + index, '從原決策重打', 'secondary wide') +
+      btn('summary', run ? '看原牌覆盤' : '回到覆盤', 'secondary wide')}
+    ${run ? btn('close', original ? '結束複習' : '回到原清單', 'secondary wide') : ''}
   </div>`)
+  if (saved) {
+    const status = $('#blindSaved')
+    return saved.then(() => {
+      if (status && status === $('#blindSaved')) status.textContent = blindQueue.length ?
+        '未寫入，關頁前請至盲練紀錄補存或匯出。' : '已存到本機盲練紀錄'
+    })
+  }
 }
 function review(t) {
-  const workshop = t.log.findIndex((_, j) => riverSpot(t, j))
+  const workshop = riverIndex(t)
+  blindRun = null
   reviewing = t
   const corrected = showdownAudit(t)
   const streetActions = t.log.filter((a) => a.s === 3)
@@ -837,6 +947,8 @@ async function dispatch(cmd, element) {
     return
   }
   switch (key) {
+    case 'audit':
+      return showAudit()
     case 'preview':
       return show('預覽備份', `<p>只在本機比對，不上傳、不匯入。選擇四街或單街 JSON。</p>
         <input id="previewFile" type="file" accept=".json,application/json" aria-label="備份檔案">
@@ -859,7 +971,7 @@ async function dispatch(cmd, element) {
       if (
         typeof history !== 'undefined' &&
         location.protocol !== 'file:' &&
-        (!location.hash || ['#coach', '#drill', '#push', '#flop', '#turn', '#archive'].includes(location.hash))
+        (!location.hash || ['#coach', '#drill', '#push', '#flop', '#turn', '#archive', '#river-practice'].includes(location.hash))
       ) {
         const hash = arg === 'drill'
           ? (Trainer === pushTrainer ? '#push' : Trainer === flopTrainer ? '#flop' : Trainer === turnTrainer ? '#turn' : '#drill')
@@ -967,6 +1079,7 @@ async function dispatch(cmd, element) {
       await dispatch('nav:coach')
       return Coach.command('start', 'river')
     case 'summary':
+      if (blindRun && (!blindRun.answered || blindRun.plan)) return
       return review(reviewing)
     case 'review':
       return review(tables[i])
@@ -988,13 +1101,42 @@ async function dispatch(cmd, element) {
       return archiveSelection(i)
     case 'archiveApply':
       return archiveSelection()
+    case 'blindDue': {
+      if (!modal.open || !blindPlan.length) return
+      const plan = blindPlan
+      blindPlan = []
+      blindRun = { origin: archiveView, plan, batch: {
+        offset: 0, rows: plan, ids: plan.map(item => item.original.id),
+      } }
+      return presentBlind(0)
+    }
+    case 'blindHistory':
+      return blindHistory()
+    case 'blindExport':
+      return blindHistory(true)
+    case 'blindFlush':
+      await flushBlind()
+      return blindHistory()
+    case 'blindLibrary':
+      Trainer.pause()
+      if (typeof history !== 'undefined' && location.protocol !== 'file:' && location.hash !== '#river-practice')
+        history.replaceState(null, '', location.pathname + (location.search || '') + '#river-practice')
+      page = 'history'
+      return openArchive({ ...archiveView?.criteria, street: 'blind' })
+    case 'blindStart':
+      if (archiveView?.criteria?.street !== 'blind' || !archiveView.rows?.[i]) return
+      blindRun = { origin: archiveView, batch: archiveView, range: 0, answered: false }
+      return presentBlind(i)
+    case 'blindNext':
+      return nextBlind()
     case 'archiveAnalyze':
-      if (!archiveView?.rows) return
+      if (archiveView?.criteria?.street === 'blind' || !archiveView?.rows) return
       if (!archiveView.analyze) return openArchive(archiveView.criteria, archiveView.offset, true)
       archiveView.stats = null
       archiveView.analyze = false
       break
     case 'archived':
+      if (archiveView?.criteria?.street === 'blind') return
       return review(archiveView.rows[i])
     case 'handPage':
       if (archiveView) return openArchive(archiveView.criteria, i, archiveView.analyze)
@@ -1160,6 +1302,7 @@ if (location.hash === '#coach') dispatch('nav:coach')
 else if (location.hash === '#push') dispatch('street:push')
 else if (location.hash === '#flop') dispatch('street:flop')
 else if (location.hash === '#turn') dispatch('street:turn')
+else if (location.hash === '#river-practice') dispatch('blindLibrary')
 else if (location.hash === '#archive') {
   page = 'history'
   openArchive({})

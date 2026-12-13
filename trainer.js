@@ -84,41 +84,7 @@ function createTrainer(Drill, street) {
     revealRows()
     return flush()
   }
-  function data(row, preview = false) {
-    return new Promise((resolve, reject) => {
-      const req = indexedDB.open(dbName, 1)
-      req.onupgradeneeded = () => {
-        if (preview) {
-          // Opening a missing journal must not create an empty store.
-          req.transaction.abort()
-          resolve([])
-        } else req.result.createObjectStore('answers', { autoIncrement: true })
-      }
-      let abandoned = false
-      req.onerror = req.onblocked = () => {
-        abandoned = true
-        reject(Error('storage unavailable'))
-      }
-      req.onsuccess = () => {
-        const db = req.result
-        // A blocked open can succeed later, after the player already retried.
-        if (abandoned) return db.close()
-        try {
-          const tx = db.transaction('answers', row ? 'readwrite' : 'readonly')
-          const store = tx.objectStore('answers')
-          const op = !row ? store.getAll() : row.mode === 'coach'
-            ? store.add(row, 'coach/' + row.coachId + '/' + row.coachIndex)
-            : store.add(row)
-          tx.oncomplete = () => resolve(op.result)
-          tx.onabort = () => reject(tx.error)
-        } catch (e) {
-          reject(e)
-        } finally {
-          db.close()
-        }
-      }
-    })
-  }
+  const data = (row, preview) => answerJournal(dbName, row, preview)
   async function load() {
     if (loaded) return
     if (!pending)
@@ -788,7 +754,7 @@ function createTrainer(Drill, street) {
   }
   return instance
 }
-const riverlabVersion = '1.3.6'
+const riverlabVersion = '1.3.7'
 const streetNames = { push: '翻前', flop: '翻牌', turn: '轉牌', river: '河牌' }
 let backingUp = false, backupNote = ''
 // Keep arbitrary storage metadata, account and general-table state out of
@@ -873,9 +839,7 @@ document.addEventListener('toggle', e => {
   if (page === 'drill' && e.target.open && e.target.matches?.('.coachReason')) Trainer.command('pauseMath')
 }, true)
 
-// Only counts leave this routine. Read each local journal again so that
-// another tab's saved answers are included, without restoring any file rows.
-async function previewDrills(file) {
+function backupShape(file) {
   const legacy = Array.isArray(file)
   const ids = Object.keys(streetTrainers)
   const street = legacy && ids.find(k => file[0]?.q?.model === k + '-lp-1')
@@ -883,6 +847,13 @@ async function previewDrills(file) {
       file?.format !== 'riverlab-drills' || file.schemaVersion !== 1 ||
       !file.streets || typeof file.streets !== 'object' || Array.isArray(file.streets))
     throw Error('Unknown backup')
+  return { legacy, ids, street }
+}
+
+// Only counts leave this routine. Read each local journal again so that
+// another tab's saved answers are included, without restoring any file rows.
+async function previewDrills(file) {
+  const { legacy, ids, street } = backupShape(file)
   const report = {}
   const count = v => Number.isSafeInteger(v) && v >= 0
   for (const id of legacy ? [street] : ids) {
@@ -934,6 +905,7 @@ async function showPreview(input) {
   const file = input.files?.[0]
   if (!file) return
   const output = $('#previewResult')
+  delete output.dataset.auditing
   const current = () => modal.open && $('#previewResult') === output && input.files[0] === file
   output.textContent = '正在比對本機紀錄…'
   try {
@@ -946,7 +918,82 @@ async function showPreview(input) {
         ${s.partial ? '<p>備份不完整或標記異常，可能另有缺漏。</p>' : ''}
         ${s.unreadable ? '<p>本機紀錄讀取失敗，無法確認新舊。</p>' : ''}`}</section>`
     ).join('')
+    output.innerHTML += btn('audit', '用本機模型核對分數', 'secondary wide') +
+      '<p>大量翻牌題可能需要數分鐘，關閉即可取消。</p>'
   } catch {
     if (current()) output.textContent = '無法辨識備份。請選擇四街 v1 或單街 JSON。未寫入資料。'
+  }
+}
+
+// Optional second pass over the file. Do not use any imported score for
+// learning, and yield between expensive flop solves so closing cancels.
+async function auditDrills(file, active = () => true, progress = () => {}) {
+  const { legacy, ids, street } = backupShape(file)
+  const report = {}
+  const same = (a, b) => a === b || (Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-7)
+  for (const id of legacy ? [street] : ids) {
+    const section = legacy ? { rows: file, model: id + '-lp-1' } : file.streets[id]
+    const t = streetTrainers[id]
+    if (!Array.isArray(section?.rows)) {
+      report[id] = null
+      continue
+    }
+    const stats = report[id] = { match: 0, mismatch: 0, unscored: 0, invalid: 0 }
+    let tick = Date.now()
+    for (const [i, row] of section.rows.entries()) {
+      if (!active()) return null
+      if (i && (i % 100 === 0 || Date.now() - tick >= 60)) {
+        progress(id, i, section.rows.length)
+        await new Promise(resolve => setTimeout(resolve, 0))
+        if (!active()) return null
+        tick = Date.now()
+      }
+      try {
+        if (section.model !== id + '-lp-1' || !t.validRow(row)) {
+          stats.invalid++
+          continue
+        }
+        if (row.status === 'unscored') {
+          stats.unscored++
+          continue
+        }
+        const fresh = t.grade(row.q, row.choice)
+        const agree = fresh.status !== 'unscored' && Array.isArray(row.ev) && row.ev.length === 2 &&
+          ['loss', 'freq', 'frequency', 'gap'].every(key => same(fresh[key], row[key])) &&
+          fresh.ev.every((v, index) => same(v, row.ev[index]))
+        if (agree) stats.match++
+        else stats.mismatch++
+      } catch {
+        stats.invalid++
+      }
+    }
+  }
+  return report
+}
+async function showAudit() {
+  const input = $('#previewFile'), output = $('#previewResult')
+  const file = input?.files?.[0]
+  if (!file || !output || output.dataset.auditing) return
+  output.dataset.auditing = '1'
+  const current = () => modal.open && $('#previewResult') === output && input.files[0] === file &&
+    output.dataset.auditing === '1'
+  const saved = output.querySelectorAll('section')
+  const sections = Array.from(saved, el => el.outerHTML).join('')
+  output.textContent = '本機逐手重算中，關閉即可取消…'
+  try {
+    const data = JSON.parse(await file.text())
+    if (!current()) return
+    const report = await auditDrills(data, current, (street, n, total) => {
+      output.textContent = streetNames[street] + ' · 已核對 ' + n + ' / ' + total + ' 手，關閉即可取消。'
+    })
+    if (!current() || !report) return
+    output.innerHTML = '<b>核對結果 · 沒有寫入資料</b>' +
+      Object.entries(report).map(([id, s]) => `<section><b>${streetNames[id]}</b>${!s ? ' · 缺少資料' :
+        `<p>一致 ${s.match} · 不一致 ${s.mismatch} · 未評分 ${s.unscored} · 無法核對 ${s.invalid}</p>`}</section>`).join('') +
+      '<p>用各街 lp-1 模型核對兩個動作 EV、損失、頻率與求解差距，絕對容差 0.0000001。未核對題目來源或複習關聯。舊版評估器可能有差異。</p>' + sections
+  } catch {
+    if (current()) output.textContent = '無法核對這份檔案。未寫入任何資料。'
+  } finally {
+    if (current()) delete output.dataset.auditing
   }
 }
