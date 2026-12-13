@@ -2056,10 +2056,9 @@ dialog:has(.replayField) {
   position: relative;
   overflow: hidden;
   flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  justify-items: center;
+  align-content: center;
   min-height: 410px;
   padding: 24px 5px;
   gap: 15px;
@@ -2111,6 +2110,8 @@ dialog:has(.replayField) {
   margin: 0 12px 0 -9px;
 }
 .drPot {
+  display: grid;
+  grid-auto-flow: column;
   font-size: 14px;
   color: #d6eadf;
 }
@@ -2144,6 +2145,8 @@ dialog:has(.replayField) {
   color: #f3f5e9;
 }
 .drFelt .cards {
+  display: grid;
+  grid-auto-flow: column;
   font-size: clamp(19px, 2.55vw, 35px);
   gap: 0.29em;
 }
@@ -2162,8 +2165,9 @@ dialog:has(.replayField) {
 }
 .drMoves {
   padding: 18px;
-  gap: 12px;
+  gap: 0;
 }
+.drMoves button + button { margin-left: 10px; }
 .drMoves button {
   position: relative;
   flex: 1;
@@ -2809,4 +2813,50 @@ nav button[data-do='nav:drill']:not(.selected) {
   dialog .heading h2 { font-size: 16px; min-width: 0; }
   .content > .cards { font-size: min(17px, 4.1vw); }
   .content .event { flex-wrap: wrap; }
+}
+
+.handLibrary .title, .handTools, .handFilters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.handTools, .handFilters { margin: 0 0 12px; }
+.handTools { justify-content: space-between; color: #b9c5c9; font-size: 14px; }
+.handLibrary .panel + .handTools { margin-top: 14px; }
+.handLibrary button { min-height: 44px; }
+.handLibrary .row { flex: 1; }
+.handLibrary button:disabled { opacity: .42; }
+@media (max-width: 540px) {
+  .handLibrary .title h2 { width: 100%; }
+  .handLibrary .title .grow { display: none; }
+  .handLibrary .title button { flex: 1; }
+  .handLibrary .handFilters { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
+  .handFilters button { padding: 0; font-size: 13px; }
+  .handFilters button:nth-child(3), .handFilters button:nth-child(4) { grid-column: span 2; }
+  .handTools { gap: 4px; font-size: 13px; }
+  .handTools button { padding: 0 8px; }
+}
+.drBatch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 12px 0;
+  gap: 12px;
+}
+.drBatch button { min-height: 44px; }
+.drBatch small { line-height: 1.6; }
+.handLibrary .row > span:first-child { text-align: left; margin-right: 5px; }
+.handLibrary .row > strong { margin-left: 5px; }
+.handStamp { display: block; color: #afbcbe; font-size: 12px; margin-top: 4px; }
+/* Keep the action row visible on shorter laptop screens, even when the
+   strategy panel grows after grading. */
+@media (min-width: 811px) and (max-height: 800px) {
+  .drDesk { align-self: start; }
+  .drDesk .drSetup, .drMoves { padding: 7px 12px; }
+  .drDesk .drFocus, .drDesk .drSpeed { padding-block: 5px; }
+  .drFelt { min-height: 0; padding-block: 12px; gap: 9px; }
+  .drFelt .cards { font-size: clamp(19px, 3.6vh, 28px); }
+  .drFelt .drHole { font-size: clamp(22px, 4vh, 32px); }
+  .drMoves button { height: 48px; }
 }

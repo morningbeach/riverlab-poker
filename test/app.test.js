@@ -65,8 +65,8 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
       await context.dispatch(filtered ? 'dr.exportSet' : 'dr.export')
       return JSON.parse(await blob.text())
     },
-    async download() {
-      await context.dispatch('export')
+    async download(command = 'export') {
+      await context.dispatch(command)
       return JSON.parse(await blob.text())
     },
     warning: () => select('#storageWarning').textContent,
@@ -238,36 +238,53 @@ test('a stale tab cannot roll back the other tab’s hand or study history', asy
 
 // In-memory IndexedDB adapter for the page's open/read/write transaction.
 function journalDB(abort = false) {
-  const rows = new Map()
+  const rows = new Map(), replays = new Map()
   let writes = 0
-  const store = {
-    getAllKeys() {
-      const result = [...rows.values()].map((r) => r.id).sort((a, b) => a[0] - b[0])
-      const request = { result }
-      queueMicrotask(() => request.onsuccess())
-      return request
-    },
-    add(row) {
-      const key = JSON.stringify(row.id)
-      assert.ok(!rows.has(key))
-      rows.set(key, structuredClone(row))
-      writes++
-    },
-    delete(key) {
-      rows.delete(JSON.stringify(key))
-    },
+  function store(table, field) {
+    const select = (value) => [...table.values()].filter(r => !field || r[field] === value)
+    return {
+      index: (key) => store(table, key),
+      getKey(id) {
+        const request = { result: table.get(JSON.stringify(id))?.id }
+        if (!abort) queueMicrotask(() => request.onsuccess())
+        return request
+      },
+      add(row) {
+        const key = JSON.stringify(row.id)
+        assert.ok(!table.has(key))
+        table.set(key, structuredClone(row))
+        if (table === rows) writes++
+      },
+      count(value) {
+        const request = { result: select(value).length }
+        queueMicrotask(() => request.onsuccess())
+        return request
+      },
+      openCursor(value, order) {
+        assert.equal(order, 'prev')
+        const data = select(value).sort((a,b) => b.id[0] - a.id[0])
+        const request = {}
+        function step(i) {
+          request.result = data[i] && {
+            value: structuredClone(data[i]),
+            advance: n => step(i + n),
+            continue: () => step(i + 1),
+          }
+          request.onsuccess()
+        }
+        queueMicrotask(() => step(0))
+        return request
+      },
+    }
   }
   return {
-    rows,
+    rows, replays,
     writes: () => writes,
     open(name, version) {
       assert.equal(name, 'riverlab-journal')
-      assert.equal(version, 1)
+      assert.equal(version, 2)
       const tx = {
-        objectStore: (key) => {
-          assert.equal(key, 'hands')
-          return abort ? { getAllKeys: () => ({}) } : store
-        },
+        objectStore: key => store(key === 'hands' ? rows : replays),
       }
       const request = { result: { transaction: () => tx, close() {} } }
       queueMicrotask(() => {
@@ -391,7 +408,7 @@ test('an aborted journal transaction is retried from the saved hand on reload', 
   assert.equal(reloaded.warning(), '')
   assert.deepEqual([...recovered.rows.values()][0], (await reloaded.download())[0].journal)
 })
-test('a full journal keeps 500 recent hands without duplicating the existing ones', async () => {
+test('a full journal retains existing summaries beyond 500 and backfills available replays', async () => {
   const store = new Map(),
     db = journalDB(),
     ui = app(store, db)
@@ -405,8 +422,9 @@ test('a full journal keeps 500 recent hands without duplicating the existing one
   app(store, db)
   await flush()
   assert.equal(db.writes(), 2)
-  assert.equal(db.rows.size, 500)
-  assert.deepEqual([...db.rows.values()][0].id, [2, 1, 1, 3])
+  assert.equal(db.rows.size, 502)
+  assert.equal(db.replays.size, 2)
+  assert.deepEqual([...db.rows.values()][0].id, [0, 1, 1, 1])
   assert.deepEqual(
     [...db.rows.values()].slice(-2).map((r) => r.table),
     [1, 2],
@@ -889,4 +907,127 @@ test('street mix splits checks from calls and counts multiple decisions per stre
   const rates = [...table.matchAll(/<td>([\d.%—]+)/g)].map(m => m[1])
   assert.deepEqual(rates.slice(0, 8), ['0.0%', '0.0%', '50.0%', '50.0%', '50.0%', '50.0%', '0.0%', '0.0%'])
   assert.deepEqual(rates.slice(8), Array(8).fill('—'))
+})
+
+test('general archive: migrate 500, resume, page, filter, retry and export all public actions', async () => {
+  const store = new Map(), db = journalDB()
+  const first = app(store)
+  await first.send('fold:0')
+  const saved = first.game()
+  saved.records = Array.from({ length: 500 }, (_, i) => ({
+    ...saved.records[0], num: 501 - i, completedAt: 5000 - i,
+  }))
+  store.set('riverlab2', JSON.stringify(saved))
+  const ui = app(store, db)
+  await flush()
+  assert.equal(db.replays.size, 500)
+  await ui.send('fold:1')
+  await ui.send('nav:history')
+  await ui.send('library:all')
+  assert.equal(db.replays.size, 501)
+  assert.equal(ui.game().records.length, 500)
+  assert.match(ui.html(), /1–25 \/ 501 手/)
+  assert.equal(ui.html().match(/class="entry"/g).length, 25)
+  const restored = app(store, db)
+  await restored.send('nav:history')
+  await restored.send('library:all')
+  await restored.send('handPage:500')
+  assert.match(restored.html(), /501–501 \/ 501 手/)
+  assert.match(restored.html(), /#2</)
+  const all = await restored.download('exportArchive')
+  assert.equal(all.length, 501)
+  assert.equal(new Set(all.map(r => JSON.stringify(r.journal.id))).size, 501)
+  assert.equal(all[500].number, 2)
+  assert.equal(all[500].journal.actions.length, saved.records[0].log.length)
+  assert.doesNotMatch(JSON.stringify(all), /"(deck|hole|p|account|token)"/)
+  assert.equal((await restored.download()).length, 500)
+  await restored.send('library:random')
+  assert.match(restored.html(), /0–0 \/ 0 手/)
+  await restored.send('library:' + all[500].position)
+  const position = await restored.download('exportArchive')
+  assert.deepEqual(position, all.filter(r => r.position === all[500].position))
+  await restored.send('library:exercise')
+  await restored.send('handPage:500')
+  await restored.send('archived:0')
+  await restored.send('frame:0')
+  await restored.send('retry:9')
+  assert.equal(restored.game().tables[0].replay, true)
+  assert.deepEqual(restored.game().tables[0].p[0].hole, all[500].hero)
+})
+
+test('archive read failure leaves recent export and bookmark pagination usable', async () => {
+  const ui = app(new Map(), journalDB(true))
+  await ui.send('fold:0')
+  await ui.send('nav:history')
+  await ui.send('library:all')
+  assert.match(ui.html(), /無法開啟完整紀錄/)
+  await ui.send('recent')
+  await ui.send('mark:0')
+  await ui.send('filter')
+  assert.match(ui.html(), /1–1 \/ 1 手/)
+  assert.equal((await ui.download()).length, 1)
+})
+
+test('continuous retry freezes filtered first misses across pages and restores the unfinished target', async () => {
+  const D = require('../drill'), db = drillDB(), ui = app(new Map(), db)
+  const now = Date.now() - 3 * 86400000
+  while (db.entries.length < 14) {
+    const q = D.deal('bet', Math.random, 0.5)
+    const miss = [D.grade(q, 0), D.grade(q, 1)].find(r => r.loss > 0)
+    if (miss) db.entries.push({ ...miss, at: now + db.entries.length })
+  }
+  const expected = db.entries.slice().reverse()
+  db.entries.push({ ...expected[0], retry: true })
+  db.entries.push({ ...D.grade(D.deal('call', Math.random, 0.5), 1), loss: 1 })
+  db.entries.push({ ...D.grade(D.deal('bet', Math.random, 1), 1), loss: 1 })
+  db.entries.push(D.grade(expected[0].q, 1 - expected[0].choice))
+  const before = D.reviews(db.entries.slice().reverse())
+  await ui.send('nav:drill')
+  await ui.send('dr.pick')
+  await ui.send('dr.target:call-1.5')
+  const felt = () => ui.html().split('class="drFelt"')[1].split('class="drMoves"')[0]
+  const original = felt()
+  await ui.send('dr.history')
+  await ui.send('dr.filter:bet')
+  await ui.send('dr.size:0.5')
+  await ui.send('dr.more')
+  assert.match(ui.html(), /連續重練 14 手/)
+  await ui.send('dr.batch')
+  for (const [i, row] of expected.entries()) {
+    assert.ok(ui.html().includes('重練 ' + (i + 1) + ' / 14'))
+    assert.doesNotMatch(ui.html(), /所選動作頻率|連練 · BB|data-do="dr.auto"/)
+    await ui.send('dr.answer:' + (1 - row.choice))
+    const saved = db.entries.at(-1)
+    assert.deepEqual(saved.q, row.q)
+    assert.equal(saved.retryOf, row.at)
+    assert.equal(saved.mode, 'manual')
+    assert.equal(saved.retry, true)
+    if (i === 13) assert.match(ui.html(), /已答 14 手 · 零損失 14 手/)
+    await ui.send('dr.next')
+  }
+  assert.equal(felt(), original)
+  assert.match(ui.html(), /連練 · BB 防守 · 150%/)
+  assert.deepEqual(D.reviews(db.entries.slice().reverse()), before)
+  assert.equal((await ui.drillDownload())[0].retryOf, expected.at(-1).at)
+  await ui.send('dr.history')
+  await ui.send('dr.sample:retry')
+  assert.doesNotMatch(ui.html(), /連續重練/)
+})
+
+test('leaving manual retry before answering restores the original hand without recording a decision', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  const D = require('../drill')
+  db.entries.push(D.grade(D.deal('call'), 0))
+  await ui.send('nav:drill')
+  await ui.send('dr.mode:bet')
+  const original = ui.html()
+  await ui.send('dr.history')
+  await ui.send('dr.open:0')
+  await ui.send('dr.retry')
+  assert.match(ui.html(), /重練 1 \/ 1/)
+  await ui.send('dr.auto')
+  await ui.send('dr.mode:call')
+  await ui.send('dr.train')
+  assert.equal(ui.html(), original)
+  assert.equal(db.entries.length, 1)
 })

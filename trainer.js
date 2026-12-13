@@ -1,4 +1,4 @@
-// Append-only, separate from the capped general-practice journal.
+// Append-only, separate from the general-practice journal.
 const Trainer = (() => {
   let q,
     answer,
@@ -135,12 +135,12 @@ const Trainer = (() => {
     const sit = bet ? '大盲已過牌' : '莊位全下 ' + t.bet + ' BB'
     const hand = hands[category([...hole(t), ...t.board])]
     return `<div class="drGrid"><section class="drDesk">
-  <div class="drLine drSetup drModes">${dueItem ? '<strong>間隔複習 · 第 ' + (dueItem.stage + 1) + ' 階段</strong>' : review ? btn('dr.back', '← 返回紀錄', 'secondary') : ['mix', 'bet', 'call', 'focus'].map((m, i) => btn('dr.mode:' + m, ['混合', '進攻', '防守', '弱點加練'][i], mode === m ? 'active' : '')).join('')}<div class="grow"></div>
-  ${dueItem ? btn('dr.progress','返回趨勢') : review ? stamp(row.at) : btn('dr.auto', auto ? '自動下一手 ✓' : '自動下一手', auto ? 'active' : '')}</div>
+  <div class="drLine drSetup drModes">${redo ? '<strong>重練 ' + (redo.index + 1) + ' / ' + redo.items.length + '</strong>' : dueItem ? '<strong>間隔複習 · 第 ' + (dueItem.stage + 1) + ' 階段</strong>' : review ? btn('dr.back', '← 返回紀錄', 'secondary') : ['mix', 'bet', 'call', 'focus'].map((m, i) => btn('dr.mode:' + m, ['混合', '進攻', '防守', '弱點加練'][i], mode === m ? 'active' : '')).join('')}<div class="grow"></div>
+  ${redo ? btn('dr.train', '返回原練習') : dueItem ? btn('dr.progress','返回趨勢') : review ? stamp(row.at) : btn('dr.auto', auto ? '自動下一手 ✓' : '自動下一手', auto ? 'active' : '')}</div>
   ${auto && !review && !dueItem ? `<div class="drSpeed" role="group" aria-label="作答後自動換牌時間">
     <span>結果停留時間</span>${speeds.map(n => btn('dr.speed:' + n, n + ' 秒', delay === n ? 'active' : '', '', 'aria-pressed="' + (delay === n) + '"')).join('')}
   </div>` : ''}
-  ${dueItem ? '' : focusInfo()}<div class="drFelt">
+  ${redo ? redoStatus() : dueItem ? '' : focusInfo()}<div class="drFelt">
     <div class="drVillain"><i></i><i></i><span>${bet ? 'BB' : 'BTN'} · ${sit}</span></div>
     <div class="drPot"><span aria-hidden="true"></span>底池 <strong>${t.pot + (bet ? 0 : t.bet)} BB</strong></div>
     <div class="cards">${cards(t.board)}</div>
@@ -154,7 +154,7 @@ const Trainer = (() => {
         ? btn('dr.retry', '重練這手', 'primary') + btn('dr.back', '返回紀錄', 'secondary')
         : btn(
             'dr.next',
-            saving ? '紀錄中…' : dueItem ? (Drill.reviews(rows).due.length ? '下一題複習 →' : '查看複習結果 →') : (auto ? delay + ' 秒後自動換牌' : '下一手') + '　→',
+            saving ? '紀錄中…' : redo ? (redo.index + 1 < redo.items.length ? '下一手重練 →' : '返回原練習 →') : dueItem ? (Drill.reviews(rows).due.length ? '下一題複習 →' : '查看複習結果 →') : (auto ? delay + ' 秒後自動換牌' : '下一手') + '　→',
             'primary',
             '',
             '' + (saving ? 'disabled' : ''),
@@ -188,6 +188,7 @@ const Trainer = (() => {
   function history() {
     const filtered = matches()
     const set = filtered.map((x) => x.r)
+    const mistakes = set.filter(r => !r.retry && r.loss > 0).length
     return `<div class="drLog">
    <div class="drLine drSetup">${['all', 'bet', 'call'].map((f, i) => btn('dr.filter:' + f, ['全部位置', '進攻', '防守'][i], filter === f ? 'active' : '')).join('')}<div class="grow"></div>
    ${btn('dr.filter:loss', '只看有損失', lossesOnly ? 'active' : '', '', 'aria-pressed="' + lossesOnly + '"')}</div>
@@ -197,6 +198,8 @@ const Trainer = (() => {
    ${btn('dr.export', '匯出全部 JSON', 'secondary', '', rows.length ? '' : 'disabled')}
    ${btn('dr.exportSet', '匯出篩選 ' + set.length + ' 手', 'secondary', '', set.length ? '' : 'disabled')}
    </div>
+   ${mistakes ? `<div class="drBatch">${btn('dr.batch', '連續重練 ' + mistakes + ' 手', 'primary')}
+     <small>依目前篩選，從最近的首答失誤開始。重練不推進間隔複習。</small></div>` : ''}
    ${summary(set)}
    ${['bet', 'call']
      .map((side, i) => {
@@ -320,6 +323,28 @@ const Trainer = (() => {
       ${comparisons(now)}
     </section>`
   }
+  // Freeze the selection before inserting new answers so pagination and
+  // retries cannot change the set mid-run. Keep the unfinished deal intact.
+  let redo = null
+  function startRedo(items) {
+    if (!items.length) return
+    suspended = { q, answer, retry }
+    redo = { items, index: 0, passed: 0, loss: 0 }
+    review = null
+    tab = 'train'
+    retry = true
+    q = items[0].q
+    answer = null
+  }
+  function redoStatus() {
+    const done = redo.index + Number(Boolean(answer))
+    return `<div class="drFocus" role="status">已答 ${done} 手 · 零損失 ${redo.passed} 手 · 累計損失 ${fmt(redo.loss)} BB</div>`
+  }
+  function leaveRedo() {
+    if (!redo) return
+    ;({ q, answer, retry } = suspended)
+    suspended = redo = null
+  }
   function startDue() {
     pause()
     dueItem = Drill.reviews(rows).due[0] || null
@@ -377,6 +402,12 @@ const Trainer = (() => {
     if (k === 'answer') {
       if (answer || review || tab !== 'train' || !['0', '1'].includes(arg)) return
       answer = { ...Drill.grade(q, +arg), retry, mode }
+      if (redo) {
+        answer.mode = 'manual'
+        answer.retryOf = redo.items[redo.index].at
+        redo.passed += Number(answer.loss === 0)
+        redo.loss += answer.loss
+      }
       if (dueItem) {
         answer.mode = 'delayed'
         answer.reviewKey = dueItem.key
@@ -397,16 +428,24 @@ const Trainer = (() => {
       schedule()
     } else if (k === 'next') {
       if (!answer || review || tab !== 'train') return
-      if (dueItem) {
+      if (redo) {
+        if (++redo.index === redo.items.length) {
+          leaveRedo()
+          if (answer) newHand()
+        } else {
+          q = redo.items[redo.index].q
+          answer = null
+        }
+      } else if (dueItem) {
         leaveDue()
         startDue()
       } else newHand()
     } else if (k === 'auto') {
-      if (tab !== 'train' || dueItem || review) return
+      if (tab !== 'train' || redo || dueItem || review) return
       auto = !auto
       schedule()
     } else if (k === 'speed') {
-      if (!auto || dueItem || review || tab !== 'train' || !speeds.includes(+arg) || delay === +arg) return
+      if (!auto || redo || dueItem || review || tab !== 'train' || !speeds.includes(+arg) || delay === +arg) return
       delay = +arg
       schedule()
     } else if (k === 'target' || k === 'archive') {
@@ -431,7 +470,7 @@ const Trainer = (() => {
       }
       window.scrollTo(0, 0)
     } else if (k === 'mode') {
-      if (mode === arg || dueItem || review || tab !== 'train' || !['mix', 'bet', 'call', 'focus'].includes(arg)) return
+      if (mode === arg || redo || dueItem || review || tab !== 'train' || !['mix', 'bet', 'call', 'focus'].includes(arg)) return
       mode = arg
       newHand()
     } else if (k === 'export' || k === 'exportSet') {
@@ -459,6 +498,7 @@ const Trainer = (() => {
       }
       if (k === 'day' && Number.isInteger(+arg) && +arg >= 0 && +arg < period) selected = +arg
       if (['history', 'train', 'pick', 'progress', 'scenes'].includes(k)) {
+        leaveRedo()
         leaveDue()
         tab = k === 'scenes' ? 'progress' : k
         review = null
@@ -466,14 +506,9 @@ const Trainer = (() => {
       }
       if (k === 'open') review = rows[+arg]
       if (k === 'back') review = null
-      if (k === 'retry' && review) {
-        q = review.q
-        review = null
-        tab = 'train'
-        answer = null
-        retry = true
-        mode = q.role
-      }
+      if (k === 'retry' && review) startRedo([review])
+      if (k === 'batch' && tab === 'history' && !review)
+        startRedo(matches().map(({ r }) => r).filter(r => !r.retry && r.loss > 0))
       if (k === 'sample') {
         sample = arg
         offset = 0

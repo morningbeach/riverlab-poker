@@ -91,10 +91,9 @@ function save() {
 function syncJournal() {
   if (syncing || !records.length || syncedHand === records[0]) return
   const head = records[0]
-  syncing = true
   const since = records.indexOf(syncedHand)
   const batch = records.slice(0, since < 0 ? records.length : since)
-  appendJournal(batch, started).then(
+  syncing = appendJournal(batch, started).then(
     () => {
       syncing = false
       syncedHand = head
@@ -132,7 +131,7 @@ function toast(msg) {
 function clickTone() {
   if (!config.sound) return
   try {
-    const ctx = (clickTone.ctx ??= new AudioContext()),
+    const ctx = clickTone.ctx || (clickTone.ctx = new AudioContext()),
       o = ctx.createOscillator(),
       g = ctx.createGain()
     o.connect(g)
@@ -343,12 +342,99 @@ function hint() {
  <p>以 3,000 次模擬對上隨機手牌，平分底池按比例計算。未納入對手下注範圍、未來下注與邊池差異，不能直接當作跟注建議。</p>`,
   )
 }
-const recordRow = (t, i) =>
-  `<div class="entry">${btn('mark:' + i, icon('book'), 'square ' + (t.star ? 'marked' : ''), '標記')}${btn('record:' + i, `<span>桌 ${pad(t.id + 1)} · #${t.num}</span><span class="cards mini">${cards(t.p[0].hole)}</span><strong>${pos(t, 0)}</strong><span class="cards mini community">${cards(t.board)}</span><span class="grow"></span><b class="${t.net >= 0 ? 'green' : 'red'}">${signed(t.net)} BB</b>${icon('chev')}`, 'row')}</div>`
-function historyPage() {
-  return `<section class="library"><div class="title"><h2>手牌紀錄</h2><div class="grow"></div>${btn('filter', onlyStar ? '顯示全部' : '只看標記', 'secondary')}${btn('export', '匯出 JSON', 'secondary')}</div>
- <div class="panel">${records.map((t, i) => (onlyStar && !t.star ? '' : recordRow(t, i))).join('') || '<p>尚無符合的紀錄。完成一手後即可在此逐街覆盤。</p>'}</div><p>這台裝置保留最近 500 手。點選任一手可查看攤牌、行動與跟注門檻。一般牌桌的範圍和下注選項沒有匹配的求解基準，GTO 未評分。</p></section>`
+function handStamp(t) {
+  const source = t.replay ? '重打' : t.exercise ? '情境' : '隨機'
+  if (!t.completedAt) return source
+  const d = new Date(t.completedAt)
+  return source + ' · ' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
 }
+const recordRow = (t, i, archived = false) =>
+  `<div class="entry">${archived ? '' : btn('mark:' + i, icon('book'), 'square ' + (t.star ? 'marked' : ''), '標記')}${btn((archived ? 'archived:' : 'record:') + i, `<span>桌 ${pad(t.id + 1)} · #${t.num}<small class="handStamp">${handStamp(t)}</small></span><span class="cards mini">${cards(t.p[0].hole)}</span><strong>${pos(t, 0)}</strong><span class="cards mini community">${cards(t.board)}</span><span class="grow"></span><b class="${t.net >= 0 ? 'green' : 'red'}">${signed(t.net)} BB</b>${icon('chev')}`, 'row')}</div>`
+let archiveView = null, archiveRequest = 0, recentOffset = 0
+const archiveFilters = {
+  all: '全部', random: '隨機', exercise: '指定情境', retry: '重打',
+  ...Object.fromEntries(positions.map((p) => [p, p])),
+}
+function archiveQuery(filter, offset, serialize) {
+  const field = filter === 'all' ? undefined : positions.includes(filter) ? 'position' : 'source'
+  return readArchive(offset, field, field ? filter : undefined, serialize)
+}
+async function openArchive(filter, offset = 0) {
+  const request = ++archiveRequest
+  archiveView = { loading: true }
+  render()
+  window.scrollTo(0, 0)
+  try {
+    while (syncing) await syncing
+    const data = await archiveQuery(filter, offset)
+    if (request !== archiveRequest || page !== 'history') return
+    archiveView = { filter, offset, ...data }
+  } catch {
+    if (request !== archiveRequest || page !== 'history') return
+    archiveView = { failed: true }
+  }
+  render()
+}
+function historyPage() {
+  const full = archiveView
+  const header = `<div class="title"><h2>手牌紀錄</h2><div class="grow"></div>
+    ${btn('recent', '最近 500 手', full ? '' : 'primary')}
+    ${btn('library:all', '完整紀錄', full ? 'primary' : '')}</div>`
+  const section = (body) => '<section class="library handLibrary">' + header + body + '</section>'
+  if (full?.loading) return section('<p role="status">讀取本機紀錄中…</p>')
+  if (full?.failed) return section('<p role="alert">無法開啟完整紀錄。請關閉其他舊分頁後重試，或切回最近 500 手匯出。</p>')
+  const recent = records.map((t, i) => ({ t, i })).filter(({ t }) => !onlyStar || t.star)
+  const total = full ? full.total : recent.length
+  const last = Math.max(0, Math.floor((total - 1) / archiveSize) * archiveSize)
+  const offset = full ? full.offset : Math.min(recentOffset, last)
+  const rows = full
+    ? full.rows.map((t, i) => recordRow(t, i, true))
+    : recent.slice(offset, offset + archiveSize).map(({ t, i }) => recordRow(t, i))
+  const move = (to, label) => btn('handPage:' + to, label, 'secondary', '', to === offset ? 'disabled' : '')
+  const pager = `<div class="handTools">${move(Math.max(0, offset - archiveSize), '上一頁')}
+    <span aria-live="polite">${total ? offset + 1 : 0}–${offset + rows.length} / ${total} 手</span>
+    ${move(Math.min(last, offset + archiveSize), '下一頁')}</div>`
+  const tools = full
+    ? `<div class="handFilters">${Object.entries(archiveFilters).map(([k, label]) =>
+        btn('library:' + k, label, full.filter === k ? 'primary' : '', '', 'aria-pressed="' + (full.filter === k) + '"')
+      ).join('')}</div><div class="handTools"><span>本機已封存</span>
+      ${btn('exportArchive', '匯出' + archiveFilters[full.filter] + ' ' + total + ' 手', 'secondary', '', total ? '' : 'disabled')}</div>`
+    : `<div class="handTools">${btn('filter', onlyStar ? '顯示全部' : '只看標記', 'secondary')}${btn('export', '匯出近期 JSON', 'secondary')}</div>`
+  return section(`${tools}${pager}<div class="panel">${rows.join('') || '<p>尚無符合的紀錄。</p>'}</div>
+    ${rows.length > 8 ? pager : ''}
+    <p>${full ? '依完成時間排序。僅含成功封存的牌局，清除網站資料前請匯出。' : '近期匯出包含最近 500 手，不受標記篩選影響。'}
+    點選手牌可重播或重打。一般牌桌缺少匹配基準，GTO 未評分。</p>`)
+}
+
+function publicHand(t, session) {
+  return {
+    ...summary(t),
+    journal: journalHand(t, session),
+    table: t.id + 1,
+    number: t.num,
+    depth: t.depth,
+    source: t.replay ? 'retry' : t.exercise ? 'exercise' : 'random',
+    version: t.version || 'legacy',
+    completedAt: t.completedAt,
+    decisions: t.log.flatMap((a, index) =>
+      a.i === 0 && a.at ? [{ index, at: a.at, hinted: a.hinted }] : [],
+    ),
+  }
+}
+function downloadHands(name, rows) {
+  const link = document.createElement('a')
+  link.download = name
+  const parts = ['[']
+  for (const row of rows) {
+    if (parts.length > 1) parts.push(',\n')
+    parts.push(row)
+  }
+  parts.push(']')
+  link.href = URL.createObjectURL(new Blob(parts, { type: 'application/json' }))
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+}
+
 let statsScope = 'random'
 function streetStats(playerHands) {
   const counts = streets.map(() => [0, 0, 0, 0])
@@ -499,7 +585,7 @@ function review(t) {
     previous.filter((a) => a.action === 'raise').length === 1 &&
     streetActions[riverDecision].call === previous.at(-1)?.amount &&
     previous.at(-1)?.action === 'raise'
-  const recordIndex = records.findIndex((a) => a.num === t.num && a.id === t.id)
+  const recordIndex = records.findIndex((a) => a.num === t.num && a.id === t.id && a.completedAt === t.completedAt)
   const decisions = t.log.filter((a) => !a.i && a.call)
   show(
     '手牌覆盤 · 桌 ' + pad(t.id + 1) + ' / #' + t.num,
@@ -576,6 +662,9 @@ async function dispatch(cmd, element) {
       return modal.close()
     case 'nav':
       Trainer.pause()
+      archiveRequest++
+      archiveView = null
+      recentOffset = 0
       page = arg
       if (
         typeof history !== 'undefined' &&
@@ -684,38 +773,38 @@ async function dispatch(cmd, element) {
       return review(records[i])
     case 'filter':
       onlyStar = !onlyStar
+      recentOffset = 0
       break
-    case 'export': {
-      let link = document.createElement('a')
-      link.download = 'riverlab.json'
-      link.href = URL.createObjectURL(
-        new Blob(
-          [
-            JSON.stringify(
-              records.map((t) => ({
-                ...summary(t),
-                journal: journalHand(t, started),
-                table: t.id + 1,
-                number: t.num,
-                depth: t.depth,
-                source: t.replay ? 'retry' : t.exercise ? 'exercise' : 'random',
-                version: t.version || 'legacy',
-                completedAt: t.completedAt,
-                decisions: t.log.flatMap((a, index) =>
-                  a.i === 0 && a.at ? [{ index, at: a.at, hinted: a.hinted }] : [],
-                ),
-              })),
-              null,
-              2,
-            ),
-          ],
-          { type: 'application/json' },
-        ),
-      )
-      link.click()
-      setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    case 'recent':
+      archiveRequest++
+      archiveView = null
+      recentOffset = 0
+      break
+    case 'library':
+      return openArchive(arg)
+    case 'archived':
+      return review(archiveView.rows[i])
+    case 'handPage':
+      if (archiveView) return openArchive(archiveView.filter, i)
+      recentOffset = i
+      window.scrollTo(0, 0)
+      break
+    case 'exportArchive': {
+      const view = archiveView
+      try {
+        const result = await archiveQuery(view.filter, 0, (t, session) =>
+          JSON.stringify(publicHand(t, session)),
+        )
+        if (result.rows.length !== result.total || result.total !== view.total)
+          throw Error('Archive changed')
+        downloadHands('riverlab-' + view.filter + '.json', result.rows)
+      } catch {
+        toast('封存資料變動或讀取失敗，請重新開啟完整紀錄後再匯出。')
+      }
       return
     }
+    case 'export':
+      return downloadHands('riverlab.json', records.map((t) => JSON.stringify(publicHand(t, started))))
     case 'next': {
       let old = tables[i]
       if (!old.done) return
@@ -762,7 +851,7 @@ async function dispatch(cmd, element) {
 }
 function archive(t) {
   t.completedAt = Date.now()
-  t.version = '1.2.4'
+  t.version = '1.2.5'
   records.unshift(t)
   records.length = Math.min(500, records.length)
 }

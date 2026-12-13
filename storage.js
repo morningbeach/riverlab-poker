@@ -174,43 +174,89 @@ function journalHand(t, session) {
   }
 }
 
-// IndexedDB has a separate budget from the localStorage snapshots. On startup
-// backfill missing hands only. The transaction commits inserts and pruning together.
-function appendJournal(batch, session) {
+// v1 hands remain public decision summaries. v2 replays are private to this
+// device and include the simulated deck needed to retry from a decision.
+function journalTransaction(mode, run) {
   return new Promise((resolve, reject) => {
-    const entries = batch.map((t) => journalHand(t, session))
-    const open = indexedDB.open('riverlab-journal', 1)
-    open.onupgradeneeded = () => open.result.createObjectStore('hands', { keyPath: 'id' })
+    const open = indexedDB.open('riverlab-journal', 2)
+    open.onupgradeneeded = (event) => {
+      const db = open.result
+      if (!event.oldVersion) db.createObjectStore('hands', { keyPath: 'id' })
+      const replays = db.createObjectStore('replays', { keyPath: 'id' })
+      replays.createIndex('source', 'source')
+      replays.createIndex('position', 'position')
+    }
     open.onerror = () => reject(open.error)
-    open.onblocked = () => reject(Error('Journal blocked'))
+    let blocked = false
+    open.onblocked = () => {
+      blocked = true
+      reject(Error('Journal blocked'))
+    }
     open.onsuccess = () => {
       const db = open.result
       try {
-        const tx = db.transaction('hands', 'readwrite')
+        if (blocked) return
+        const tx = db.transaction(['hands', 'replays'], mode)
         tx.onabort = () => reject(tx.error)
-        tx.oncomplete = () => resolve()
-        const store = tx.objectStore('hands')
-        const read = store.getAllKeys()
-        read.onsuccess = () => {
-          const keys = read.result
-          const seen = new Set(keys.map((k) => JSON.stringify(k)))
-          for (const entry of entries.slice().reverse()) {
-            const key = JSON.stringify(entry.id)
-            if (seen.has(key)) continue
-            store.add(entry)
-            seen.add(key)
-            keys.push(entry.id)
-          }
-          if (keys.length > 500) {
-            keys.sort((a, b) => a[0] - b[0])
-            for (const key of keys.slice(0, keys.length - 500)) store.delete(key)
-          }
-        }
+        const result = run(tx)
+        tx.oncomplete = () => resolve(result)
       } catch (error) {
         reject(error)
       } finally {
         db.close()
       }
     }
+  })
+}
+
+function appendJournal(batch, session) {
+  return journalTransaction('readwrite', (tx) => {
+    const hands = tx.objectStore('hands'), replays = tx.objectStore('replays')
+    const seen = new Set()
+    for (const hand of batch.slice().reverse()) {
+      const entry = journalHand(hand, session)
+      const { id, source, position } = entry
+      const key = JSON.stringify(id)
+      if (seen.has(key)) continue
+      seen.add(key)
+      // No full key scan. Backfill even if a legacy summary already exists.
+      const old = hands.getKey(id)
+      old.onsuccess = () => {
+        if (old.result === undefined) hands.add(entry)
+      }
+      const replay = replays.getKey(id)
+      replay.onsuccess = () => {
+        if (replay.result === undefined) replays.add({ id, source, position, hand })
+      }
+    }
+  })
+}
+
+const archiveSize = 25
+// Count and cursor share a snapshot. Export visits the entire selection once,
+// building JSON chunks without loading all replay objects into memory.
+function readArchive(offset = 0, field, value, serialize) {
+  return journalTransaction('readonly', (tx) => {
+    const store = tx.objectStore('replays')
+    const source = field ? store.index(field) : store
+    const result = { total: 0, rows: [] }
+    const count = source.count(value)
+    count.onsuccess = () => { result.total = count.result }
+    const request = source.openCursor(value, 'prev')
+    let skip = serialize ? 0 : offset
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (!cursor) return
+      if (skip) {
+        const distance = skip
+        skip = 0
+        cursor.advance(distance)
+        return
+      }
+      const { id, hand } = cursor.value
+      result.rows.push(serialize ? serialize(hand, id[1]) : hand)
+      if (serialize || result.rows.length < archiveSize) cursor.continue()
+    }
+    return result
   })
 }
