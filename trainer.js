@@ -123,9 +123,9 @@ const Trainer = (() => {
     const sit = bet ? '大盲已過牌' : '莊位全下 ' + t.bet + ' BB'
     const hand = hands[category([...hole(t), ...t.board])]
     return `<div class="drGrid"><section class="drDesk">
-  <div class="drLine drSetup">${review ? btn('dr.back', '← 返回紀錄', 'secondary') : ['mix', 'bet', 'call'].map((m, i) => btn('dr.mode:' + m, ['混合', '進攻', '防守'][i], mode === m ? 'active' : '')).join('')}<div class="grow"></div>
+  <div class="drLine drSetup drModes">${review ? btn('dr.back', '← 返回紀錄', 'secondary') : ['mix', 'bet', 'call', 'focus'].map((m, i) => btn('dr.mode:' + m, ['混合', '進攻', '防守', '弱點加練'][i], mode === m ? 'active' : '')).join('')}<div class="grow"></div>
   ${review ? stamp(row.at) : btn('dr.auto', auto ? '自動下一手 ✓' : '自動下一手', auto ? 'active' : '')}</div>
-  <div class="drFelt">
+  ${focusInfo()}<div class="drFelt">
     <div class="drVillain"><i></i><i></i><span>${bet ? 'BB' : 'BTN'} · ${sit}</span></div>
     <div class="drPot"><span aria-hidden="true"></span>底池 <strong>${t.pot + (bet ? 0 : t.bet)} BB</strong></div>
     <div class="cards">${cards(t.board)}</div>
@@ -218,14 +218,31 @@ const Trainer = (() => {
   ${warning ? `<p role="alert" class="red">${warning}</p>` : ''}
   ${tab === 'history' && !review ? history() : table()}
   <details class="drHelp"><summary>GTO 計算範圍與紀錄方式</summary><p>單挑河牌，大盲先過牌，莊位僅能過牌或全下。模型 river-lp-1 以線性規劃求一組均衡，檢查雙方最佳回應。雙方起始範圍各 6 組，排除共用牌後每對組合等權。防守時依對手全下頻率重新加權。題目會抽取不同決策，不模擬實戰出現率。結果限於畫面上的範圍與動作，未涵蓋完整六人桌。</p>
+  <p>弱點加練只看最近 100 手新題。每手的 EV 損失除以下注前底池，再按位置和下注尺度加總，優先練習合計最高的情境。每次換牌重新計算，原題重練不列入。這是選題依據，無法單獨判斷長期能力。</p>
   <p>EV 從當前決策計算，損失為最高 EV 減去所選 EV。每次作答獨立存於此瀏覽器，沒有 500 手上限。清除網站資料前請匯出。按 1、2 作答，空白鍵下一手。</p></details></section>`
   }
-  let retry = false
+  let retry = false,
+    target = null
+  function newHand() {
+    target = mode === 'focus' ? Drill.weakness(rows) : null
+    q = target
+      ? Drill.deal(target.role, Math.random, target.ratio)
+      : Drill.deal(mode === 'focus' ? 'mix' : mode)
+    answer = null
+    retry = false
+    clearTimeout(timer)
+  }
+  function focusInfo() {
+    if (mode !== 'focus' || review) return ''
+    if (!target)
+      return '<div class="drFocus">先從混合題開始，出現 EV 損失後會自動挑選加練情境。</div>'
+    return `<div class="drFocus"><strong>${target.role === 'bet' ? 'BTN 進攻' : 'BB 防守'} · ${pc(target.ratio)} 底池</strong>　近 100 手首答中，這類有 ${target.n} 手，合計損失 ${fmt(target.loss)} BB。${target.n < 5 ? ' 樣本少，先做探索練習。' : ''}</div>`
+  }
   async function command(k, arg) {
     if (page !== 'drill' || !loaded || saving) return
     if (k === 'answer') {
       if (answer || review || tab !== 'train' || !['0', '1'].includes(arg)) return
-      answer = { ...Drill.grade(q, +arg), retry }
+      answer = { ...Drill.grade(q, +arg), retry, mode }
       rows.unshift(answer)
       saving = true
       clickTone()
@@ -241,20 +258,14 @@ const Trainer = (() => {
       schedule()
     } else if (k === 'next') {
       if (!answer || review || tab !== 'train') return
-      clearTimeout(timer)
-      q = Drill.deal(mode)
-      answer = null
-      retry = false
+      newHand()
     } else if (k === 'auto') {
       auto = !auto
       schedule()
     } else if (k === 'mode') {
       if (mode === arg) return
       mode = arg
-      q = Drill.deal(mode)
-      answer = null
-      retry = false
-      clearTimeout(timer)
+      newHand()
     } else if (k === 'export') {
       const a = document.createElement('a')
       a.href = URL.createObjectURL(

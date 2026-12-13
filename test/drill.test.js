@@ -52,3 +52,29 @@ test('1,000 deals check both best responses and all reached conditional frequenc
     }
   }
 })
+test('weakness normalizes pot sizes, excludes retries and limits to 100 fresh hands', () => {
+  const row = (role, pot, ratio, loss, retry = false) => ({
+    q: { role, pot, bet: ratio * pot },
+    loss,
+    retry,
+  })
+  const a = row('bet', 32, 0.5, 4),
+    b = row('call', 8, 1.5, 1)
+  assert.equal(D.weakness([]), null)
+  assert.equal(D.weakness([row('bet', 8, 1, 0), { ...a, retry: true }]), null)
+  const set = [
+    row('bet', 8, 0.75, 30, true),
+    a,
+    b,
+    b,
+    ...Array(97).fill(row('bet', 16, 1, 0)),
+    row('bet', 8, 0.5, 30),
+  ]
+  assert.deepEqual(D.weakness(set), { role: 'call', ratio: 1.5, n: 2, loss: 2, cost: 0.25 })
+  for (const ratio of [0.5, 0.75, 1, 1.5]) {
+    const q = D.deal('call', Math.random, ratio)
+    assert.equal(q.bet, ratio * q.pot)
+    assert.ok(D.valid(D.grade(q, 1)))
+  }
+  assert.throws(() => D.deal('bet', Math.random, 2))
+})

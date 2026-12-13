@@ -2488,3 +2488,31 @@ nav button[data-do='nav:drill']:not(.selected) {
     font-size: 13px;
   }
 }
+.drFocus {
+  background: #1b302c;
+  border-top: 1px solid #36514a;
+  padding: 10px 18px;
+  color: #c1d5ce;
+  line-height: 1.6;
+  font-size: 13px;
+}
+.drFocus strong {
+  color: var(--green);
+}
+.drModes {
+  flex-wrap: wrap;
+}
+@media (max-width: 540px) {
+  .drModes {
+    padding: 8px 6px;
+    gap: 2px;
+  }
+  .drModes button {
+    font-size: 12px;
+    padding: 0 5px;
+  }
+  .drFocus {
+    font-size: 12px;
+    padding: 8px 12px;
+  }
+}

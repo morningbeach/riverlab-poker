@@ -105,7 +105,27 @@ const Drill = (() => {
       q.bet / q.pot,
     )
   }
-  function deal(mode = 'mix', rng = Math.random) {
+  // Use only fresh decisions. Rank by total lost pot fractions so one large pot
+  // cannot dominate solely because its chip value is high.
+  function weakness(rows) {
+    const groups = new Map()
+    let count = 0
+    for (const r of rows) {
+      if (r.retry) continue
+      if (++count > 100) break
+      const { role, bet, pot } = r.q,
+        ratio = bet / pot,
+        key = role + ratio
+      if (!groups.has(key)) groups.set(key, { role, ratio, n: 0, cost: 0, loss: 0 })
+      const g = groups.get(key)
+      g.n++
+      g.cost += r.loss / pot
+      g.loss += r.loss
+    }
+    return [...groups.values()].filter((g) => g.cost > 0).sort((a, b) => b.cost - a.cost)[0] || null
+  }
+  function deal(mode = 'mix', rng = Math.random, ratio) {
+    if (ratio !== undefined && ![0.5, 0.75, 1, 1.5].includes(ratio)) throw Error('不支援的下注尺度')
     const pick = (a) => a[Math.floor(rng() * a.length)]
     const role = mode === 'mix' ? pick(['bet', 'call']) : mode
     for (let attempt = 0; attempt < 50; attempt++) {
@@ -115,7 +135,7 @@ const Drill = (() => {
       const btn = Array.from({ length: 6 }, () => [draw(), draw()])
       const bb = Array.from({ length: 6 }, (_, i) => [i < 2 ? btn[i][0] : draw(), draw()])
       const pot = pick([8, 12, 16, 20, 24, 32]),
-        bet = pot * pick([0.5, 0.75, 1, 1.5])
+        bet = pot * (ratio ?? pick([0.5, 0.75, 1, 1.5]))
       const q = { model: 'river-lp-1', board, btn, bb, role, pot, bet }
       const r = analyze(q)
       const ids = btn.map((_, i) => i).filter((i) => role === 'bet' || r.defend[i])
@@ -172,6 +192,6 @@ const Drill = (() => {
       Number.isFinite,
     )
   }
-  return { deal, solve, analyze, grade, valid }
+  return { deal, solve, analyze, grade, valid, weakness }
 })()
 if (typeof module !== 'undefined') module.exports = Drill

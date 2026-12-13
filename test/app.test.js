@@ -487,3 +487,26 @@ test('continuous GTO: transaction failure warns and leaves export available', as
   assert.match(ui.html(), /寫入失敗/)
   assert.equal((await ui.drillDownload()).length, 1)
 })
+test('weakness mode deals new matching spots after reload and counts attempts as fresh', async () => {
+  const db = drillDB(),
+    store = new Map()
+  const D = require('../drill')
+  const q = D.deal('call', Math.random, 0.75)
+  db.entries.push({ ...D.grade(q, 0), loss: 2, retry: false })
+  const ui = app(store, db)
+  await ui.send('nav:drill')
+  await ui.send('dr.mode:focus')
+  assert.match(ui.html(), /BB 防守 · 75% 底池/)
+  assert.match(ui.html(), /樣本少/)
+  await ui.send('dr.answer:1')
+  await ui.send('dr.next')
+  await ui.send('dr.answer:0')
+  for (const r of db.entries.slice(1)) {
+    assert.equal(r.mode, 'focus')
+    assert.equal(r.retry, false)
+    assert.equal(r.q.role, 'call')
+    assert.equal(r.q.bet, r.q.pot * 0.75)
+    assert.notDeepEqual(q.board, r.q.board)
+  }
+  assert.equal(db.entries.length, 3)
+})

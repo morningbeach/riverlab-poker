@@ -738,7 +738,7 @@ async function dispatch(cmd, element) {
 }
 function archive(t) {
   t.completedAt = Date.now()
-  t.version = '1.2.1'
+  t.version = '1.2.2'
   records.unshift(t)
   records.length = Math.min(500, records.length)
 }
