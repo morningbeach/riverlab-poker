@@ -409,6 +409,7 @@ function historyPage() {
 function publicHand(t, session) {
   return {
     ...summary(t),
+    correctedShowdown: showdownAudit(t),
     journal: journalHand(t, session),
     table: t.id + 1,
     number: t.num,
@@ -576,6 +577,7 @@ function displayFrame(i) {
 }
 function review(t) {
   reviewing = t
+  const corrected = showdownAudit(t)
   const streetActions = t.log.filter((a) => a.s === 3)
   const riverDecision = streetActions.findIndex((a) => a.i === 0 && a.call)
   const previous = streetActions.slice(0, riverDecision)
@@ -592,6 +594,7 @@ function review(t) {
     `<div class="cards">${cards(t.p[0].hole)}　${cards(t.board)}</div>
  ${btn('frame:0', '逐步重播 ' + icon('arrow'), 'secondary wide')}
  <h3>${signed(t.net)} BB · ${t.winners.map((i) => seats[i]).join('、')} 勝出</h3>
+ ${corrected ? `<p class="green">上方為舊版結算。依最佳五張牌重新計算，應為 ${signed(corrected.netBB)} BB · ${corrected.winners.map(i => seats[i]).join('、')} 勝出。重播採新規則，原帳面紀錄保留。</p>` : ''}
  <p>GTO 未評分。這手沒有匹配的求解基準，淨輸贏與跟注門檻僅供覆盤。</p>
  ${
    t.show
@@ -660,8 +663,13 @@ async function dispatch(cmd, element) {
   switch (key) {
     case 'close':
       return modal.close()
+    case 'street':
     case 'nav':
       Trainer.pause()
+      if (key === 'street') {
+        Trainer = arg === 'push' ? pushTrainer : riverTrainer
+        arg = 'drill'
+      }
       archiveRequest++
       archiveView = null
       recentOffset = 0
@@ -669,9 +677,9 @@ async function dispatch(cmd, element) {
       if (
         typeof history !== 'undefined' &&
         location.protocol !== 'file:' &&
-        (!location.hash || location.hash === '#drill')
+        (!location.hash || ['#drill', '#push'].includes(location.hash))
       ) {
-        const hash = arg === 'drill' ? '#drill' : ''
+        const hash = arg === 'drill' ? (Trainer === pushTrainer ? '#push' : '#drill') : ''
         if (hash !== location.hash)
           history.replaceState(null, '', location.pathname + (location.search || '') + hash)
       }
@@ -851,7 +859,8 @@ async function dispatch(cmd, element) {
 }
 function archive(t) {
   t.completedAt = Date.now()
-  t.version = '1.2.5'
+  t.version = '1.3.0'
+  t.evaluator = 'best5-v2'
   records.unshift(t)
   records.length = Math.min(500, records.length)
 }
@@ -916,7 +925,8 @@ document.addEventListener('keydown', (e) => {
     dispatch(action + ':' + focus)
   }
 })
-if (location.hash === '#drill') dispatch('nav:drill')
+if (location.hash === '#push') dispatch('street:push')
+else if (location.hash === '#drill') dispatch('nav:drill')
 else render()
 refresh().then(() => {
   if (local && location.search) {

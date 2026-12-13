@@ -433,11 +433,12 @@ test('a full journal retains existing summaries beyond 500 and backfills availab
 
 function drillDB(abort = false) {
   const general = journalDB(),
-    entries = []
+    river = [], pushes = []
   return {
-    entries,
+    entries: river, pushes,
     open(name, version) {
-      if (name !== 'riverlab-drill') return general.open(name, version)
+      if (!['riverlab-drill', 'riverlab-push'].includes(name)) return general.open(name, version)
+      const entries = name === 'riverlab-push' ? pushes : river
       const tx = {
         objectStore() {
           return {
@@ -1030,4 +1031,113 @@ test('leaving manual retry before answering restores the original hand without r
   await ui.send('dr.train')
   assert.equal(ui.html(), original)
   assert.equal(db.entries.length, 1)
+})
+
+test('preflop and river isolate pending deals, timers, samples, filters and exports', async () => {
+  const db = drillDB(), timers = new Map(), store = new Map(), ui = app(store, db, timers)
+  const game = ui.game()
+  await ui.send('nav:drill')
+  const river = ui.html()
+  await ui.send('street:push')
+  await ui.send('dr.pick')
+  assert.equal((ui.html().match(/data-do="dr.target:/g)||[]).length,8)
+  await ui.send('dr.target:call-12')
+  assert.match(ui.html(), /跟注 11 BB/)
+  assert.match(ui.html(), /跟注需要 45.8%/)
+  assert.match(ui.html(), /底池 <strong>13 BB/)
+  assert.doesNotMatch(ui.html(), /所選動作頻率|對推牌範圍權益/)
+  await ui.send('dr.auto')
+  await Promise.all([ui.send('dr.answer:0'),ui.send('dr.answer:1')])
+  assert.equal(db.pushes.length,1)
+  assert.match(ui.html(),/對推牌範圍權益/)
+  assert.equal(timers.size,1)
+  await ui.send('street:river')
+  assert.equal(timers.size,0)
+  assert.equal(ui.html(),river)
+  await ui.send('dr.answer:1')
+  await ui.send('street:push')
+  await ui.send('dr.next')
+  await ui.send('dr.pick')
+  await ui.send('dr.target:bet-5')
+  assert.match(ui.html(),/全下至 5 BB/)
+  assert.match(ui.html(),/剩餘 4.5 BB/)
+  await ui.send('dr.answer:1')
+  assert.equal(db.pushes[1].additionalBB,4.5)
+  assert.equal(db.entries.length,1)
+  const restored=app(store,db)
+  await restored.send('street:push')
+  await restored.send('dr.progress')
+  assert.match(restored.html(),/近 7 天 · 2 手/)
+  await restored.send('dr.ratio:12')
+  assert.match(restored.html(),/近 7 天 · 1 手/)
+  await restored.send('dr.archive:call-12')
+  assert.deepEqual(await restored.drillDownload(true), [db.pushes[0]])
+  assert.equal((await restored.drillDownload()).length,2)
+  await restored.send('dr.open:1')
+  await restored.send('dr.retry')
+  await restored.send('dr.answer:1')
+  assert.equal(db.pushes[2].retry,true)
+  assert.deepEqual(db.pushes[2].q,db.pushes[0].q)
+  await restored.send('street:river')
+  assert.deepEqual(await restored.drillDownload(),db.entries)
+  assert.deepEqual(restored.game(),game)
+})
+
+test('preflop delayed review retains exact equity after suit rotation and never enters river queue', async () => {
+  const db=drillDB(), P=require('../push'), ui=app(new Map(),db)
+  const q=P.deal('call',Math.random,8)
+  const miss={...P.grade(q,0),at:Date.now()-2*86400000,loss:1}
+  db.pushes.push(miss)
+  await ui.send('street:push')
+  await ui.send('dr.progress')
+  assert.match(ui.html(),/已到期 1 手/)
+  await ui.send('dr.due')
+  await ui.send('dr.answer:1')
+  const r=db.pushes[1]
+  assert.deepEqual(r.ev,miss.ev)
+  assert.equal(r.reviewStage,1)
+  assert.notDeepEqual(r.q.btn,q.btn)
+  await ui.send('street:river')
+  await ui.send('dr.progress')
+  assert.doesNotMatch(ui.html(),/已到期 1 手/)
+})
+
+test('legacy river grading keeps the raw ledger and excludes unreachable defense from averages', async () => {
+  const db=drillDB(), D=require('../drill')
+  const q=D.deal('bet')
+  const old={...D.grade(q,0),loss:99}
+  delete old.evaluator
+  const dead=structuredClone(old)
+  dead.q.role='call'
+  // BTN can win every pair by checking, so the BB call is unreachable.
+  dead.q.board=['Ac','Ah','Ad','As','2s']
+  dead.q.btn=['KsKd','KhKc','QsQd','QhQc','JsJd','JhJc'].map(s=>s.match(/../g))
+  dead.q.bb=['3s3d','3h3c','4s4d','4h4c','5s5d','5h5c'].map(s=>s.match(/../g))
+  db.entries.push(old,dead)
+  const ui=app(new Map(),db)
+  await ui.send('nav:drill')
+  const [unscored,corrected]=await ui.drillDownload()
+  assert.equal(corrected.loss,D.grade(q,0).loss)
+  assert.equal(corrected.at,old.at)
+  assert.equal(corrected.originalGrade.loss,99)
+  assert.equal(db.entries[0].loss,99)
+  assert.equal(unscored.status,'unscored')
+  assert.equal(unscored.loss,null)
+  await ui.send('dr.history')
+  await ui.send('dr.open:0')
+  assert.match(ui.html(),/GTO 未評分/)
+  assert.doesNotMatch(ui.html(),/重練這手/)
+  await ui.send('dr.progress')
+  assert.match(ui.html(),/近 7 天 · 1 手/)
+})
+
+test('push/fold storage failure pauses automation and still exports the unsaved hand', async () => {
+  const timers = new Map(), db = drillDB(true), ui = app(new Map(),db,timers)
+  await ui.send('street:push')
+  await ui.send('dr.auto')
+  await ui.send('dr.answer:1')
+  assert.match(ui.html(), /寫入失敗/)
+  assert.equal(timers.size,0)
+  assert.equal(db.pushes.length,0)
+  assert.equal((await ui.drillDownload())[0].q.model,'push-lp-1')
 })

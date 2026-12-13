@@ -1,5 +1,10 @@
 // Append-only, separate from the general-practice journal.
-const Trainer = (() => {
+function createTrainer(Drill, pre = false) {
+  const scale = (v) => pre ? v + ' BB' : pc(v) + ' 底池'
+  const scaleButton = (v) => v ? (pre ? scale(v) : pc(v)) : (pre ? '全部深度' : '全部尺度')
+  const attacker = pre ? 'SB' : 'BTN'
+  const axis = pre ? '深度' : '尺度'
+  const scored = r => r.status !== 'unscored'
   let q,
     answer,
     review,
@@ -15,9 +20,9 @@ const Trainer = (() => {
     auto = false,
     delay = 3,
     timer
-  const sizes = [0.5, 0.75, 1, 1.5]
+  const sizes = pre ? Drill.depths : [0.5, 0.75, 1, 1.5]
   const speeds = [1, 3, 5]
-  const labels = (q) => (q.role === 'bet' ? ['過牌', '全下'] : ['棄牌', '跟注'])
+  const labels = (q) => (q.role === 'bet' ? [pre ? '棄牌' : '過牌', '全下'] : ['棄牌', '跟注'])
   const hole = (q) => (q.role === 'bet' ? q.btn : q.bb)[q.index]
   const pc = (n) => +(n * 100).toFixed(1) + '%'
   const fmt = (n) =>
@@ -26,7 +31,7 @@ const Trainer = (() => {
       : Math.abs(n) < 0.01
         ? (n < 0 ? '−' : '') + '<0.01'
         : String(+n.toFixed(2))
-  const role = (q) => (q.role === 'bet' ? 'BTN 進攻' : 'BB 防守')
+  const role = (q) => (q.role === 'bet' ? attacker + ' 進攻' : 'BB 防守')
   const stamp = (n) =>
     new Date(n).toLocaleString('zh-TW', {
       month: 'numeric',
@@ -37,7 +42,7 @@ const Trainer = (() => {
     })
   function data(row) {
     return new Promise((resolve, reject) => {
-      const req = indexedDB.open('riverlab-drill', 1)
+      const req = indexedDB.open(pre ? 'riverlab-push' : 'riverlab-drill', 1)
       req.onupgradeneeded = () => req.result.createObjectStore('answers', { autoIncrement: true })
       req.onerror = req.onblocked = () => reject(Error('storage unavailable'))
       req.onsuccess = () => {
@@ -64,6 +69,7 @@ const Trainer = (() => {
         try {
           const all = await data()
           rows = all.filter(Drill.valid).reverse()
+          if (!pre) rows = rows.map(Drill.restore)
           if (rows.length !== all.length) warning = '部分紀錄格式不符，已保留原始資料並略過顯示。'
         } catch {
           warning = '無法讀取舊紀錄。請在離開前匯出本頁紀錄。'
@@ -76,22 +82,16 @@ const Trainer = (() => {
     clearTimeout(timer)
     auto = false
   }
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && auto) {
-      pause()
-      if (page === 'drill') render()
-    }
-  })
   function schedule() {
     clearTimeout(timer)
-    if (auto && answer && !review && !dueItem && !saving && page === 'drill' && tab === 'train')
+    if (auto && Trainer === instance && answer && !review && !dueItem && !saving && page === 'drill' && tab === 'train')
       timer = setTimeout(() => {
         if (document.hidden || modal.open) {
           pause()
           render()
           return
         }
-        if (page === 'drill' && auto) command('next')
+        if (Trainer === instance && page === 'drill' && auto) command('next')
       }, delay * 1000)
   }
   function mini(h) {
@@ -100,19 +100,28 @@ const Trainer = (() => {
       .join(' ')
   }
   function ranges(q, row) {
-    const r = row ? Drill.analyze(q) : null
+    const r = row && scored(row) ? Drill.analyze(q) : null
     return ['btn', 'bb']
       .map((seat, i) => {
         const mine = (q.role === 'bet') === !i
-        return `<div class="drRange"><strong>${seat.toUpperCase()} ${mine ? '· 你' : ''}</strong><small>${row ? (i ? '跟注' : '全下') + '頻率' : '起始範圍'}</small>
-    <div>${q[seat].map((h, k) => `<span class="${mine && q.index === k ? 'mine' : ''}">${mini(h)}${r ? `<small>${pc((i ? r.y : r.x)[k])}</small>` : ''}</span>`).join('')}</div></div>`
+        return `<div class="drRange"><strong>${i ? 'BB' : attacker} ${mine ? '· 你' : ''}</strong><small>${r ? (i ? '跟注' : '全下') + '頻率' : '起始範圍'}</small>
+    <div>${q[seat].map((h, k) => `<span class="${mine && q.index === k ? 'mine' : ''}">${mini(h)}${r ? `<small>${i && !r.defend[k] ? '未到達' : pc((i ? r.y : r.x)[k])}</small>` : ''}</span>`).join('')}</div></div>`
       })
       .join('')
   }
   function alertMessage() {
     return warning ? `<p role="alert" class="red">${warning}</p>` : ''
   }
+  function details(row) {
+    if (!pre) return row.originalGrade ? '<p>舊紀錄已用 best5-v2 重新計算。</p>' : ''
+    const equity = row.showdownEquity == null ? '—' : pc(row.showdownEquity)
+    const note = row.q.role === 'bet'
+      ? '對手棄牌率 ' + pc(row.foldEquity) + '　被跟注時權益 ' + equity
+      : '對推牌範圍權益 ' + equity + '　跟注門檻 ' + pc((row.q.depth - 1) / (2 * row.q.depth))
+    return `<p class="pushNote">${note}</p>`
+  }
   function feedback(row) {
+    if (!scored(row)) return `<div class="drFeedback">${alertMessage()}<strong>GTO 未評分</strong><p>這次決策沒有可用的均衡基準。已保留動作，不計入頻率與損失。</p></div>`
     const { q, ev, loss, choice, freq, frequency } = row
     return `<div class="drFeedback">${alertMessage()}<div class="drLine"><strong class="${loss ? 'red' : 'green'}">${loss ? 'EV 損失 ' + fmt(loss) + ' BB' : '無 EV 損失'}</strong><small>所選動作頻率 ${pc(frequency)}</small></div>
   ${labels(q)
@@ -121,19 +130,29 @@ const Trainer = (() => {
         `<div class="drResult"><b>${i === choice ? '✓ ' : ''}${label}</b><span><i style="width:${pc(i ? freq : 1 - freq)}"></i></span><b>${pc(i ? freq : 1 - freq)}</b><small>${fmt(ev[i])} BB</small></div>`,
     )
     .join('')}
-  <p>${loss ? '面對均衡對手，' + labels(q)[1 - choice] + ' 的期望值較高。' : freq > 1e-7 && freq < 1 - 1e-7 ? '兩個動作等值。混合策略要用多次決策判斷。' : '此結果只比較目前範圍和下注尺度。'}</p></div>`
+  ${details(row)}<p>${loss ? '面對均衡對手，' + labels(q)[1 - choice] + ' 的期望值較高。' : freq > 1e-7 && freq < 1 - 1e-7 ? '兩個動作等值。混合策略要用多次決策判斷。' : '此結果只比較目前範圍和可選動作。'}</p></div>`
   }
   function summary(set) {
+    const total = set.length
+    set = set.filter(scored)
     const n = set.length,
       avg = (f) => (n ? set.reduce((s, r) => s + f(r), 0) / n : 0)
-    return `<div class="drMetrics"><div>已練手數<b>${n}</b></div><div>有 EV 損失<b>${set.filter((r) => r.loss > 0).length}</b></div><div>每手平均損失<b>${n ? fmt(avg((r) => r.loss)) : '—'} <small>BB</small></b></div></div>`
+    return `<div class="drMetrics"><div>${n === total ? '已練手數' : '已評分 / 全部'}<b>${n === total ? n : n + ' / ' + total}</b></div><div>有 EV 損失<b>${set.filter((r) => r.loss > 0).length}</b></div><div>每手平均損失<b>${n ? fmt(avg((r) => r.loss)) : '—'} <small>BB</small></b></div></div>`
   }
   function table() {
     const row = review || answer,
       t = row?.q || q,
       bet = t.role === 'bet'
-    const sit = bet ? '大盲已過牌' : '莊位全下 ' + t.bet + ' BB'
-    const hand = hands[category([...hole(t), ...t.board])]
+    const sit = pre ? (bet ? '已下大盲 1 BB' : '全下至 ' + t.depth + ' BB')
+      : bet ? '大盲已過牌' : '莊位全下 ' + t.bet + ' BB'
+    const hand = pre ? hole(t).map(c => c[0]).join('') +
+      (hole(t)[0][0] === hole(t)[1][0] ? '' : hole(t)[0][1] === hole(t)[1][1] ? 's' : 'o')
+      : hands[category([...hole(t), ...t.board])]
+    const cost = pre && !bet ? t.depth - 1 : t.bet
+    const question = pre ? (bet ? '小盲要全下，還是棄牌？' : '面對小盲全下，你會跟注嗎？')
+      : bet ? '過牌攤牌，還是全下？' : '面對 ' + scale(t.bet / t.pot) + '全下，你會跟注嗎？'
+    const hint = bet ? '全下後對手只能跟注或棄牌。'
+      : '跟注需要 ' + pc(cost / (pre ? 2 * t.depth : t.pot + 2 * t.bet)) + ' 的攤牌權益。'
     return `<div class="drGrid"><section class="drDesk">
   <div class="drLine drSetup drModes">${redo ? '<strong>重練 ' + (redo.index + 1) + ' / ' + redo.items.length + '</strong>' : dueItem ? '<strong>間隔複習 · 第 ' + (dueItem.stage + 1) + ' 階段</strong>' : review ? btn('dr.back', '← 返回紀錄', 'secondary') : ['mix', 'bet', 'call', 'focus'].map((m, i) => btn('dr.mode:' + m, ['混合', '進攻', '防守', '弱點加練'][i], mode === m ? 'active' : '')).join('')}<div class="grow"></div>
   ${redo ? btn('dr.train', '返回原練習') : dueItem ? btn('dr.progress','返回趨勢') : review ? stamp(row.at) : btn('dr.auto', auto ? '自動下一手 ✓' : '自動下一手', auto ? 'active' : '')}</div>
@@ -141,17 +160,19 @@ const Trainer = (() => {
     <span>結果停留時間</span>${speeds.map(n => btn('dr.speed:' + n, n + ' 秒', delay === n ? 'active' : '', '', 'aria-pressed="' + (delay === n) + '"')).join('')}
   </div>` : ''}
   ${redo ? redoStatus() : dueItem ? '' : focusInfo()}<div class="drFelt">
-    <div class="drVillain"><i></i><i></i><span>${bet ? 'BB' : 'BTN'} · ${sit}</span></div>
+    <div class="drVillain"><i></i><i></i><span>${bet ? 'BB' : attacker} · ${sit}</span></div>
     <div class="drPot"><span aria-hidden="true"></span>底池 <strong>${t.pot + (bet ? 0 : t.bet)} BB</strong></div>
-    <div class="cards">${cards(t.board)}</div>
-    <div class="drInfo">下注前底池 ${t.pot} BB　·　有效籌碼 ${t.bet} BB</div>
+    ${pre ? `<div class="pushDepth"><small>起手有效籌碼</small><strong>${t.depth} BB</strong></div>
+    <div class="drInfo">已付盲注 ${bet ? 0.5 : 1} BB　·　剩餘 ${cost} BB</div>`
+    : `<div class="cards">${cards(t.board)}</div>
+    <div class="drInfo">下注前底池 ${t.pot} BB　·　有效籌碼 ${t.bet} BB</div>`}
     <div class="cards drHole">${cards(hole(t))}</div>
     <div class="drYou">${role(t)}　·　${hand}</div>
   </div>
   <div class="drMoves">${
     row
       ? review
-        ? btn('dr.retry', '重練這手', 'primary') + btn('dr.back', '返回紀錄', 'secondary')
+        ? (scored(review) ? btn('dr.retry', '重練這手', 'primary') : '') + btn('dr.back', '返回紀錄', 'secondary')
         : btn(
             'dr.next',
             saving ? '紀錄中…' : redo ? (redo.index + 1 < redo.items.length ? '下一手重練 →' : '返回原練習 →') : dueItem ? (Drill.reviews(rows).due.length ? '下一題複習 →' : '查看複習結果 →') : (auto ? delay + ' 秒後自動換牌' : '下一手') + '　→',
@@ -163,7 +184,7 @@ const Trainer = (() => {
           .map((label, i) =>
             btn(
               'dr.answer:' + i,
-              label + (i ? ' ' + t.bet + ' BB' : '') + '<kbd>' + (i + 1) + '</kbd>',
+              label + (i ? (pre && bet ? '至 ' + t.depth : ' ' + cost) + ' BB' : '') + '<kbd>' + (i + 1) + '</kbd>',
               i ? 'primary' : 'secondary',
             ),
           )
@@ -172,8 +193,8 @@ const Trainer = (() => {
   </section>
   <section class="drSide">
   ${summary(rows)}
-  ${row ? feedback(row) : `<div class="drQuestion"><small>第 ${rows.length + 1} 手　/　${role(t)}</small><h3>${bet ? '過牌攤牌，還是全下？' : '面對 ' + pc(t.bet / t.pot) + ' 底池全下，你會跟注嗎？'}</h3><p>${bet ? '全下後對手只能跟注或棄牌。' : '跟注需要 ' + pc(t.bet / (t.pot + 2 * t.bet)) + ' 的攤牌權益。'} 作答後顯示 GTO 頻率和 EV。</p></div>`}
-  <div class="drRanges">${ranges(t, row)}<small>雙方各 6 組等權起手牌，排除撞牌。對手實際手牌未知。</small></div>
+  ${row ? feedback(row) : `<div class="drQuestion"><small>第 ${rows.length + 1} 手　/　${role(t)}</small><h3>${question}</h3><p>${hint} 作答後顯示 GTO 頻率和 EV。</p></div>`}
+  <div class="drRanges">${ranges(t, row)}<small>雙方各 6 組等權起手牌，排除撞牌。對手實際手牌未知。${pre ? '僅限推棄子局 · push-lp-1' : ''}</small></div>
   </section></div>`
   }
   let sample = 'both', historySize = 0, lossesOnly = false
@@ -182,25 +203,26 @@ const Trainer = (() => {
       .map((r, i) => ({ r, i }))
       .filter(({ r }) => sample === 'both' || Boolean(r.retry) === (sample === 'retry'))
       .filter(({ r }) => filter === 'all' || r.q.role === filter)
-      .filter(({ r }) => !historySize || r.q.bet === historySize * r.q.pot)
+      .filter(({ r }) => !historySize || Drill.sizeOf(r.q) === historySize)
       .filter(({ r }) => !lossesOnly || r.loss > 0)
   }
   function history() {
     const filtered = matches()
-    const set = filtered.map((x) => x.r)
+    const all = filtered.map((x) => x.r)
+    const set = all.filter(scored)
     const mistakes = set.filter(r => !r.retry && r.loss > 0).length
     return `<div class="drLog">
    <div class="drLine drSetup">${['all', 'bet', 'call'].map((f, i) => btn('dr.filter:' + f, ['全部位置', '進攻', '防守'][i], filter === f ? 'active' : '')).join('')}<div class="grow"></div>
    ${btn('dr.filter:loss', '只看有損失', lossesOnly ? 'active' : '', '', 'aria-pressed="' + lossesOnly + '"')}</div>
-   <div class="drLine drSetup">${[0,...sizes].map(v => btn('dr.size:' + v, v ? pc(v) : '全部尺度', historySize === v ? 'active' : '')).join('')}</div>
+   <div class="drLine drSetup">${[0,...sizes].map(v => btn('dr.size:' + v, scaleButton(v), historySize === v ? 'active' : '')).join('')}</div>
    <div class="drLine drSetup">${['both', 'first', 'retry'].map((f, i) => btn('dr.sample:' + f, ['所有作答', '只看首答', '只看重練'][i], sample === f ? 'active' : '')).join('')}</div>
    <div class="drLine drSetup drDownloads">
    ${btn('dr.export', '匯出全部 JSON', 'secondary', '', rows.length ? '' : 'disabled')}
-   ${btn('dr.exportSet', '匯出篩選 ' + set.length + ' 手', 'secondary', '', set.length ? '' : 'disabled')}
+   ${btn('dr.exportSet', '匯出篩選 ' + all.length + ' 手', 'secondary', '', all.length ? '' : 'disabled')}
    </div>
    ${mistakes ? `<div class="drBatch">${btn('dr.batch', '連續重練 ' + mistakes + ' 手', 'primary')}
      <small>依目前篩選，從最近的首答失誤開始。重練不推進間隔複習。</small></div>` : ''}
-   ${summary(set)}
+   ${summary(all)}
    ${['bet', 'call']
      .map((side, i) => {
        const a = set.filter((r) => r.q.role === side)
@@ -213,17 +235,17 @@ const Trainer = (() => {
    <small>篩選涵蓋所有日期和頁面。重練包含間隔複習。正負偏差可能互相抵銷，小樣本不代表長期傾向。</small>
    ${
      set.length
-       ? `<details class="drBreakdown"><summary>各下注尺度的偏離</summary>
+       ? `<details class="drBreakdown"><summary>${pre ? '各深度的偏離' : '各下注尺度的偏離'}</summary>
     ${['bet', 'call']
       .map((side) =>
         sizes
           .map((v) => {
-            const group = set.filter((r) => r.q.role === side && r.q.bet === r.q.pot * v)
+            const group = set.filter((r) => r.q.role === side && Drill.sizeOf(r.q) === v)
             if (!group.length) return ''
             const n = group.length
             const bias = (group.reduce((s, r) => s + r.choice - r.freq, 0) * 100) / n
             const loss = group.reduce((s, r) => s + r.loss, 0) / n
-            return `<div><b>${pc(v)} 底池 · ${side === 'bet' ? '全下' : '跟注'}</b><span>${n} 手</span><span>${signed(+bias.toFixed(1))} 百分點</span><span>損失 ${fmt(loss)} BB / 手</span></div>`
+            return `<div><b>${scale(v)} · ${side === 'bet' ? '全下' : '跟注'}</b><span>${n} 手</span><span>${signed(+bias.toFixed(1))} 百分點</span><span>損失 ${fmt(loss)} BB / 手</span></div>`
           })
           .join(''),
       )
@@ -236,11 +258,11 @@ const Trainer = (() => {
        .slice(offset, offset + 12)
        .map(
          ({ r, i }) =>
-           `<button data-do="dr.open:${i}"><span>${mini(hole(r.q))}<small>${pc(r.q.bet / r.q.pot)} 底池</small></span><span>${role(r.q)} · ${labels(r.q)[r.choice]}${r.reviewKey ? ' · 間隔複習' : r.retry ? ' · 重練' : ''}<small>${stamp(r.at)}</small></span><span>GTO ${pc(r.frequency)}<small>所選動作</small></span><b class="${r.loss ? 'red' : 'green'}">${fmt(r.loss)} BB<small>EV 損失</small></b>›</button>`,
+           `<button data-do="dr.open:${i}"><span>${mini(hole(r.q))}<small>${scale(Drill.sizeOf(r.q))}</small></span><span>${role(r.q)} · ${labels(r.q)[r.choice]}${r.reviewKey ? ' · 間隔複習' : r.retry ? ' · 重練' : ''}<small>${stamp(r.at)}</small></span><span>${scored(r) ? 'GTO ' + pc(r.frequency) : '未評分'}<small>所選動作</small></span><b class="${r.loss ? 'red' : 'green'}">${scored(r) ? fmt(r.loss) + ' BB' : '—'}<small>EV 損失</small></b>›</button>`,
        )
        .join('') || '<p>目前沒有符合的手牌。</p>'
    }</div>
-   <div class="drLine">${btn('dr.prev', '上一頁', 'secondary', '', offset ? '' : 'disabled')}<div class="grow"></div>${offset / 12 + 1} / ${Math.max(1, Math.ceil(set.length / 12))}<div class="grow"></div>${btn('dr.more', '下一頁', 'secondary', '', offset + 12 < set.length ? '' : 'disabled')}</div></div>`
+   <div class="drLine">${btn('dr.prev', '上一頁', 'secondary', '', offset ? '' : 'disabled')}<div class="grow"></div>${offset / 12 + 1} / ${Math.max(1, Math.ceil(all.length / 12))}<div class="grow"></div>${btn('dr.more', '下一頁', 'secondary', '', offset + 12 < all.length ? '' : 'disabled')}</div></div>`
   }
   let period = 7, ratio = 0, selected = null, dueItem = null, suspended = null
   function comparisons(now) {
@@ -251,9 +273,9 @@ const Trainer = (() => {
       <span>${m.n ? signed(+m.delta.toFixed(1)) + ' 百分點' : '—'}</span></div>`
     const spot = (side, size) => {
       const g = groups.find(x => x.role === side && x.ratio === size)
-      const heading = role({role: side}) + ' · ' + pc(size) + ' 底池'
+      const heading = role({role: side}) + ' · ' + scale(size)
       return `<div class="drSpot">
-        <div class="drLine"><b>${pc(size)} 底池</b><div class="grow"></div>
+        <div class="drLine"><b>${scale(size)}</b><div class="grow"></div>
         ${g ? btn('dr.archive:' + side + '-' + size, '紀錄', 'drArchive', '紀錄 ' + heading + ' · 所有日期') : ''}
         ${btn('dr.target:' + side + '-' + size, '連練 →', 'secondary', '連練 ' + heading)}</div>
         ${g ? `<div class="drPeriods">${stats('本期', g.current)}${stats('前期', g.previous)}</div>
@@ -263,10 +285,10 @@ const Trainer = (() => {
     }
     return `<section class="drScenes" tabindex="-1">
       <h3>同類情境比較 · 近 ${period} 天</h3>
-      <p>選一個位置與全下尺度，連續練習新牌。</p>
+      <p>選一個位置與${pre ? '有效深度' : '全下尺度'}，連續練習新牌。</p>
       ${groups.length ? '<small>兩期各列首答手數、每手平均 EV 損失和動作頻率偏差。初次複習按第一次有效複習的日期計入，每手只算一次。到期數不限日期。無樣本顯示「—」。</small>' : '<small>完成首答後，這裡會顯示同類新題的損失、頻率偏差與初次複習通過手數。</small>'}
       <div class="drSceneGrid">${['bet', 'call'].map((side,i) =>
-        `<section><h4>${i ? 'BB 防守 · 跟注率' : 'BTN 進攻 · 全下率'}</h4>
+        `<section><h4>${i ? 'BB 防守 · 跟注率' : attacker + ' 進攻 · 全下率'}</h4>
         ${(sizeFilter ? [sizeFilter] : sizes).map(size => spot(side,size)).join('')}</section>`).join('')}</div>
     </section>`
   }
@@ -298,7 +320,7 @@ const Trainer = (() => {
       <div class="drTrend">
         <div class="drLine"><h3>首答趨勢</h3><div class="grow"></div>
         ${[7,30].map(n => btn('dr.period:' + n, '近 ' + n + ' 天', period === n ? 'active' : '')).join('')}</div>
-        <div class="drLine drRatios">${[0,...sizes].map(v => btn('dr.ratio:' + v, v ? pc(v) : '全部尺度', ratio === v ? 'active' : '')).join('')}</div>
+        <div class="drLine drRatios">${[0,...sizes].map(v => btn('dr.ratio:' + v, scaleButton(v), ratio === v ? 'active' : '')).join('')}</div>
         <div class="drCompare">${[current, previous].map((d,i) =>
           `<div><small>${i ? '前' : '近'} ${period} 天 · ${d.n} 手</small><strong>${lossLabel(d)}</strong>每手平均損失</div>`).join('')}</div>
         <div class="drDaily">${days.map((d,i) =>
@@ -313,11 +335,11 @@ const Trainer = (() => {
         </div>
         <small>點選直條查看單日數據。首答含弱點加練與指定連練，排除原題重練與間隔複習。不同題型比例會影響比較。</small>
       </div>
-      <div class="drStats">${side('bet','BTN 全下率')}${side('call','BB 跟注率')}</div>
+      <div class="drStats">${side('bet',attacker + ' 全下率')}${side('call','BB 跟注率')}</div>
       <div class="drQueue">
         <div><h3>間隔複習</h3>
         <p>${queue.due.length ? '已到期 ' + queue.due.length + ' 手' : queue.next ? '下次複習 ' + stamp(queue.next) : '目前沒有待複習手牌'}　·　累計通過 ${queue.passed} / ${queue.attempts} 次</p>
-        <small>所有尺度共用。首答有損失的手牌隔一天再測，通過後再隔 3 天、7 天複習。失誤後從一天重新開始。</small></div>
+        <small>所有${axis}共用。首答有損失的手牌隔一天再測，通過後再隔 3 天、7 天複習。失誤後從一天重新開始。</small></div>
         ${queue.due.length ? btn('dr.due','複習 ' + queue.due.length + ' 手','primary') : btn('dr.train','回到練牌','secondary')}
       </div>
       ${comparisons(now)}
@@ -369,13 +391,16 @@ const Trainer = (() => {
   }
   function view() {
     if (!loaded) return '<p>讀取練牌紀錄…</p>'
-    return `<section class="dr"><div class="drHead"><div><small>RIVERLAB　/　HEADS-UP</small><h2>河牌連續練習</h2></div><div class="grow"></div>${btn('dr.train', '練牌', tab === 'train' ? 'active' : '')}${btn('dr.pick', '指定連練', tab === 'pick' ? 'active' : '')}${btn('dr.history', '全部紀錄', tab === 'history' ? 'active' : '')}${btn('dr.progress', '趨勢與複習', tab === 'progress' ? 'active' : '')}</div>
+    return `<section class="dr"><div class="drHead"><div class="streetSwitch" role="group" aria-label="單挑連練模式">
+      ${btn('street:river', '河牌連練', pre ? '' : 'active', '', 'aria-pressed="' + !pre + '"')}
+      ${btn('street:push', '翻前推棄', pre ? 'active' : '', '', 'aria-pressed="' + pre + '"')}</div><div class="grow"></div>${btn('dr.train', '練牌', tab === 'train' ? 'active' : '')}${btn('dr.pick', '指定連練', tab === 'pick' ? 'active' : '')}${btn('dr.history', '全部紀錄', tab === 'history' ? 'active' : '')}${btn('dr.progress', '趨勢與複習', tab === 'progress' ? 'active' : '')}</div>
   ${(tab === 'train' && answer) || review ? '' : alertMessage()}
   ${tab === 'pick' ? comparisons(Date.now()) : tab === 'progress' ? progress() : tab === 'history' && !review ? history() : table()}
-  <details class="drHelp"><summary>GTO 計算範圍與紀錄方式</summary><p>單挑河牌，大盲先過牌，莊位僅能過牌或全下。模型 river-lp-1 以線性規劃求一組均衡，要求雙方最佳回應的增益總和不超過下注前底池的 10⁻⁸。雙方起始範圍各 6 組，排除共用牌後每對組合等權。防守時依對手全下頻率重新加權。題目會抽取不同決策，不模擬實戰出現率。結果限於畫面上的範圍與動作，未涵蓋完整六人桌。</p>
-  <p>弱點加練只看最近 100 手新題。每手的 EV 損失除以下注前底池，再按位置和下注尺度加總，優先練習合計最高的情境。每次換牌重新計算，原題重練不列入。這是選題依據，無法單獨判斷長期能力。</p>
-  <p>間隔複習會一致替換花色，保留原牌的阻擋關係。選到零 EV 損失的動作就通過。趨勢依裝置當地日期計算，包含今天並與前一段相同天數比較。偏差是實際頻率減去同批題目的平均均衡頻率。</p>
-  <p>EV 從當前決策計算，損失為最高 EV 減去所選 EV。每次作答獨立存於此瀏覽器，沒有 500 手上限。清除網站資料前請匯出。按 1、2 作答，空白鍵下一手。開啟自動下一手後可選擇結果停留 1、3 或 5 秒。切換頁面會暫停自動換牌。</p></details></section>`
+  <details class="drHelp"><summary>GTO 計算範圍與紀錄方式</summary>${pre ? `<p>push-lp-1 · 單挑翻前，無前注、無抽水。盲注 0.5 / 1 BB，莊位是小盲。SB 只能棄牌或全下，BB 面對全下只能棄牌或跟注。由 20 組指定手牌各抽 6 組，合法配對等權，題目出現率不代表實戰。這是限定範圍的均衡，不能套用到完整起手牌表。</p>
+  <p>每個合法對局精確枚舉 1,712,304 個公共牌組合，平手各半。線性規劃求一組均衡，雙方最佳回應的增益總和不超過 10⁻⁸ BB。BB 跟注依 SB 推牌機率加權。兩個動作從當前決策計算，已付盲注不再扣除，棄牌 EV 為 0。</p>` : `<p>單挑河牌，大盲先過牌，莊位僅能過牌或全下。模型 river-lp-1 以線性規劃求一組均衡，要求雙方最佳回應的增益總和不超過下注前底池的 10⁻⁸。雙方起始範圍各 6 組，排除共用牌後每對組合等權。防守時依對手全下頻率重新加權。題目會抽取不同決策，不模擬實戰出現率。結果限於畫面上的範圍與動作，未涵蓋完整六人桌。舊版紀錄以 best5-v2 重算，原評分另存於匯出欄位 originalGrade。</p>`}
+  <p>弱點加練只看最近 100 手新題。每手的 EV 損失除以下注前底池，再按位置和${axis}加總，優先練習合計最高的情境。每次換牌重新計算，原題重練不列入。這是選題依據，無法單獨判斷長期能力。</p>
+  <p>間隔複習會一致替換花色，保留原牌的阻擋關係。選到零 EV 損失的動作就通過。未到達表示該手牌在此均衡中不會面對全下。趨勢依裝置當地日期計算，包含今天並與前一段相同天數比較。偏差是實際頻率減去同批題目的平均均衡頻率。</p>
+  <p>EV 從當前決策計算，損失為最高 EV 減去所選 EV。翻前與河牌分開統計及匯出。每次作答獨立存於此瀏覽器，沒有 500 手上限。清除網站資料前請匯出。按 1、2 作答，空白鍵下一手。開啟自動下一手後可選擇結果停留 1、3 或 5 秒。切換頁面會暫停自動換牌。</p></details></section>`
   }
   let retry = false,
     target = null
@@ -390,18 +415,19 @@ const Trainer = (() => {
   }
   function focusInfo() {
     if (mode === 'target' && !review)
-      return `<div class="drFocus drFixed"><strong>連練 · ${role(target)} · ${pc(target.ratio)} 底池</strong>
+      return `<div class="drFocus drFixed"><strong>連練 · ${role(target)} · ${scale(target.ratio)}</strong>
       ${btn(target.from === 'pick' ? 'dr.pick' : 'dr.scenes', '回到比較')}</div>`
     if (mode !== 'focus' || review) return ''
     if (!target)
       return '<div class="drFocus">先從混合題開始，出現 EV 損失後會自動挑選加練情境。</div>'
-    return `<div class="drFocus"><strong>${target.role === 'bet' ? 'BTN 進攻' : 'BB 防守'} · ${pc(target.ratio)} 底池</strong>　近 100 手首答中，這類有 ${target.n} 手，合計損失 ${fmt(target.loss)} BB。${target.n < 5 ? ' 樣本少，先做探索練習。' : ''}</div>`
+    return `<div class="drFocus"><strong>${target.role === 'bet' ? attacker + ' 進攻' : 'BB 防守'} · ${scale(target.ratio)}</strong>　近 100 手首答中，這類有 ${target.n} 手，合計損失 ${fmt(target.loss)} BB。${target.n < 5 ? ' 樣本少，先做探索練習。' : ''}</div>`
   }
   async function command(k, arg) {
     if (page !== 'drill' || !loaded || saving) return
     if (k === 'answer') {
       if (answer || review || tab !== 'train' || !['0', '1'].includes(arg)) return
       answer = { ...Drill.grade(q, +arg), retry, mode }
+      if (!scored(answer)) pause()
       if (redo) {
         answer.mode = 'manual'
         answer.retryOf = redo.items[redo.index].at
@@ -424,7 +450,7 @@ const Trainer = (() => {
         pause()
       }
       saving = false
-      if (page !== 'drill') return
+      if (page !== 'drill' || Trainer !== instance) return
       schedule()
     } else if (k === 'next') {
       if (!answer || review || tab !== 'train') return
@@ -481,7 +507,7 @@ const Trainer = (() => {
       a.href = URL.createObjectURL(
         new Blob([JSON.stringify(records, null, 2)], { type: 'application/json' }),
       )
-      a.download = subset ? 'Riverlab-GTO-filtered.json' : 'Riverlab-GTO.json'
+      a.download = (pre ? 'Riverlab-Push' : 'Riverlab-GTO') + (subset ? '-filtered' : '') + '.json'
       a.click()
       setTimeout(() => URL.revokeObjectURL(a.href), 1000)
       return
@@ -506,7 +532,7 @@ const Trainer = (() => {
       }
       if (k === 'open') review = rows[+arg]
       if (k === 'back') review = null
-      if (k === 'retry' && review) startRedo([review])
+      if (k === 'retry' && review && scored(review)) startRedo([review])
       if (k === 'batch' && tab === 'history' && !review)
         startRedo(matches().map(({ r }) => r).filter(r => !r.retry && r.loss > 0))
       if (k === 'sample') {
@@ -528,7 +554,7 @@ const Trainer = (() => {
     }
     render()
     if (k === 'answer') document.querySelector('.drFeedback')?.scrollIntoView?.({ block: 'nearest' })
-    if (k === 'next' && tab === 'train') document.querySelector('.drFelt')?.scrollIntoView?.({ block: 'nearest' })
+    if (['next', 'target', 'mode', 'batch', 'retry', 'due'].includes(k) && tab === 'train') document.querySelector('.drMoves')?.scrollIntoView?.({ block: 'nearest' })
     if (k === 'day') document.querySelector('.drDaily .picked')?.focus?.({ preventScroll: true })
     if (k === 'scenes') {
       const scenes = document.querySelector('.drScenes')
@@ -536,5 +562,15 @@ const Trainer = (() => {
       scenes?.scrollIntoView?.({ block: 'start' })
     }
   }
-  return { load, view, command, pause }
-})()
+  const instance = { load, view, command, pause }
+  return instance
+}
+const riverTrainer = createTrainer(Drill)
+const pushTrainer = createTrainer(Push, true)
+let Trainer = riverTrainer
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    Trainer.pause()
+    if (page === 'drill') render()
+  }
+})

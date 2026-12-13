@@ -10,6 +10,8 @@ const files = {
   '/index.html': 'index.html',
   '/engine.js': 'engine.js',
   '/drill.js': 'drill.js',
+  '/equities.js': 'equities.js',
+  '/push.js': 'push.js',
   '/trainer.js': 'trainer.js',
   '/ui.js': 'ui.js',
   '/storage.js': 'storage.js',

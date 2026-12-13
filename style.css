@@ -2860,3 +2860,40 @@ nav button[data-do='nav:drill']:not(.selected) {
   .drFelt .drHole { font-size: clamp(22px, 4vh, 32px); }
   .drMoves button { height: 48px; }
 }
+
+/* Switch streets independently of the current practice / review tab. */
+.drHead .streetSwitch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  gap: 3px;
+  background: #182124;
+  border: 1px solid #364347;
+  border-radius: 13px;
+}
+.drHead .streetSwitch button { font-size: 15px; font-weight: 700; min-height: 42px; }
+.drHead .streetSwitch button.active { color: #111a16; background: var(--lime); }
+.pushDepth {
+  display: grid;
+  text-align: center;
+  padding: 10px 32px;
+  border-radius: 14px;
+  border: 1px solid #a3e8c750;
+  background: #06251e80;
+}
+.pushDepth small { color: #bbddcf; letter-spacing: .09em; }
+.pushDepth strong { font: 700 32px/1.25 system-ui; font-variant-numeric: tabular-nums; }
+.drFeedback .pushNote { color: #a1eed1; line-height: 1.7; }
+@media (max-width: 810px) {
+  .dr .drHead { display: grid; grid-template-columns: repeat(4, auto); gap: 4px; }
+  .dr .drHead .streetSwitch { grid-column: 1/-1; display: grid; gap: 3px; }
+  .drHead .grow { display: none; }
+  .drHead > button { padding: 0 3px; min-height: 42px; }
+  .pushDepth { padding-block: 6px; }
+  .pushDepth strong { font-size: 26px; }
+}
+@media (min-width: 621px) and (max-width: 810px) and (max-height: 800px) {
+  .drFelt { padding-block: 10px; gap: 8px; }
+  .drFelt .drHole { font-size: 27px; }
+  .drDesk .drFocus, .drDesk .drSetup, .drMoves { padding-block: 6px; }
+}

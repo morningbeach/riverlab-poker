@@ -47,20 +47,27 @@ const Drill = (() => {
   // W[i][j] is BTN showdown equity (null for a card conflict). Pot = 1.
   // Each call column has a nonnegative cost z_j >= sum_i x_i (1 - called_ij).
   // Its dual multiplier is BB's call frequency. Check both best-response gains.
-  function solve(W, b) {
+  function solve(W, b, depth) {
+    // River uses units of the current pot. In preflop push/fold use BB:
+    // SB folds for 0 incremental EV, wins 1.5 if BB folds, otherwise
+    // risks depth - 0.5 for a share of 2 * depth. BB's call gain relative
+    // to folding is the difference between SB's uncontested and called EV.
+    const pre = depth !== undefined
+    const uncontested = pre ? 1.5 : 1
+    const passive = (w) => pre ? 0 : w
     const n = W.length,
       m = W[0].length
     const eye = (len, i) => Array.from({ length: len }, (_, j) => +(i === j))
     const zero = (k) => Array(k).fill(0)
-    const called = (w) => w * (1 + 2 * b) - b
+    const called = (w) => pre ? 2 * depth * w - (depth - 0.5) : w * (1 + 2 * b) - b
     const A = W.map((_, i) => [...eye(n, i), ...zero(m)])
     for (let j = 0; j < m; j++)
       A.push([
-        ...W.map((row) => (row[j] == null ? 0 : 1 - called(row[j]))),
+        ...W.map((row) => (row[j] == null ? 0 : uncontested - called(row[j]))),
         ...eye(m, j).map((v) => -v),
       ])
     const c = [
-      ...W.map((row) => sum(row.map((w) => (w == null ? 0 : 1 - w)))),
+      ...W.map((row) => sum(row.map((w) => (w == null ? 0 : uncontested - passive(w))))),
       ...Array(m).fill(-1),
     ]
     const { primal, dual } = linear(A, [...Array(n).fill(1), ...zero(m)], c)
@@ -70,8 +77,8 @@ const Drill = (() => {
       pairs = 0
     const attack = W.map((row, i) => {
       const count = row.filter((w) => w != null).length
-      const check = sum(row),
-        bet = sum(row.map((w, j) => (w == null ? 0 : 1 + y[j] * (called(w) - 1))))
+      const check = sum(row.map(passive)),
+        bet = sum(row.map((w, j) => (w == null ? 0 : uncontested + y[j] * (called(w) - uncontested))))
       pairs += count
       regret += Math.max(check, bet) - check - x[i] * (bet - check)
       return [check / count, bet / count]
@@ -82,14 +89,14 @@ const Drill = (() => {
       W.forEach((row, i) => {
         if (row[j] != null) {
           mass += x[i]
-          gain += x[i] * (1 - called(row[j]))
+          gain += x[i] * (uncontested - called(row[j]))
         }
       })
       regret += Math.max(0, gain) - p * gain
       return mass > eps ? [0, gain / mass] : null
     })
     const gap = regret / pairs
-    if (!Number.isFinite(gap) || gap > 1e-8) throw Error('未通過均衡檢查')
+    if (!Number.isFinite(gap) || Math.abs(gap) > 1e-8) throw Error('未通過均衡檢查')
     return { x, y, attack, defend, gap: Math.max(0, gap) }
   }
   function analyze(q) {
@@ -107,14 +114,15 @@ const Drill = (() => {
   }
   // Use only fresh decisions. Rank by total lost pot fractions so one large pot
   // cannot dominate solely because its chip value is high.
+  const sizeOf = (q) => q.model === 'push-lp-1' ? q.depth : q.bet / q.pot
   function weakness(rows) {
     const groups = new Map()
     let count = 0
     for (const r of rows) {
-      if (r.retry) continue
+      if (r.retry || r.status === 'unscored') continue
       if (++count > 100) break
-      const { role, bet, pot } = r.q,
-        ratio = bet / pot,
+      const { role, pot } = r.q,
+        ratio = sizeOf(r.q),
         key = role + ratio
       if (!groups.has(key)) groups.set(key, { role, ratio, n: 0, cost: 0, loss: 0 })
       const g = groups.get(key)
@@ -144,14 +152,25 @@ const Drill = (() => {
     throw Error('無法產生練習，請再試一次')
   }
   function grade(q, choice) {
-    const r = analyze(q),
-      attack = q.role === 'bet'
+    const attack = q.role === 'bet'
+    let r
+    try {
+      r = analyze(q)
+      if (!attack && !r.defend[q.index]) throw Error('unreachable')
+    } catch {
+      return unscored({
+        q, choice, at: Date.now(), evaluator: 'best5-v2',
+        action: (attack ? ['check', 'shove'] : ['fold', 'call'])[choice],
+        hero: (attack ? q.btn : q.bb)[q.index],
+      })
+    }
     const freq = (attack ? r.x : r.y)[q.index]
     const ev = (attack ? r.attack : r.defend)[q.index].map((v) => v * q.pot)
     const loss = Math.max(...ev) - ev[choice]
     return {
       q,
       choice,
+      evaluator: 'best5-v2',
       at: Date.now(),
       freq,
       frequency: choice ? freq : 1 - freq,
@@ -161,6 +180,24 @@ const Drill = (() => {
       ev,
       loss: loss < 1e-7 ? 0 : loss,
       gap: r.gap * q.pot,
+    }
+  }
+  function unscored(row) {
+    return {
+      ...row, status: 'unscored', freq: null, frequency: null, ev: null,
+      loss: null, gap: null, deviationPP: null,
+    }
+  }
+  // Re-evaluate old decisions without replacing the original IndexedDB row.
+  // A BB node can become unreachable when corrected split pots change shoves.
+  function restore(row) {
+    if (row.evaluator === 'best5-v2') return row
+    const { freq, frequency, ev, loss, gap, deviationPP } = row
+    const originalGrade = { freq, frequency, ev, loss, gap, deviationPP }
+    try {
+      return { ...row, ...grade(row.q, row.choice), at: row.at, originalGrade }
+    } catch {
+      return unscored({ ...row, evaluator: 'best5-v2', originalGrade })
     }
   }
   function valid(row) {
@@ -188,6 +225,7 @@ const Drill = (() => {
       )
     )
       return false
+    if (row.status === 'unscored') return row.loss === null && row.ev === null
     return [row.loss, row.freq, row.frequency, row.gap, row.ev?.[0], row.ev?.[1]].every(
       Number.isFinite,
     )
@@ -215,20 +253,20 @@ const Drill = (() => {
       call: side('call'),
     }
   }
-  function firstAttemptsByDay(rows, span, now, ratio) {
+  function firstAttemptsByDay(rows, span, now, ratio, model) {
     if (![7, 30].includes(span)) throw Error('Invalid trend period')
     const today = ordinal(now)
     const bins = Array.from({ length: span * 2 }, () => [])
     for (const r of rows) {
-      if (r.retry || r.at > now || r.q.model !== 'river-lp-1') continue
-      if (ratio && r.q.bet !== ratio * r.q.pot) continue
+      if (r.status === 'unscored' || r.retry || r.at > now || r.q.model !== model) continue
+      if (ratio && sizeOf(r.q) !== ratio) continue
       const age = today - ordinal(r.at)
       if (bins[age]) bins[age].push(r)
     }
     return { bins, today }
   }
-  function trend(rows, span = 7, now = Date.now(), ratio = 0) {
-    const { bins, today } = firstAttemptsByDay(rows, span, now, ratio)
+  function trend(rows, span = 7, now = Date.now(), ratio = 0, model = 'river-lp-1') {
+    const { bins, today } = firstAttemptsByDay(rows, span, now, ratio, model)
     const days = bins.slice(0, span).map((bin, age) => ({
       ...metrics(bin), date: (today - age) * day,
     })).reverse()
@@ -245,9 +283,11 @@ const Drill = (() => {
     let attempts = 0, passed = 0
     for (let i = rows.length - 1; i >= 0; i--) {
       const r = rows[i]
-      if (r.at > now) continue
+      if (r.status === 'unscored' || r.at > now) continue
       if (!r.retry && r.loss > 0) {
-        const key = [r.at, r.q.role, r.q.board.join(''), r.q.index].join('-')
+        const key = r.q.model === 'push-lp-1'
+          ? [r.at, r.q.role, r.q.depth, r.q.btn.flat().join(''), r.q.bb.flat().join(''), r.q.index].join('-')
+          : [r.at, r.q.role, r.q.board.join(''), r.q.index].join('-')
         waiting.set(key, { key, q: r.q, stage: 0, count: 0, at: r.at + day })
       } else if (r.retry && r.reviewKey) {
         const item = waiting.get(r.reviewKey)
@@ -272,11 +312,11 @@ const Drill = (() => {
   function reviews(rows, now = Date.now()) {
     return reviewState(rows, now)
   }
-  function scenarios(rows, span = 7, now = Date.now(), ratio = 0) {
-    const { bins, today } = firstAttemptsByDay(rows, span, now, ratio)
+  function scenarios(rows, span = 7, now = Date.now(), ratio = 0, model = 'river-lp-1') {
+    const { bins, today } = firstAttemptsByDay(rows, span, now, ratio, model)
     const groups = new Map()
-    function group({ role, bet, pot }) {
-      const size = bet / pot, key = role + size
+    function group(q) {
+      const role = q.role, size = sizeOf(q), key = role + size
       if (!groups.has(key)) groups.set(key, {
         role, ratio: size, current: [], previous: [], reviewed: 0, passed: 0, due: 0,
       })
@@ -288,7 +328,7 @@ const Drill = (() => {
     }
     // Replay all history before filtering. A later pass cannot replace an earlier miss.
     const journal = rows.filter(({ q }) =>
-      q.model === 'river-lp-1' && Array.isArray(q.board) && (!ratio || q.bet === ratio * q.pot),
+      q.model === model && Array.isArray(q.board) && (!ratio || sizeOf(q) === ratio),
     )
     const queue = reviewState(journal, now, (q, r) => {
       if (today - ordinal(r.at) >= span) return
@@ -314,6 +354,6 @@ const Drill = (() => {
     const pair = (h) => h.map(swap)
     return { ...q, board: q.board.map(swap), btn: q.btn.map(pair), bb: q.bb.map(pair) }
   }
-  return { deal, solve, analyze, grade, valid, weakness, trend, reviews, scenarios, remix }
+  return { restore, unscored, sizeOf, deal, solve, analyze, grade, valid, weakness, trend, reviews, scenarios, remix }
 })()
 if (typeof module !== 'undefined') module.exports = Drill

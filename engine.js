@@ -61,7 +61,7 @@ function evaluate(cards) {
     )
   if (flush) return score(5, ...flush.sort((a, b) => b - a))
   if (straight(values)) return score(4, straight(values))
-  if (sets.length) return score(3, sets[0], ...values.filter((v) => v !== sets[0]))
+  if (sets.length) return score(3, sets[0], ...values.filter((v) => v !== sets[0]).slice(0, 2))
   if (pairs.length >= 2)
     return score(
       2,
@@ -69,7 +69,7 @@ function evaluate(cards) {
       pairs[1],
       values.find((v) => v !== pairs[0] && v !== pairs[1]),
     )
-  if (pairs.length) return score(1, pairs[0], ...values.filter((v) => v !== pairs[0]))
+  if (pairs.length) return score(1, pairs[0], ...values.filter((v) => v !== pairs[0]).slice(0, 3))
   return score(0, ...values)
 }
 const category = (cards) => Math.floor(evaluate(cards) / 15 ** 5)
@@ -117,6 +117,16 @@ function limits(t) {
       (p.at == null || t.price - p.at >= t.increment) &&
       live(t).some((q) => q !== p && q.stack > 0),
   }
+}
+// Preserve the original ledger. Re-price showdown pots on a copy to flag
+// past extra-kicker results without changing historical stacks or decisions.
+function showdownAudit(t) {
+  if (!t.show || t.board.length !== 5 || t.evaluator === 'best5-v2') return
+  if (!t.p.every(p => [p.initial, p.total, p.win].every(Number.isFinite))) return
+  const copy = { ...t, p: t.p.map(p => ({ ...p, stack: p.stack - p.win })) }
+  settle(copy)
+  if (copy.p.every((p,i) => p.win === t.p[i].win)) return
+  return { evaluator: 'best5-v2', netBB: copy.net, winners: copy.winners, pots: copy.pots }
 }
 function settle(t) {
   let alive = live(t),
@@ -380,4 +390,4 @@ function replayDecision(source, index, num) {
   t.sourceStep = index
   return t
 }
-if (typeof module !== 'undefined') Object.assign(module.exports, { handFrame, replayDecision })
+if (typeof module !== 'undefined') Object.assign(module.exports, { handFrame, replayDecision, showdownAudit })

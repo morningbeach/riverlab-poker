@@ -162,3 +162,42 @@ test('two incomplete all-ins cumulatively reopen action after a full raise incre
   assert.throws(() => act(t, 'raise', 9))
   act(t, 'raise', 10)
 })
+
+test('one pair uses three kickers and trips two, even when lower cards differ', () => {
+  for (const board of ['As Ad Kh Qc 8d', 'As Ad Ah Kc 8d']) {
+    const five = split(board)
+    assert.equal(evaluate([...five, '7c', '6s']), evaluate(five))
+    assert.equal(evaluate([...five, '3d', '2s']), evaluate(five))
+    assert.ok(evaluate([...five, '9d', '2s']) > evaluate(five))
+  }
+})
+test('seven-card scoring matches the best of all 21 five-card subsets', () => {
+  let seed = 20261213
+  for (let n = 0; n < 4000; n++) {
+    const deck = DECK.slice()
+    const seven = Array.from({length: 7}, () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return deck.splice(Math.floor(seed * deck.length / 2 ** 32), 1)[0]
+    })
+    let best = 0
+    for (let i = 0; i < 6; i++)
+      for (let j = i + 1; j < 7; j++)
+        best = Math.max(best, evaluate(seven.filter((_, k) => k !== i && k !== j)))
+    assert.equal(evaluate(seven), best, seven.join(' '))
+  }
+})
+
+test('historical extra-kicker payout is flagged, never rewritten', () => {
+  const t = {
+    show: true, board: split('As Ad Kh Qc 8d'), btn: 0, net: 5, winners: [0],
+    p: [
+      { id:0, initial:10, total:5, stack:15, win:10, hole:split('7c 6s') },
+      { id:1, initial:10, total:5, stack:5, win:0, hole:split('3d 2s') },
+    ],
+  }
+  const before = structuredClone(t)
+  const result = require('../engine').showdownAudit(t)
+  assert.equal(result.netBB, 0)
+  assert.deepEqual(result.winners, [1,0])
+  assert.deepEqual(t, before)
+})
