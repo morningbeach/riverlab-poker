@@ -2999,3 +2999,24 @@ nav button[data-do='nav:drill']:not(.selected) {
 .drCross strong { color: var(--lime); margin-bottom: 4px; }
 .drCross span { color: #cfdbde; }
 .drCross button { margin-top: auto; min-height: 44px; }
+
+.journalActions, .drWindows, .drBackup {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.journalActions { justify-content: center; margin-top: 8px; }
+.journalActions button, .drBackup button, .drWindows button { min-height: 44px; }
+.drWindows { margin: 12px 0; }
+.drWindows button { color: #d3dfdb; padding: 0 12px; }
+.drCross .crossAverage { padding-bottom: 10px; margin-bottom: 4px; border-bottom: 1px solid #364347; }
+.drBackup { padding: 0 16px 16px; }
+.drBackup button { color: var(--lime); }
+.drBackup small { flex: 1 1 220px; color: var(--muted); line-height: 1.6; }
+@media (max-width: 460px) {
+  .drWindows { gap: 2px; }
+  .drWindows button { padding: 0 5px; font-size: 13px; flex: 1 0 auto; }
+  .drBackup { padding-inline: 10px; }
+  .drBackup button { width: 100%; }
+}

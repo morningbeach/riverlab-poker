@@ -253,3 +253,81 @@ test('flop: incompatible deals stay unscored and reviews never mix streets', () 
     assert.equal(r.loss, null)
   }
 })
+
+test('flop: identical offsuit ranks chop, blocked hands vanish and only one royal beats quad aces', () => {
+  const F = Turn.Flop
+  const q = {
+    board: ['Ac', 'As', 'Ad'], model: 'flop-lp-1', role: 'bet', index: 1, pot: 12, bet: 12,
+    btn: pairs('KdQc AhQh KhQd KsJc JsTh JdTc'),
+    bb: pairs('KhQd Kd3d 2s8s 4h4s JhTh QsKs'),
+  }
+  const result = F.analyze(q), reference = oracle(q, result.x)
+  assert.deepEqual(result.W, reference.W)
+  // KdQc vs KhQd cannot make a flush on this rainbow board, so every runout chops.
+  near(result.W[0][0], 0.5)
+  assert.equal(result.W[0][1], null) // shared Kd
+  assert.equal(result.W[2][0], null) // both cards shared
+  // Against QsKs, AhQh loses only to Js + Ts, in either order.
+  near(result.W[1][5], 989 / 990)
+  const bins = F.riverBreakdown(q)
+  const ace = bins.find(b => b.rank === 'A')
+  assert.equal(ace.probability, 0)
+  assert.equal(ace.equity, null)
+  // Three of the six possible BB holdings remove a king.
+  near(bins.find(b => b.rank === 'K').probability, (4 - 3 / 6) / 45)
+  verifyBreakdown(q, F.grade(q, 0), reference.byRank, F)
+})
+
+test('flop: independently solve mixed shove and call frequencies from indifference', () => {
+  const F = Turn.Flop
+  const q = {
+    board: ['7s', 'Jh', 'Jd'], model: 'flop-lp-1', role: 'bet', index: 1, pot: 16, bet: 8,
+    btn: pairs('6s8d Ts5s 6cKh 5h8c QhQc 9dAc'),
+    bb: pairs('6s8h Ts7c 2dKd 9sTd 4cJs 3d5d'),
+  }
+  const { W } = oracle(q) // BTN checks through against the entire compatible range.
+  // In pot units a half-pot shove gives BB 2(1 - equityBTN) - 0.5 by calling.
+  const gain = (i, j) => 1.5 - 2 * W[i][j]
+  // BTN shoves QQ and A9. Mix Ts5s just enough for BB's Kd2d to break even.
+  const shove = -(gain(4, 2) + gain(5, 2)) / gain(1, 2)
+  // Against Ts5s, BB always calls Td9s and Js4c. Ts7c is blocked.
+  // Mix Kd2d so BTN's gains from folds equal BB's gains from calls.
+  const allFoldGain = W[1].reduce((s, w) => s + (w === null ? 0 : 1 - w), 0)
+  const call = (allFoldGain - gain(1, 3) - gain(1, 4)) / gain(1, 2)
+  const result = F.analyze(q)
+  verifyStrategies(q, result, W)
+  for (const [role, index, freq] of [['bet', 1, shove], ['call', 2, call]]) {
+    assert.ok(freq > 0 && freq < 1)
+    for (const choice of [0, 1]) {
+      const row = F.grade({ ...q, role, index }, choice)
+      near(row.freq, freq)
+      near(row.frequency, choice ? freq : 1 - freq)
+      near(row.deviationPP, 100 * (choice - freq))
+      near(row.ev[0], row.ev[1])
+      assert.equal(row.loss, 0)
+      if (role === 'call') near(row.showdownEquity, 0.25)
+    }
+  }
+})
+
+test('flop: absent calls give the entire pot, absent shoves leave no defense to grade', () => {
+  const F = Turn.Flop
+  const q = {
+    board: ['Ac', 'As', 'Ad'], model: 'flop-lp-1', role: 'bet', index: 0, pot: 12, bet: 12,
+    btn: pairs('KdQc KcQs KhQd KsQh JsTh JdTc'),
+    bb: pairs('2d3c 2c3s 2h3d 2s3h 4d5c 4s5h'),
+  }
+  const check = F.grade(q, 0)
+  near(check.foldEquity, 1)
+  assert.equal(check.showdownEquity, null)
+  near(check.ev[1], q.pot)
+  assert.ok(check.loss > 0)
+  near(check.loss, q.pot * (1 - check.checkEquity))
+  const defense = { ...q, role: 'call', btn: q.bb, bb: q.btn }
+  assert.equal(F.analyze(defense).defend[0], null)
+  assert.deepEqual(F.riverBreakdown(defense), [])
+  const unreachable = F.grade(defense, 1)
+  assert.equal(unreachable.status, 'unscored')
+  assert.equal(unreachable.ev, null)
+  assert.equal(unreachable.loss, null)
+})

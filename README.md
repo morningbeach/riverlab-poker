@@ -6,6 +6,22 @@
 
 [持續開發計畫與驗收項目](ROADMAP.md) · [版本紀錄](CHANGELOG.md)
 
+## v1.3.3 四街備份與五桌補存
+
+[連續練牌](https://morningbeach.github.io/riverlab-poker/#flop) · [完整手牌](https://morningbeach.github.io/riverlab-poker/#archive)
+
+**一次備份四街**　在連續練牌選「全部紀錄 → 四街一鍵備份」。不受位置、尺度、首答或重練篩選限制。檔名含 UTC 時間，下載後請檢查手數。若某街讀不到或有格式異常的資料，檔名會標記 `partial`。先保留這份檔案，待儲存恢復後再備份一次。這是作答紀錄匯出，尚未開放匯入還原。
+
+- JSON 格式為 `riverlab-drills`，`schemaVersion` 為 1。`total` 是已匯出手數，含 `pending` 待補存與 `unscored` 未評分。`skipped` 是可讀但格式不符合的筆數。讀取失敗時無法知道遺漏幾筆，`complete` 會是 false。備份只讀取連練紀錄，不含五桌牌序、帳號或憑證。
+- `streets` 內分成 `push`、`flop`、`turn`、`river`。各街 `rows` 先列本頁尚未寫入的 `pending` 筆，再列已存作答，兩組均由新到舊。手動重練保留 `retryOf`，間隔複習保留 `reviewKey` 和 `reviewStage`。各街分開讀取，其他分頁同時作答可能落在不同的備份時間點。
+- `readStatus` 為 `ok` 表示讀取成功，`skipped` 表示略過格式異常的作答，`memory-only` 只包含本頁已載入紀錄，`unavailable` 表示無法讀取且本頁沒有資料。另一分頁僅存於記憶體的作答須在原分頁備份。
+
+**看近期弱點**　在「指定連練 → 比較四街弱點」切換每街最近 100 手或近 7、30 個當地日曆日。只計已評分首答。每手 EV 損失先除以下注前底池，再取平均。翻前底池固定 1.5 BB，損失占比可能超過 100%。各街按位置和尺度加總損失占比，再選出可加練的情境。題型、情境次數與底池差異都會影響結果。
+
+**封存中斷時**　一般牌桌維持最近 500 手。額外待封存的牌局會隨進度保存在同一份本機存檔，恢復後每批最多補 100 手。每次重開都會用牌局 ID 重新核對近期牌局。若同時無法儲存進度與封存，請在原分頁按「匯出待封存 JSON」，確認下載後按「重新封存」。匯出檔含公開決策和結果，無法重建未公開的牌序。當畫面顯示只保留在本分頁時，關頁或重新整理可能遺失資料。舊版已移除的牌局無法補回。
+
+[執行版面回歸測試](https://morningbeach.github.io/riverlab-poker/test/layout.html) 會使用隔離的測試資料。畫面測試涵蓋手機至桌機寬度，真實磁碟空間和下載行為需另外驗證。
+
 ## v1.3.2 翻牌連練與四街弱點
 
 [直接練翻牌](https://morningbeach.github.io/riverlab-poker/#flop) · [翻前](https://morningbeach.github.io/riverlab-poker/#push) · [轉牌](https://morningbeach.github.io/riverlab-poker/#turn) · [河牌](https://morningbeach.github.io/riverlab-poker/#drill)

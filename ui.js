@@ -80,40 +80,78 @@ if (savedGame) {
   if (savedGame.tableDepths?.length === 5) tableDepths = savedGame.tableDepths
 }
 if (!tables.length) tables = seats.slice(0, 5).map((_, i) => exercise(i))
-let journalWarning = '',
-  syncedHand = null,
-  syncing = false
+// The recent-hand list can evict entries while an archive transaction is
+// outstanding. Track unconfirmed hands independently, oldest first. A reload
+// also checks the last 500 against IndexedDB for upgrades and interrupted writes.
+const pendingHands = new Map()
+const pendingKey = t => JSON.stringify(journalId(t, started))
+for (const hand of [...records, ...(savedGame?.pendingArchive || [])].reverse())
+  pendingHands.set(pendingKey(hand), hand)
+if (savedGame) delete savedGame.pendingArchive
+let journalFailed = false, checkpointed = false, overflow = false, syncing = false
 function save() {
-  if (gameSlot.write({ schema: 1, tables, focus, records, config, started, tableDepths }))
-    syncJournal()
+  // Store each hand only once in the same atomic, tab-guarded snapshot.
+  const state = { schema: 1, tables, focus, records, config, started, tableDepths }
+  if (pendingHands.size) {
+    const recent = new Set(records)
+    const older = [...pendingHands.values()].filter(hand => !recent.has(hand))
+    if (older.length) state.pendingArchive = older.reverse()
+  }
+  overflow = !!state.pendingArchive
+  checkpointed = !!gameSlot.write(state)
+  if (checkpointed || gameSlot.isCurrent()) syncJournal()
   storageStatus()
 }
 function syncJournal() {
-  if (syncing || !records.length || syncedHand === records[0]) return
-  const head = records[0]
-  const since = records.indexOf(syncedHand)
-  const batch = records.slice(0, since < 0 ? records.length : since)
-  syncing = appendJournal(batch, started).then(
+  if (syncing || !pendingHands.size) return
+  // Bound work per transaction even when the disk is still full. Only a
+  // completed transaction confirms both the summaries and their replays.
+  const batch = []
+  for (const hand of pendingHands.values()) {
+    batch.push(hand)
+    if (batch.length === 100) break
+  }
+  syncing = appendJournal(batch.reverse(), started).then(
     () => {
+      for (const hand of batch) pendingHands.delete(pendingKey(hand))
       syncing = false
-      syncedHand = head
-      journalWarning = ''
-      storageStatus()
-      // Catch hands completed while the previous transaction was outstanding.
-      if (records[0] !== head) save()
+      journalFailed = false
+      // Recheck the tab before the next batch. Retrying a smaller snapshot
+      // can succeed after a quota failure, even if new hands arrived meanwhile.
+      if (pendingHands.size || overflow || !checkpointed) save()
+      else storageStatus()
     },
     () => {
       syncing = false
-      journalWarning = '獨立決策紀錄寫入失敗。仍可從手牌紀錄匯出，重新載入後會再嘗試。'
+      journalFailed = true
       storageStatus()
     },
   )
 }
 function storageStatus() {
+  const count = pendingHands.size
+  const warn = count && (journalFailed || !checkpointed || overflow)
+  const journalWarning = warn
+    ? (journalFailed ? '獨立決策紀錄寫入失敗。' : '') + count + ' 手待封存。' +
+      (checkpointed ? '已暫存於本機，重新開啟會再嘗試。' : '部分牌局只保留在本分頁，離開前請先匯出。')
+    : ''
   const message = [gameSlot.warning, practiceSlot.warning, journalWarning].filter(Boolean).join(' ')
-  $('#storageWarning').textContent = message
-  $('#storageWarning').hidden = !message
+  const bar = $('#storageWarning')
+  bar.textContent = message
+  bar.hidden = !message
+  if (warn) {
+    const actions = document.createElement('div')
+    actions.className = 'journalActions'
+    actions.innerHTML = btn('exportPending', '匯出待封存 JSON', 'secondary') +
+      btn('retryJournal', syncing ? '封存中…' : '重新封存', 'secondary', '', syncing ? 'disabled' : '')
+    bar.append?.(actions)
+  }
 }
+window.addEventListener?.('beforeunload', event => {
+  if (checkpointed || !pendingHands.size) return
+  event.preventDefault()
+  event.returnValue = true
+})
 let timer
 function toast(msg) {
   if (modal.open) {
@@ -451,7 +489,7 @@ async function openArchive(criteria, offset = 0, analyze = false) {
     archiveView = { criteria, offset, analyze, ...data }
   } catch {
     if (request !== archiveRequest || page !== 'history') return
-    archiveView = { failed: true }
+    archiveView = { failed: true, criteria, analyze }
   }
   render()
 }
@@ -885,6 +923,23 @@ async function dispatch(cmd, element) {
       recentOffset = i
       window.scrollTo(0, 0)
       break
+    case 'exportPending': {
+      // Same descending compound key as the archive cursor. Never expose
+      // the private deck or opponents' unshown holes in a recovery file.
+      const pending = [...pendingHands.values()].sort((a, b) =>
+        (b.completedAt ?? 0) - (a.completedAt ?? 0) || b.id - a.id || b.num - a.num)
+      return downloadHands('riverlab-pending.json',
+        pending.map(hand => JSON.stringify(publicHand(hand, started))))
+    }
+    case 'retryJournal': {
+      const view = archiveView
+      save()
+      while (syncing) await syncing
+      if (!pendingHands.size) toast('已封存所有待寫入手牌')
+      if (page === 'history' && view === archiveView && view?.criteria)
+        return openArchive(view.criteria, 0, view.analyze)
+      return
+    }
     case 'exportArchive': {
       const view = archiveView
       try {
@@ -948,8 +1003,9 @@ async function dispatch(cmd, element) {
 }
 function archive(t) {
   t.completedAt = Date.now()
-  t.version = '1.3.2'
+  t.version = riverlabVersion
   t.evaluator = 'best5-v2'
+  pendingHands.set(pendingKey(t), t)
   records.unshift(t)
   records.length = Math.min(500, records.length)
 }

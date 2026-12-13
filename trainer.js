@@ -106,6 +106,27 @@ function createTrainer(Drill, street) {
       })()
     await pending
   }
+  // Read each database afresh, including streets not yet visited and writes
+  // from other tabs. An aborted add is never present in the committed list.
+  async function backupStreet() {
+    let items, skipped = 0, readStatus = 'ok'
+    try {
+      const saved = await data()
+      const valid = saved.filter(Drill.valid)
+      skipped = saved.length - valid.length
+      items = unsaved.slice().reverse().concat(valid.reverse().map(r => pre ? r : Drill.restore(r)))
+      if (skipped) readStatus = 'skipped'
+    } catch {
+      // rows already contains each unsaved answer. Never prepend them twice.
+      items = rows.slice()
+      readStatus = loaded ? 'memory-only' : 'unavailable'
+    }
+    return {
+      model: street + '-lp-1', readStatus, skipped, count: items.length,
+      pending: unsaved.length, unscored: items.filter(r => !scored(r)).length,
+      rows: items,
+    }
+  }
   function pause() {
     clearTimeout(timer)
     auto = false
@@ -277,6 +298,10 @@ function createTrainer(Drill, street) {
    ${btn('dr.export', '匯出全部 JSON', 'secondary', '', rows.length ? '' : 'disabled')}
    ${btn('dr.exportSet', '匯出篩選 ' + all.length + ' 手', 'secondary', '', all.length ? '' : 'disabled')}
    </div>
+   <div class="drBackup">
+     ${btn('dr.backup', backingUp ? '正在準備…' : '四街一鍵備份', 'secondary', '', backingUp ? 'disabled' : '')}
+     <small role="status">${backupNote || '包含四街所有可讀作答與本頁待補存手牌，不受上方篩選影響。'}</small>
+   </div>
    ${mistakes ? `<div class="drBatch">${btn('dr.batch', '連續重練 ' + mistakes + ' 手', 'primary')}
      <small>依目前篩選，從最近的首答失誤開始。重練不推進間隔複習。</small></div>` : ''}
    ${summary(all)}
@@ -322,29 +347,37 @@ function createTrainer(Drill, street) {
    <div class="drLine">${btn('dr.prev', '上一頁', 'secondary', '', offset ? '' : 'disabled')}<div class="grow"></div>${offset / 12 + 1} / ${Math.max(1, Math.ceil(all.length / 12))}<div class="grow"></div>${btn('dr.more', '下一頁', 'secondary', '', offset + 12 < all.length ? '' : 'disabled')}</div></div>`
   }
   let period = 7, ratio = 0, selected = null, dueItem = null, suspended = null
-  let showStreets = false
+  let showStreets = false, crossDays = 0
   function snapshot() {
-    const sample = rows.filter(r => scored(r) && !r.retry).slice(0, 100)
-    const spot = Drill.weakness(sample)
-    const matching = spot && sample.filter(r => r.q.role === spot.role && Drill.sizeOf(r.q) === spot.ratio)
-    const delta = spot && matching.reduce((sum, r) => sum + r.choice - r.freq, 0) / spot.n
-    return { n: sample.length, spot, warning: writeFailed ? unsaved.length + ' 手待補存，請回到該街處理。' : warning, delta, busy: saving || redo || dueItem || review }
+    return {
+      rows, busy: saving || redo || dueItem || review,
+      warning: writeFailed ? unsaved.length + ' 手待補存，請回到該街處理。' : warning,
+    }
+  }
+  function compareReports() {
+    const journals = Object.fromEntries(Object.entries(streetTrainers).map(([id, t]) => [id, t.snapshot().rows]))
+    return StreetComparison.summarize(journals, crossDays)
   }
   function compareStreets() {
     const toggle = btn('dr.compare', showStreets ? '收合四街弱點' : '比較四街弱點', 'secondary', '',
       'aria-expanded="' + showStreets + '"')
     if (!showStreets) return toggle
-    return `${toggle}<p>每街取最近 100 手已評分首答，按損失占下注前底池的比例加總，列出各街合計最高的情境。不同模型的損失不直接排名。</p>
-      <div class="drCross">${Object.entries(streetTrainers).map(([id, trainer]) => {
-        const { n, spot, warning, delta, busy } = trainer.snapshot()
-        const name = { push: '翻前', flop: '翻牌', turn: '轉牌', river: '河牌' }[id]
+    return `${toggle}<div class="drWindows" role="group" aria-label="四街比較範圍">
+      ${[0, 7, 30].map(d => btn('dr.window:' + d, d ? '近 ' + d + ' 天' : '最近 100 手',
+        crossDays === d ? 'active' : '', '', 'aria-pressed="' + (crossDays === d) + '"')).join('')}</div>
+      <p>各街只計已評分首答。每手損失除以下注前底池，取平均後顯示比例。下方列出各街累計比例最高的情境。翻前按 1.5 BB 計算，比例可能超過 100%。</p>
+      <div class="drCross">${compareReports().map(({ street: id, n, loss, relative, spots }) => {
+        const { warning, busy } = streetTrainers[id].snapshot()
+        const spot = spots[0]?.totalRelative > 0 ? spots[0] : null
+        const name = streetNames[id]
         const side = spot?.role === 'bet' ? (id === 'push' ? 'SB' : 'BTN') : 'BB'
         const size = spot && (id === 'push' ? spot.ratio + ' BB' : pc(spot.ratio))
         return `<section><strong>${name} · ${n} 手首答</strong>
           ${warning ? '<small>' + warning + '</small>' : ''}
+          ${n ? `<span class="crossAverage">每手 ${fmt(loss)} BB · 底池 ${fmt(relative)}%</span>` : ''}
           ${spot ? `<b>${side} · ${size} · ${spot.n} 手${spot.n < 5 ? '（樣本少）' : ''}</b>
-            <span>平均損失 ${fmt(spot.loss / spot.n)} BB</span>
-            <span>${side === 'BB' ? '跟注' : '全下'}率偏差 ${signed(+(delta * 100).toFixed(1))} 百分點</span>
+            <span>平均損失 ${fmt(spot.loss)} BB</span>
+            <span>${side === 'BB' ? '跟注' : '全下'}率偏差 ${signed(+spot.delta.toFixed(1))} 百分點</span>
             ${busy ? '<small>請先返回該街完成複習或離開回看。</small>' : btn('dr.practice:' + id, '練' + name + ' ' + side + ' →', 'secondary')}`
             : '<span>' + (n ? '首答皆無 EV 損失' : '尚無已評分首答') + '</span>'}
         </section>`
@@ -511,6 +544,13 @@ function createTrainer(Drill, street) {
   }
   async function command(k, arg) {
     if (page !== 'drill' || !loaded || saving) return
+    if (backingUp) return
+    if (k === 'backup' && tab === 'history' && !review) return backupDrills()
+    if (k === 'window' && tab === 'pick' && showStreets && ['0', '7', '30'].includes(arg)) {
+      crossDays = +arg
+      render()
+      return
+    }
     if (k === 'flush') {
       if (!unsaved.length) return
       pause()
@@ -533,8 +573,8 @@ function createTrainer(Drill, street) {
     if (k === 'practice') {
       if (!showStreets || tab !== 'pick' || !Object.keys(streetTrainers).includes(arg)) return
       const destination = streetTrainers[arg]
-      const { spot, busy } = destination.snapshot()
-      if (!spot || busy) return
+      const spot = compareReports().find(r => r.street === arg).spots[0]
+      if (!spot?.totalRelative || destination.snapshot().busy) return
       if (destination !== instance) await dispatch('street:' + arg)
       if (Trainer !== destination || page !== 'drill') return
       await destination.command('pick')
@@ -625,13 +665,8 @@ function createTrainer(Drill, street) {
       const subset = k === 'exportSet'
       const records = subset ? matches().map(x => x.r) : rows
       if (subset && !records.length) return
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(
-        new Blob([JSON.stringify(records, null, 2)], { type: 'application/json' }),
-      )
-      a.download = (pre ? 'Riverlab-Push' : flop ? 'Riverlab-Flop' : runout ? 'Riverlab-Turn' : 'Riverlab-GTO') + (subset ? '-filtered' : '') + '.json'
-      a.click()
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+      const filename = (pre ? 'Riverlab-Push' : flop ? 'Riverlab-Flop' : runout ? 'Riverlab-Turn' : 'Riverlab-GTO') + (subset ? '-filtered' : '') + '.json'
+      downloadDrill(records, filename)
       return
     } else {
       pause()
@@ -687,8 +722,61 @@ function createTrainer(Drill, street) {
       scenes?.scrollIntoView?.({ block: 'start' })
     }
   }
-  const instance = { load, view, command, pause, snapshot }
+  const instance = { load, view, command, pause, snapshot, backupStreet, isSaving: () => saving }
   return instance
+}
+const riverlabVersion = '1.3.3'
+const streetNames = { push: '翻前', flop: '翻牌', turn: '轉牌', river: '河牌' }
+let backingUp = false, backupNote = ''
+// Keep arbitrary storage metadata, account and general-table state out of
+// all drill downloads. The same list covers the previous evaluator's grade.
+const drillKeys = [
+  'format', 'schemaVersion', 'appVersion', 'exportedAt', 'complete', 'total', 'streets',
+  'push', 'flop', 'turn', 'river', 'readStatus', 'skipped', 'count', 'pending', 'unscored', 'rows',
+  'q', 'model', 'role', 'pot', 'bet', 'btn', 'bb', 'index', 'board', 'depth', 'ids', 'shift',
+  'choice', 'at', 'hero', 'action', 'position', 'street', 'blinds', 'additionalBB', 'boardsPerPair',
+  'evaluator', 'status', 'freq', 'frequency', 'ev', 'loss', 'gap', 'deviationPP', 'originalGrade',
+  'checkEquity', 'showdownEquity', 'foldEquity', 'retry', 'mode', 'retryOf', 'reviewKey', 'reviewStage',
+]
+function downloadDrill(payload, filename) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, drillKeys)], { type: 'application/json' }))
+  a.download = filename
+  try { a.click() } finally { setTimeout(() => URL.revokeObjectURL(a.href), 10000) }
+}
+async function backupDrills() {
+  if (backingUp) return
+  if (Object.values(streetTrainers).some(t => t.isSaving())) {
+    backupNote = '正在寫入作答，請稍後再按一次。'
+    render()
+    return
+  }
+  backingUp = true
+  backupNote = ''
+  Trainer.pause()
+  render()
+  try {
+    const streets = {}
+    // Read sequentially to keep peak memory lower for long histories.
+    for (const [id, trainer] of Object.entries(streetTrainers)) streets[id] = await trainer.backupStreet()
+    const sum = key => Object.values(streets).reduce((n, s) => n + s[key], 0)
+    const missing = Object.keys(streets).filter(id => streets[id].readStatus !== 'ok')
+    const backup = {
+      format: 'riverlab-drills', schemaVersion: 1, appVersion: riverlabVersion,
+      exportedAt: new Date().toISOString(), complete: !missing.length,
+      total: sum('count'), pending: sum('pending'), unscored: sum('unscored'), skipped: sum('skipped'), streets,
+    }
+    const date = backup.exportedAt.slice(0, 19).replace(/[-:]/g, '') + 'Z'
+    downloadDrill(backup, 'Riverlab-Drills-' + date + (backup.complete ? '' : '-partial') + '.json')
+    backupNote = (missing.length ? '部分備份，' + missing.map(id => streetNames[id]).join('、') + '讀取不完整。' : '') +
+      '已請求下載 ' + backup.total + ' 手，含 ' + backup.pending + ' 手待補存、' + backup.unscored +
+      ' 手未評分。請確認下載檔案。'
+  } catch {
+    backupNote = '無法建立四街備份。請先分街匯出，確認檔案後再離開。'
+  } finally {
+    backingUp = false
+    if (page === 'drill') render()
+  }
 }
 const riverTrainer = createTrainer(Drill, 'river')
 const pushTrainer = createTrainer(Push, 'push')

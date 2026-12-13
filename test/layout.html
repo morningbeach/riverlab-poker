@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Riverlab · 連練版面測試</title>
+<style>
+  body { color: #edf8f3; background: #11191a; font: 16px/1.5 system-ui; margin: 20px; }
+  h1 { font-size: 22px; }
+  button { padding: 10px 16px; background: #c2f995; color: #101815; border: 0; border-radius: 10px; }
+  iframe { display: block; height: 900px; border: 0; }
+  details { padding: 8px 0; overflow-x: auto; }
+  summary { cursor: pointer; }
+</style>
+<h1>Riverlab · 連練版面測試</h1>
+<p>用隔離的模擬資料測試七種視窗寬度，不會讀寫你的訓練紀錄或下載檔案。展開可查看畫面。</p>
+<button id="run">執行測試</button>
+<p id="status" role="status"></p>
+<main></main>
+<script>
+  // The test frames have opaque origins and no storage permissions. Supply
+  // just the browser interfaces needed by the scenarios, entirely in memory.
+  function memoryOnly() {
+    const memory = new Map(), journals = new Map()
+    const localStorage = { getItem: k => memory.get(k) ?? null, setItem: (k, v) => memory.set(k, v) }
+    const history = { replaceState() {} }
+    const indexedDB = {
+      open(name) {
+        const req = {}
+        if (name === 'riverlab-journal') {
+          queueMicrotask(() => req.onerror())
+          return req
+        }
+        if (!journals.has(name)) journals.set(name, [])
+        const rows = journals.get(name)
+        req.result = {
+          close() {},
+          transaction() {
+            const tx = { objectStore: () => ({
+              getAll: () => ({ result: rows.slice() }),
+              add: row => ({ result: rows.push(row) }),
+            }) }
+            queueMicrotask(() => tx.oncomplete())
+            return tx
+          },
+        }
+        queueMicrotask(() => req.onsuccess())
+        return req
+      },
+    }
+    return { localStorage, history, indexedDB }
+  }
+  async function exerciseLayout() {
+    function fits(step) {
+      const elements = document.querySelectorAll('button, .drDesk, .drFelt, .drHead, .drMoves, .drSide, .streetSwitch, .drCross, .drBackup, .drWindows, .journalActions, .drLine, .drRange, .runoutGrid')
+      const over = [...elements].filter(e => e.offsetWidth > 0 && e.scrollWidth > e.clientWidth + 2)
+      if (over.length || document.documentElement.scrollWidth > innerWidth + 1)
+        throw Error(step + ' 溢出 ' + over.map(e => e.dataset.do || e.className).join(' '))
+    }
+    function requireCount(selector, n) {
+      if (document.querySelectorAll(selector).length !== n) throw Error(selector + ' 數量錯誤')
+    }
+    let status = '通過'
+    try {
+      await document.fonts.ready
+      await dispatch('street:flop')
+      await dispatch('dr.pick')
+      await dispatch('dr.target:call-0.75')
+      requireCount('.turnPending', 2)
+      fits('翻牌')
+      await dispatch('dr.answer:0')
+      await dispatch('dr.rivers')
+      requireCount('.runoutGrid div', 13)
+      fits('轉牌分析')
+      for (const id of ['turn', 'river', 'push']) {
+        await dispatch('street:' + id)
+        await dispatch('dr.answer:1')
+        fits(id)
+      }
+      await dispatch('dr.pick')
+      await dispatch('dr.compare')
+      await dispatch('dr.window:7')
+      requireCount('.drCross section', 4)
+      fits('四街比較')
+      await dispatch('dr.history')
+      let backup
+      downloadDrill = value => { backup = JSON.parse(JSON.stringify(value, drillKeys)) }
+      await dispatch('dr.backup')
+      if (backup.total !== 4 || !backup.complete) throw Error('備份筆數或狀態錯誤')
+      fits('備份')
+      await dispatch('fold:0')
+      while (syncing) await syncing
+      requireCount('.journalActions button', 2)
+      fits('封存提示')
+      await dispatch('street:flop')
+      fits('結果')
+    } catch (error) {
+      status = '失敗 · ' + error.message
+    }
+    parent.postMessage({ type: 'layout-result', status }, '*')
+  }
+  const run = document.getElementById('run'), area = document.querySelector('main')
+  const output = document.getElementById('status')
+  const widths = [320, 390, 768, 820, 950, 1024, 1280]
+  run.onclick = async () => {
+    run.disabled = true
+    area.replaceChildren()
+    output.textContent = '測試中…'
+    try {
+      const response = await fetch('../index.html', { cache: 'no-store' })
+      if (!response.ok) throw Error('無法讀取主頁')
+      const source = (await response.text())
+        .replace('<head>', '<head><base href="../"><script>const { localStorage, history, indexedDB } = (' + memoryOnly + ')()<\/script>')
+        .replace('</body>', '<script>(' + exerciseLayout + ')()<\/script></body>')
+      const results = await Promise.all(widths.map(w => new Promise(resolve => {
+        const details = document.createElement('details'), label = document.createElement('summary')
+        const frame = document.createElement('iframe')
+        frame.sandbox = 'allow-scripts'
+        frame.width = w
+        frame.title = w + ' px'
+        details.open = true
+        label.textContent = w + ' px'
+        details.append(label, frame)
+        area.append(details)
+        const timer = setTimeout(() => finish('逾時'), 30000)
+        function finish(status) {
+          clearTimeout(timer)
+          window.removeEventListener('message', receive)
+          label.textContent = w + ' px · ' + status
+          details.open = false
+          resolve(status === '通過')
+        }
+        function receive(event) {
+          if (event.source === frame.contentWindow && event.data?.type === 'layout-result') finish(event.data.status)
+        }
+        window.addEventListener('message', receive)
+        frame.srcdoc = source
+      })))
+      output.textContent = results.filter(Boolean).length + ' / ' + widths.length + ' 通過'
+    } catch (error) {
+      output.textContent = error.message
+    } finally { run.disabled = false }
+  }
+</script>
+</html>

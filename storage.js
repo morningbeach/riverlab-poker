@@ -57,6 +57,15 @@ function progressSlot(key, label, validate) {
   return {
     load,
     write,
+    // A quota failure in localStorage must not stop an independent IndexedDB
+    // write. A corrupt slot or a change from another tab still vetoes it.
+    isCurrent() {
+      try {
+        return !blocked && (localStorage.getItem(key) ?? null) === observed
+      } catch {
+        return false
+      }
+    },
     get warning() {
       return warning
     },
@@ -100,7 +109,10 @@ function validSession(s) {
     s.tables.length === 5 &&
     s.tables.every((t, i) => validHand(t) && t.id === i) &&
     Array.isArray(s.records) &&
-    s.records.every((t) => validHand(t) && t.done)
+    s.records.every((t) => validHand(t) && t.done) &&
+    (s.pendingArchive === undefined ||
+      (Array.isArray(s.pendingArchive) &&
+        s.pendingArchive.every((t) => validHand(t) && t.done)))
   )
 }
 function validPractice(s) {
@@ -136,12 +148,16 @@ function journalActionSource(t, a, index) {
   return a.i === 0 ? 'player' : 'bot'
 }
 
+function journalId(t, session) {
+  return [t.completedAt ?? 0, session ?? 0, t.id + 1, t.num]
+}
+
 // Public decisions and outcomes only. A replay prefix is context, not fresh play.
 function journalHand(t, session) {
   const source = t.replay ? 'retry' : t.exercise ? 'exercise' : 'random'
   return {
     schema: 1,
-    id: [t.completedAt ?? 0, session ?? 0, t.id + 1, t.num],
+    id: journalId(t, session),
     table: t.id + 1,
     number: t.num,
     depth: t.depth,
