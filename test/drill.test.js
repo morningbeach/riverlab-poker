@@ -78,3 +78,76 @@ test('weakness normalizes pot sizes, excludes retries and limits to 100 fresh ha
   }
   assert.throws(() => D.deal('bet', Math.random, 2))
 })
+
+test('calendar windows include today, separate prior periods and exclude retries and future decisions', () => {
+  const now = new Date(2026, 11, 13, 18).getTime()
+  const row = (days, loss, extra = {}) => ({
+    q: { role: 'call', pot: 8, bet: 4, model: 'river-lp-1' },
+    choice: 1, freq: 0.75, loss, at: new Date(2026, 11, 13 - days).getTime(), ...extra,
+  })
+  const rows = [row(0, 1), row(6, 0), row(7, 2), row(13, 4), row(14, 8),
+    row(0, 99, {retry:true}), row(0, 10, {at:now + 1}),
+    row(1, 3, {q: {role:'bet', pot:8, bet:8, model:'river-lp-1'}, choice:0})]
+  const t = D.trend(rows, 7, now, .5)
+  assert.equal(t.current.n, 2)
+  assert.equal(t.current.loss, .5)
+  assert.equal(t.previous.loss, 3)
+  assert.equal(t.current.call.delta, 25)
+  assert.equal(t.current.bet.delta, null)
+  assert.deepEqual(t.days.map(d=>d.loss), [0,null,null,null,null,null,1])
+  assert.equal(D.trend(rows, 7, now).current.bet.delta, -75)
+  assert.equal(D.trend(rows, 30, now).current.n, 6)
+  assert.equal(D.trend(rows, 30, now).previous.loss, null)
+  assert.equal(D.trend(rows, 7, now, 1.5).current.n, 0)
+})
+
+test('delayed review observes 1/3/7 days, ignores ordinary retries and resets on a miss', () => {
+  const day = 86400000
+  const first = {...D.grade(D.deal('bet'), 0), at:day, loss:1}
+  const rows = [{...first, retry:true, at:day+1, loss:0}, first]
+  assert.equal(D.reviews(rows, 2*day-1).due.length, 0)
+  const {key} = D.reviews(rows, 2*day).due[0]
+  const record = (n,loss) => rows.unshift({...first, at:n*day, retry:true, reviewKey:key, loss})
+  record(2,0)
+  assert.equal(D.reviews(rows, 4*day).next, 5*day)
+  record(5,1)
+  assert.equal(D.reviews(rows, 6*day).due[0].stage,0)
+  record(6,0)
+  record(9,0)
+  assert.equal(D.reviews(rows, 15*day).next, 16*day)
+  record(16,0)
+  const result = D.reviews(JSON.parse(JSON.stringify(rows)),17*day)
+  assert.equal(result.pending,0)
+  assert.equal(result.passed,4)
+  assert.equal(result.attempts,5)
+  assert.equal(result.next,null)
+})
+
+test('delayed quiz permutes suits without changing blockers, EV or frequency', () => {
+  for(let i=0;i<60;i++){
+    const q=D.deal(), copy=JSON.stringify(q)
+    const changed=D.remix(q,i%3)
+    assert.equal(JSON.stringify(q),copy)
+    assert.notDeepEqual(q.board,changed.board)
+    assert.deepEqual(D.analyze(q),D.analyze(changed))
+    assert.ok(D.valid(D.grade(changed,0)))
+  }
+})
+
+test('calendar windows use civil dates across the spring daylight-saving transition', () => {
+  const previous = process.env.TZ
+  try {
+    process.env.TZ = 'America/New_York'
+    const at = new Date(2026, 2, 8, 0, 30).getTime()
+    const now = new Date(2026, 2, 9, 0, 15).getTime()
+    assert.ok(now - at < 86400000)
+    const r = { ...D.grade(D.deal('call'), 0), at }
+    const t = D.trend([r], 7, now)
+    assert.equal(t.days.at(-1).n, 0)
+    assert.equal(t.days.at(-2).n, 1)
+    assert.equal(t.current.n, 1)
+  } finally {
+    if (previous === undefined) delete process.env.TZ
+    else process.env.TZ = previous
+  }
+})

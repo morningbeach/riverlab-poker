@@ -123,9 +123,9 @@ const Trainer = (() => {
     const sit = bet ? '大盲已過牌' : '莊位全下 ' + t.bet + ' BB'
     const hand = hands[category([...hole(t), ...t.board])]
     return `<div class="drGrid"><section class="drDesk">
-  <div class="drLine drSetup drModes">${review ? btn('dr.back', '← 返回紀錄', 'secondary') : ['mix', 'bet', 'call', 'focus'].map((m, i) => btn('dr.mode:' + m, ['混合', '進攻', '防守', '弱點加練'][i], mode === m ? 'active' : '')).join('')}<div class="grow"></div>
-  ${review ? stamp(row.at) : btn('dr.auto', auto ? '自動下一手 ✓' : '自動下一手', auto ? 'active' : '')}</div>
-  ${focusInfo()}<div class="drFelt">
+  <div class="drLine drSetup drModes">${dueItem ? '<strong>間隔複習 · 第 ' + (dueItem.stage + 1) + ' 階段</strong>' : review ? btn('dr.back', '← 返回紀錄', 'secondary') : ['mix', 'bet', 'call', 'focus'].map((m, i) => btn('dr.mode:' + m, ['混合', '進攻', '防守', '弱點加練'][i], mode === m ? 'active' : '')).join('')}<div class="grow"></div>
+  ${dueItem ? btn('dr.progress','返回趨勢') : review ? stamp(row.at) : btn('dr.auto', auto ? '自動下一手 ✓' : '自動下一手', auto ? 'active' : '')}</div>
+  ${dueItem ? '' : focusInfo()}<div class="drFelt">
     <div class="drVillain"><i></i><i></i><span>${bet ? 'BB' : 'BTN'} · ${sit}</span></div>
     <div class="drPot"><span aria-hidden="true"></span>底池 <strong>${t.pot + (bet ? 0 : t.bet)} BB</strong></div>
     <div class="cards">${cards(t.board)}</div>
@@ -139,7 +139,7 @@ const Trainer = (() => {
         ? btn('dr.retry', '重練這手', 'primary') + btn('dr.back', '返回紀錄', 'secondary')
         : btn(
             'dr.next',
-            saving ? '紀錄中…' : (auto ? '3 秒後自動換牌' : '下一手') + '　→',
+            saving ? '紀錄中…' : dueItem ? (Drill.reviews(rows).due.length ? '下一題複習 →' : '查看複習結果 →') : (auto ? '3 秒後自動換牌' : '下一手') + '　→',
             'primary',
             '',
             '' + (saving ? 'disabled' : ''),
@@ -206,19 +206,95 @@ const Trainer = (() => {
        .slice(offset, offset + 12)
        .map(
          ({ r, i }) =>
-           `<button data-do="dr.open:${i}"><span>${mini(hole(r.q))}</span><span>${role(r.q)} · ${labels(r.q)[r.choice]}${r.retry ? ' · 重練' : ''}<small>${stamp(r.at)}</small></span><span>GTO ${pc(r.frequency)}<small>所選動作</small></span><b class="${r.loss ? 'red' : 'green'}">${fmt(r.loss)} BB<small>EV 損失</small></b>›</button>`,
+           `<button data-do="dr.open:${i}"><span>${mini(hole(r.q))}</span><span>${role(r.q)} · ${labels(r.q)[r.choice]}${r.reviewKey ? ' · 間隔複習' : r.retry ? ' · 重練' : ''}<small>${stamp(r.at)}</small></span><span>GTO ${pc(r.frequency)}<small>所選動作</small></span><b class="${r.loss ? 'red' : 'green'}">${fmt(r.loss)} BB<small>EV 損失</small></b>›</button>`,
        )
        .join('') || '<p>目前沒有符合的手牌。</p>'
    }</div>
    <div class="drLine">${btn('dr.prev', '上一頁', 'secondary', '', offset ? '' : 'disabled')}<div class="grow"></div>${offset / 12 + 1} / ${Math.max(1, Math.ceil(set.length / 12))}<div class="grow"></div>${btn('dr.more', '下一頁', 'secondary', '', offset + 12 < set.length ? '' : 'disabled')}</div></div>`
   }
+  let period = 7, ratio = 0, selected = null, dueItem = null, suspended = null
+  function progress() {
+    const now = Date.now()
+    const { current, previous, days } = Drill.trend(rows, period, now, ratio)
+    const queue = Drill.reviews(rows, now)
+    const dateLabel = ({ date }) => {
+      const d = new Date(date)
+      return (d.getUTCMonth() + 1) + '/' + d.getUTCDate()
+    }
+    const lastPlayed = days.map((d) => d.n > 0).lastIndexOf(true)
+    const index = selected ?? (lastPlayed < 0 ? days.length - 1 : lastPlayed)
+    const focus = days[index]
+    const peak = Math.max(...days.map((d) => d.loss || 0), 1e-7)
+    const lossLabel = (d) => d.n ? fmt(d.loss) + ' BB' : '—'
+    const note = (d) => d.n ? d.n + ' 手 · 平均損失 ' + lossLabel(d) : '當天未練習'
+    const side = (role, label) => {
+      const a = current[role], b = previous[role]
+      const delta = (x) => x.n ? signed(+x.delta.toFixed(1)) + ' 個百分點' : '—'
+      return `<section class="drStat">
+        <div class="drLine"><h3>${label}</h3><div class="grow"></div><small>${a.n} 手</small></div>
+        ${[['實際', a.actual], ['GTO', a.expected]].map(([name, value]) =>
+          `<div class="drMeter"><span>${name}</span><i><b style="width:${pc(value || 0)}"></b></i><strong>${a.n ? pc(value) : '—'}</strong></div>`).join('')}
+        <p>本期偏差 <b>${delta(a)}</b></p><small>前期 ${b.n} 手　${delta(b)}</small>
+      </section>`
+    }
+    return `<section class="drProgress">
+      <div class="drTrend">
+        <div class="drLine"><h3>首答趨勢</h3><div class="grow"></div>
+        ${[7,30].map(n => btn('dr.period:' + n, '近 ' + n + ' 天', period === n ? 'active' : '')).join('')}</div>
+        <div class="drLine drRatios">${[0,.5,.75,1,1.5].map(v => btn('dr.ratio:' + v, v ? pc(v) : '全部尺度', ratio === v ? 'active' : '')).join('')}</div>
+        <div class="drCompare">${[current, previous].map((d,i) =>
+          `<div><small>${i ? '前' : '近'} ${period} 天 · ${d.n} 手</small><strong>${lossLabel(d)}</strong>每手平均損失</div>`).join('')}</div>
+        <div class="drDaily">${days.map((d,i) =>
+          btn('dr.day:' + i, `<i style="height:${d.n ? Math.max(4,100*d.loss/peak) : 2}%"></i>`,
+          (d.n ? 'played' : '') + (i===index ? ' picked' : ''), dateLabel(d) + ' ' + note(d))
+        ).join('')}</div>
+        <div class="drDates"><span>${dateLabel(days[0])}</span><span>今天</span></div>
+        <div class="drInspect">
+          ${btn('dr.day:' + (index - 1), '‹', '', '前一天', index ? '' : 'disabled')}
+          <span aria-live="polite">${dateLabel(focus)}　${note(focus)}</span>
+          ${btn('dr.day:' + (index + 1), '›', '', '後一天', index === days.length - 1 ? 'disabled' : '')}
+        </div>
+        <small>點選直條查看單日數據。首答含弱點加練，排除原題重練與間隔複習。不同題型比例會影響比較。</small>
+      </div>
+      <div class="drStats">${side('bet','BTN 全下率')}${side('call','BB 跟注率')}</div>
+      <div class="drQueue">
+        <div><h3>間隔複習</h3>
+        <p>${queue.due.length ? '已到期 ' + queue.due.length + ' 手' : queue.next ? '下次複習 ' + stamp(queue.next) : '目前沒有待複習手牌'}　·　累計通過 ${queue.passed} / ${queue.attempts} 次</p>
+        <small>所有尺度共用。首答有損失的手牌隔一天再測，通過後再隔 3 天、7 天複習。失誤後從一天重新開始。</small></div>
+        ${queue.due.length ? btn('dr.due','複習 ' + queue.due.length + ' 手','primary') : btn('dr.train','回到練牌','secondary')}
+      </div>
+    </section>`
+  }
+  function startDue() {
+    pause()
+    dueItem = Drill.reviews(rows).due[0] || null
+    review = null
+    if (!dueItem) {
+      window.scrollTo(0, 0)
+      tab = 'progress'
+      return
+    }
+    suspended = { q, answer, retry }
+    tab = 'train'
+    retry = true
+    answer = null
+    q = Drill.remix(dueItem.q, dueItem.count)
+    window.scrollTo(0, 0)
+  }
+  function leaveDue() {
+    if (!dueItem) return
+    dueItem = null
+    ;({ q, answer, retry } = suspended)
+    suspended = null
+  }
   function view() {
     if (!loaded) return '<p>讀取練牌紀錄…</p>'
-    return `<section class="dr"><div class="drHead"><div><small>RIVERLAB　/　HEADS-UP</small><h2>河牌連續練習</h2></div><div class="grow"></div>${btn('dr.train', '練牌', tab === 'train' ? 'active' : '')}${btn('dr.history', '全部紀錄', tab === 'history' ? 'active' : '')}</div>
+    return `<section class="dr"><div class="drHead"><div><small>RIVERLAB　/　HEADS-UP</small><h2>河牌連續練習</h2></div><div class="grow"></div>${btn('dr.train', '練牌', tab === 'train' ? 'active' : '')}${btn('dr.history', '全部紀錄', tab === 'history' ? 'active' : '')}${btn('dr.progress', '趨勢與複習', tab === 'progress' ? 'active' : '')}</div>
   ${warning ? `<p role="alert" class="red">${warning}</p>` : ''}
-  ${tab === 'history' && !review ? history() : table()}
-  <details class="drHelp"><summary>GTO 計算範圍與紀錄方式</summary><p>單挑河牌，大盲先過牌，莊位僅能過牌或全下。模型 river-lp-1 以線性規劃求一組均衡，檢查雙方最佳回應。雙方起始範圍各 6 組，排除共用牌後每對組合等權。防守時依對手全下頻率重新加權。題目會抽取不同決策，不模擬實戰出現率。結果限於畫面上的範圍與動作，未涵蓋完整六人桌。</p>
+  ${tab === 'progress' ? progress() : tab === 'history' && !review ? history() : table()}
+  <details class="drHelp"><summary>GTO 計算範圍與紀錄方式</summary><p>單挑河牌，大盲先過牌，莊位僅能過牌或全下。模型 river-lp-1 以線性規劃求一組均衡，要求雙方最佳回應的增益總和不超過下注前底池的 10⁻⁸。雙方起始範圍各 6 組，排除共用牌後每對組合等權。防守時依對手全下頻率重新加權。題目會抽取不同決策，不模擬實戰出現率。結果限於畫面上的範圍與動作，未涵蓋完整六人桌。</p>
   <p>弱點加練只看最近 100 手新題。每手的 EV 損失除以下注前底池，再按位置和下注尺度加總，優先練習合計最高的情境。每次換牌重新計算，原題重練不列入。這是選題依據，無法單獨判斷長期能力。</p>
+  <p>間隔複習會一致替換花色，保留原牌的阻擋關係。選到零 EV 損失的動作就通過。趨勢依裝置當地日期計算，包含今天並與前一段相同天數比較。偏差是實際頻率減去同批題目的平均均衡頻率。</p>
   <p>EV 從當前決策計算，損失為最高 EV 減去所選 EV。每次作答獨立存於此瀏覽器，沒有 500 手上限。清除網站資料前請匯出。按 1、2 作答，空白鍵下一手。</p></details></section>`
   }
   let retry = false,
@@ -243,6 +319,11 @@ const Trainer = (() => {
     if (k === 'answer') {
       if (answer || review || tab !== 'train' || !['0', '1'].includes(arg)) return
       answer = { ...Drill.grade(q, +arg), retry, mode }
+      if (dueItem) {
+        answer.mode = 'delayed'
+        answer.reviewKey = dueItem.key
+        answer.reviewStage = dueItem.stage + 1
+      }
       rows.unshift(answer)
       saving = true
       clickTone()
@@ -258,7 +339,10 @@ const Trainer = (() => {
       schedule()
     } else if (k === 'next') {
       if (!answer || review || tab !== 'train') return
-      newHand()
+      if (dueItem) {
+        leaveDue()
+        startDue()
+      } else newHand()
     } else if (k === 'auto') {
       auto = !auto
       schedule()
@@ -277,7 +361,18 @@ const Trainer = (() => {
       return
     } else {
       pause()
-      if (k === 'history' || k === 'train') {
+      if (k === 'due' && tab === 'progress') startDue()
+      if (k === 'period' && [7, 30].includes(+arg)) {
+        period = +arg
+        selected = null
+      }
+      if (k === 'ratio' && [0, .5, .75, 1, 1.5].includes(+arg)) {
+        ratio = +arg
+        selected = null
+      }
+      if (k === 'day' && Number.isInteger(+arg) && +arg >= 0 && +arg < period) selected = +arg
+      if (['history', 'train', 'progress'].includes(k)) {
+        leaveDue()
         tab = k
         review = null
         offset = 0
@@ -302,9 +397,10 @@ const Trainer = (() => {
       }
       if (k === 'prev') offset = Math.max(0, offset - 12)
       if (k === 'more') offset += 12
-      window.scrollTo(0, 0)
+      if (!['period', 'ratio', 'day'].includes(k)) window.scrollTo(0, 0)
     }
     render()
+    if (k === 'day') document.querySelector('.drDaily .picked')?.focus?.({ preventScroll: true })
   }
   return { load, view, command, pause }
 })()

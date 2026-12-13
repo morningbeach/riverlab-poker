@@ -192,6 +192,85 @@ const Drill = (() => {
       Number.isFinite,
     )
   }
-  return { deal, solve, analyze, grade, valid, weakness }
+  const day = 86400000
+  // Convert the device's calendar date to an ordinal. DST changes must not shift day buckets.
+  function ordinal(at) {
+    const d = new Date(at)
+    return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / day
+  }
+  function metrics(rows) {
+    const n = rows.length
+    function side(role) {
+      const group = rows.filter((r) => r.q.role === role)
+      const count = group.length
+      if (!count) return { n: 0, actual: null, expected: null, delta: null }
+      const actual = sum(group.map((r) => r.choice)) / count
+      const expected = sum(group.map((r) => r.freq)) / count
+      return { n: count, actual, expected, delta: 100 * (actual - expected) }
+    }
+    return {
+      n,
+      loss: n ? sum(rows.map((r) => r.loss)) / n : null,
+      bet: side('bet'),
+      call: side('call'),
+    }
+  }
+  function trend(rows, span = 7, now = Date.now(), ratio = 0) {
+    if (![7, 30].includes(span)) throw Error('Invalid trend period')
+    const today = ordinal(now)
+    const bins = Array.from({ length: span * 2 }, () => [])
+    for (const r of rows) {
+      if (r.retry || r.at > now || r.q.model !== 'river-lp-1') continue
+      if (ratio && r.q.bet !== ratio * r.q.pot) continue
+      const age = today - ordinal(r.at)
+      if (bins[age]) bins[age].push(r)
+    }
+    const days = bins.slice(0, span).map((bin, age) => ({
+      ...metrics(bin), date: (today - age) * day,
+    })).reverse()
+    return {
+      current: metrics(bins.slice(0, span).flat()),
+      previous: metrics(bins.slice(span).flat()),
+      days,
+    }
+  }
+
+  // Rebuild from the append-only journal so no migration or second timer store is needed.
+  function reviews(rows, now = Date.now()) {
+    const waiting = new Map()
+    let attempts = 0, passed = 0
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i]
+      if (r.at > now) continue
+      if (!r.retry && r.loss > 0) {
+        const key = [r.at, r.q.role, r.q.board.join(''), r.q.index].join('-')
+        waiting.set(key, { key, q: r.q, stage: 0, count: 0, at: r.at + day })
+      } else if (r.retry && r.reviewKey) {
+        const item = waiting.get(r.reviewKey)
+        if (!item || item.at > r.at) continue
+        attempts++
+        item.count++
+        if (r.loss === 0) {
+          passed++
+          item.stage++
+        } else item.stage = 0
+        if (item.stage === 3) waiting.delete(item.key)
+        else item.at = r.at + [1, 3, 7][item.stage] * day
+      }
+    }
+    const queue = [...waiting.values()].sort((a, b) => a.at - b.at)
+    return {
+      due: queue.filter((x) => x.at <= now), pending: queue.length,
+      next: queue[0]?.at ?? null, passed, attempts,
+    }
+  }
+  function remix(q, count) {
+    // A single global suit permutation preserves collisions, ties and the LP matrix.
+    const suits = 'shdc'
+    const swap = (c) => c[0] + suits[(suits.indexOf(c[1]) + 1 + count % 3) % 4]
+    const pair = (h) => h.map(swap)
+    return { ...q, board: q.board.map(swap), btn: q.btn.map(pair), bb: q.bb.map(pair) }
+  }
+  return { deal, solve, analyze, grade, valid, weakness, trend, reviews, remix }
 })()
 if (typeof module !== 'undefined') module.exports = Drill
