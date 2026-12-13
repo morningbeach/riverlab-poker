@@ -722,7 +722,7 @@ function displayFrame(i) {
 const blindFields = ['model', 'version', 'day', 'offset', 'id', 'index', 'at', 'hole', 'board', 'hero', 'opponent',
   'call', 'before', 'range', 'assumption', 'choice', 'retry', 'wins', 'ties', 'n', 'callEV', 'status', 'delayed', 'reviewOf', 'stage']
 function blindDateValid(r) {
-  if (!['1.3.10','1.3.11'].includes(r.version)) return r.day === undefined && r.offset === undefined
+  if (!['1.3.10','1.3.11','1.3.12'].includes(r.version)) return r.day === undefined && r.offset === undefined
   if (!Number.isInteger(r.offset) || r.offset < -840 || r.offset > 720) return false
   return new Date(r.at - r.offset * 60000).toISOString().slice(0, 10) === r.day
 }
@@ -760,7 +760,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -998,7 +998,7 @@ function blindHomeCard({ rows, complete, pending }) {
     <p>從封存練跟棄。原牌只比較假設範圍，GTO 未評分。</p></div>
     <div class="coachActions">
       ${complete && total ? btn('homeRiver:due', '複習 ' + due.length + ' 手 →', 'primary') : ''}
-      ${btn('blindLibrary', '挑選手牌', 'secondary')}${btn('blindHistory', '紀錄與複習', 'secondary')}${btn('weight:start','權重短課','secondary')}</div>
+      ${btn('blindLibrary', '挑選手牌', 'secondary')}${btn('blindHistory', '紀錄與複習', 'secondary')}${btn('weight:start','權重短課','secondary')}${btn('weight:range','範圍短課','secondary')}${btn('weight:history','短課紀錄','secondary')}</div>
     ${pick ? `<div class="riverTransfer">${blindReason(pick)}
       <p>同位置與比例的新題採 river-lp-1，BTN 全下，雙方各 6 組牌。</p>
       <div class="coachActions">${btn('homeRiver:guide', '逐手練 5 手', 'primary')}${btn('homeRiver:test', '盲測 5 手', 'secondary')}</div></div>` : ''}`
@@ -1061,6 +1061,22 @@ function weightOutput({ pairs, ak, before, call }, weight) {
     <p>跟注 EV = 權益 × ${before + call} − ${call} = <strong>${money(ev)} BB</strong>，棄牌 EV 0。</p>
     <p>${crossing == null ? '' : '打平權重約 ' + crossing.toFixed(3) + ' 倍。'}${contrast}</p>`
 }
+function rangeCombinations({hole,board}, {rows}) {
+  const hero = evaluate([...hole,...board])
+  const symbol = c => (c[0] === 'T' ? '10' : c[0]) + suits[c[1]]
+  const item = pair => {
+    const blockers = pair.flatMap(c => hole.includes(c) ? ['手牌 '+symbol(c)] :
+      board.includes(c) ? ['公牌 '+symbol(c)] : [])
+    const opponent = blockers.length ? null : evaluate([...pair,...board])
+    const reason = blockers.length ? blockers.join('、') :
+      hero === opponent ? '平分' : hero > opponent ? '你勝' : '你負'
+    return `<li><b>${pair.map(symbol).join(' ')}</b><span>${reason}</span></li>`
+  }
+  return `<details class="comboList"><summary>查看花色組合與阻擋牌</summary>
+    <p>逐組檢查七張可見牌。標出手牌或公牌的組合已排除。剩餘組合若權重為零，也不計入該範圍。</p>
+    ${rows.map(g=>`<details><summary>${g.k} · 剩 ${g.n} / ${g.original} 組</summary>
+      <ul>${Study.combos[g.k].map(item).join('')}</ul></details>`).join('')}</details>`
+}
 function rangeCompare(spot) {
   const { hole, board, before, call } = spot
   const select = (side,k,value) =>
@@ -1075,6 +1091,8 @@ function rangeCompare(spot) {
     ${result.rows.map((g,i) => `<span>${g.k} · ${g.original} → ${g.n}<small>勝 ${g.win} 平 ${g.tie} 負 ${g.loss}</small></span>
       ${select('A',g.k,left[i])}${select('B',g.k,right[i])}`).join('')}</div>
     <div class="rangeResult" aria-live="polite">${rangeResult(result)}</div>
+    ${rangeCombinations(spot,result)}
+    ${btn('weight:compare','用這手練新範圍 →','secondary wide')}
     <small>river-compare-1 · 排除可見牌，逐組枚舉，平手算半勝。無抽水，只比較跟棄。EV 最多顯示三位小數。原牌 GTO 未評分，不寫入成績。</small>
   </details>`
 }

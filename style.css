@@ -3214,3 +3214,28 @@ nav button[data-do='nav:drill']:not(.selected) {
 .rangePair small { margin: 0; font-size: 12px; }
 .rangeResult { border-top: 1px solid var(--edge); }
 .rangeResult strong { color: var(--green); }
+.lessonSize { padding: 10px 0; border-block-start: 1px solid var(--edge); }
+.lessonSize p { margin: 4px 0; }
+.lessonSize small { display: block; color: #b8c9c3; }
+.lessonSize button { margin-top: 8px; }
+.lessonPair { margin: 0; gap: 4px; font-variant-numeric: tabular-nums; }
+.lessonPair > * { border-bottom: 1px solid var(--edge); padding: 3px 0; }
+.lessonPair small { display: block; color: var(--green); }
+.lessonCards { display: flex; gap: 16px; flex-wrap: wrap; justify-content: center; }
+.rangeClass > b { color: #ecf6f2; }
+.rangeClass .rangePair { background: #132120; border-radius: 10px; padding: 6px 10px; }
+@media (max-height: 660px), (max-width: 430px) {
+  dialog:has(.rangeClass) .content { padding: 8px; }
+  .riverWorkshop.rangeClass { gap: 6px; padding: 8px; }
+  .lessonCards { gap: 9px; }
+  .lessonPair { gap: 1px; }
+  .lessonPair > * { padding: 1px 0; }
+  .rangeClass .coachActions button { padding-inline: 8px; height: 44px; min-height: 44px; }
+}
+.weightClass { grid-template-columns: minmax(0, 1fr); }
+.weightEntry { white-space: normal; text-align: left; }
+.weightEntry span { min-width: 0; overflow-wrap: anywhere; }
+.comboList summary { padding: 11px 0; cursor: pointer; color: var(--green); }
+.comboList ul { list-style: none; padding: 0; margin: 0; }
+.comboList li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 5px; padding: 7px 0; border-top: 1px solid var(--edge); }
+.comboList li span { color: #c9d7d1; }

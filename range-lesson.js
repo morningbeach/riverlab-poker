@@ -1,0 +1,86 @@
+// Both hypothetical ranges are independent of the actual opponent's cards.
+// A positive weight per class ensures a useful counterexample whenever the
+// live classes differ in EV. Never infer a solution for the original hand.
+const RangeLesson = (() => {
+  const model = 'river-compare-1'
+  const labels = { a:'A 較高', b:'B 較高', tie:'等值' }
+  const choice = delta => delta === 0 ? 'tie' : delta > 0 ? 'b' : 'a'
+  const calculate = ({hole,board,before,call,a,b}) =>
+    Study.compareRiver({hole,board,before,call},a,b,evaluate)
+  function make(hand, prior) {
+    const sizes = [25,50,75,100,150,200]
+    const weights = () => Array.from({length:5},()=>sizes[Math.floor(Math.random()*sizes.length)])
+    const a = prior?.a || weights(), b = prior?.b || weights()
+    if (!prior && a.every((n,i)=>n===b[i])) b[0] = a[0] === 100 ? 50 : 100
+    const result = calculate({...hand,a,b})
+    return { hand, a, b, result, retry:!!prior, parent:prior && (prior.parent || prior.id) }
+  }
+  function record(q, answer) {
+    const { hand, a, b, retry, parent, result:{left,right,delta} } = q
+    if (!Object.hasOwn(labels, answer) || delta == null) return null
+    return { ...hand, a, b, retry, ...(retry && {parent}), source:'range', model,
+      version:riverlabVersion, status:'unscored', choice:answer, expected:choice(delta),
+      evA:left.ev, evB:right.ev, delta }
+  }
+  const validWeights = a => Array.isArray(a) && a.length === 5 &&
+    a.every(n => Number.isInteger(n) && n >= 0 && n <= 200)
+  function usable(r) {
+    return r?.model === model && r.source === 'range' && r.status === 'unscored' &&
+      Number.isSafeInteger(r.at) && Number.isFinite(r.before) && r.before > r.call && r.call > 0 &&
+      Array.isArray(r.hole) && Array.isArray(r.board) && r.hole.length === 2 && r.board.length === 5 &&
+      new Set([...r.hole,...r.board]).size === 7 && [...r.hole,...r.board].every(c => Study.deck.includes(c)) &&
+      validWeights(r.a) && validWeights(r.b) && typeof r.choice === 'string' &&
+      Object.hasOwn(labels,r.choice) && typeof r.expected === 'string' && Object.hasOwn(labels,r.expected)
+  }
+  function verify(r) {
+    if (!usable(r) || r.version !== '1.3.12') return null
+    const { left, right, delta } = calculate(r)
+    return left && right && r.evA === left.ev && r.evB === right.ev &&
+      r.delta === delta && r.expected === choice(delta) ? r : null
+  }
+  function counter({left,rows,delta}) {
+    const live = rows.filter(g=>g.n)
+    const ev = g => g.net/g.n
+    const candidate = live.sort((a,b)=>Math.abs(ev(b)-left.ev)-Math.abs(ev(a)-left.ev))
+      .find(g => delta ? (ev(g)-left.ev)*delta < 0 : ev(g)!==left.ev)
+    if (!candidate) return delta === 0 ?
+      '反例檢查 · 所有有效類別的跟注 EV 相同，單改權重也不會改變結果。' :
+      '反例檢查 · A 已在有效類別的極值，B 改成與 A 相同時兩邊等值。'
+    return `反例 · A 不變，若 B 只剩 ${candidate.k}，跟注 EV 為 ${candidate.net} ÷ ${candidate.n} ≈ ${ev(candidate).toFixed(3)} BB，變成${labels[choice(ev(candidate)-left.ev)]}。`
+  }
+  function render(q, back, pending) {
+    const { hand:{hole,board,before,call}, a, b, result, row } = q
+    const share = (units,n,w) => (100*n*w/units).toFixed(1)+'%'
+    const cell = (side,g,i) => {
+      const value = side === 'a' ? a[i] : b[i]
+      const s = side === 'a' ? result.left : result.right
+      return '<span>'+value/100+(row ? '<small>'+share(s.units,g.n,value)+'</small>' : '')+'</span>'
+    }
+    const table = `<div class="rangePair lessonPair"><b>每組權重${row?'<small>下列為佔比</small>':''}</b><b>A</b><b>B</b>
+        ${result.rows.map((g,i)=>'<span>'+g.k+'</span>'+cell('a',g,i)+cell('b',g,i)).join('')}</div>`
+    const lesson = row ? `<b>${row.choice===row.expected?'判斷吻合':'再算一次'} · 你選${labels[row.choice]}，結果${labels[row.expected]}</b>
+      <div class="coachActions">${btn('weight:rangeNext','同尺度新題 →','primary')}${btn('weight:rangeRetry','原題重試','secondary')}</div>
+      ${rangeResult(result)}
+      <p>${counter(result)}</p>
+      ${table}
+      ${rangeCombinations(q.hand,result)}
+      <details><summary>核對組合與算式</summary>
+        <p>排除可見牌後，佔比 = 類別組數 × 每組權重 ÷ 加權總組數。A 共 ${result.left.units/100}，B 共 ${result.right.units/100}。平手算半勝。</p>
+        <p>各類跟注 EV = (勝 + 平 ÷ 2) ÷ 組數 × ${before+call} − ${call} BB。按各類佔比加總。</p>
+        ${result.rows.map(g=>`<p>${g.k} · ${g.original} → ${g.n} 組 · ${g.n ? '勝 '+g.win+' 平 '+g.tie+' 負 '+g.loss+' · '+(g.net/g.n).toFixed(3)+' BB' : '全被阻擋，略過'}。</p>`).join('')}
+      </details>
+      <small id="weightSave" role="status">${q.review ? '回看已存作答' : pending ? '正在儲存…' : '已存於本機短課紀錄'}</small>` :
+      `<b>哪個範圍讓你的跟注 EV 較高？</b><div class="coachActions">${Object.entries(labels).map(([k,v])=>btn('weight:pick-'+k,v,'secondary')).join('')}</div>`
+    const target = $('#weightRound')
+    target.innerHTML = `<section class="riverWorkshop weightClass rangeClass">
+      <b>河牌範圍 · A / B${q.retry?' · 重練':''}</b>
+      <div class="lessonCards"><div aria-label="手牌" class="cards mini">${cards(hole)}</div><div aria-label="公牌" class="cards mini">${cards(board)}</div></div>
+      <p>下注前 ${before-call} BB，對手下注 ${call} BB。只看跟棄，無抽水。</p>
+      ${row ? '' : table}
+      ${lesson}
+      <small>river-compare-1 · 假設範圍逐組枚舉，EV 顯示至 0.001 BB。只比較跟注，兩者都可能不如棄牌。GTO 未評分。</small>
+      ${btn('weight:ranges','範圍紀錄與重練','secondary wide')}${back}</section>`
+    modal.scrollTop = 0
+  }
+  return { model, make, record, render, usable, verify }
+})()

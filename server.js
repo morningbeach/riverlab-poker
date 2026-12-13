@@ -19,6 +19,7 @@ const files = {
   '/feedback.js': 'feedback.js',
   '/restore.js': 'restore.js',
   '/trainer.js': 'trainer.js',
+  '/range-lesson.js': 'range-lesson.js',
   '/weight.js': 'weight.js',
   '/ui.js': 'ui.js',
   '/storage.js': 'storage.js',
