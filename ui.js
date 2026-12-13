@@ -722,7 +722,7 @@ function displayFrame(i) {
 const blindFields = ['model', 'version', 'day', 'offset', 'id', 'index', 'at', 'hole', 'board', 'hero', 'opponent',
   'call', 'before', 'range', 'assumption', 'choice', 'retry', 'wins', 'ties', 'n', 'callEV', 'status', 'delayed', 'reviewOf', 'stage']
 function blindDateValid(r) {
-  if (r.version !== '1.3.10') return r.day === undefined && r.offset === undefined
+  if (!['1.3.10','1.3.11'].includes(r.version)) return r.day === undefined && r.offset === undefined
   if (!Number.isInteger(r.offset) || r.offset < -840 || r.offset > 720) return false
   return new Date(r.at - r.offset * 60000).toISOString().slice(0, 10) === r.day
 }
@@ -760,7 +760,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -1009,8 +1009,10 @@ async function refreshBlindHome() {
   if (!target || page !== 'coach') return
   const request = ++homeRequest
   const data = await readBlind()
-  if (request === homeRequest && target === $('#blindHome') && page === 'coach')
-    target.innerHTML = blindHomeCard(data)
+  if (request === homeRequest && target === $('#blindHome') && page === 'coach') {
+    target.innerHTML = blindHomeCard(data) + '<div id="weightNotice"></div>'
+    await WeightLesson.notice()
+  }
 }
 async function startHomeRiver(action) {
   const target = $('#blindHome')
@@ -1044,221 +1046,6 @@ function riverTransfer(spot, range, choice, callEV, fromHistory = false) {
     <p>位置與比例相同。新題設定 BTN 全下，雙方各 6 組牌，用 river-lp-1 求解。原牌的假設範圍與分數不會帶入模型。</p>
     <div class="coachActions">${btn('paired:guide', '逐手練 5 手', 'primary')}${btn('paired:test', '盲測 5 手', 'secondary')}</div></section>`
 }
-// A conditional exercise. Only the seven visible cards and the two amounts
-// can transfer from a real decision. No hidden cards or solver grades.
-const WeightLesson = (() => {
-  let spot, current, queue = [], writing = null
-  const fields = ['at','model','status','version','hole','board','before','call','weight','choice','retry','source','ev','equity','threshold','crossing','expected']
-  function analyze({ hole, board, before, call }) {
-    const pairs = Study.river(hole, board, ['AA','KK','QQ'], evaluate)
-    const ak = Study.river(hole, board, ['AKs','AKo'], evaluate)
-    return { before, call, pairs, ak }
-  }
-  function prepare({ hole, board, before, call }) {
-    spot = { hole: [...hole], board: [...board], before, call }
-  }
-  function fresh() {
-    const deck = Study.deck.slice()
-    const draw = () => deck.splice(Math.floor(Math.random() * deck.length), 1)[0]
-    const call = [2,3,4,6][Math.floor(Math.random() * 4)]
-    return { hole: [draw(), draw()], board: Array.from({ length: 5 }, draw), before: 4 + call, call }
-  }
-  function question(hand, source, retry = false, weight) {
-    const data = analyze(hand)
-    const { pairs, ak, before, call } = data
-    const calc = w => Study.riverWeight(pairs, ak, w, before, call)
-    const { crossing } = calc(0)
-    const pivot = crossing * 100
-    // Use both sides of an interior crossing. An exact tie and a range
-    // with no crossing are also valid exercises.
-    const options = crossing > 0 && crossing < 2 ?
-      [Math.ceil(pivot) - 1, Math.floor(pivot) + 1] : [25, 50, 100, 150]
-    weight ??= options[Math.floor(Math.random() * options.length)]
-    return { hand, source, retry, data, options, weight, result: calc(weight) }
-  }
-  // Use the last 30 distinct first boards. Reopening the same archived
-  // spot or changing its weight does not give the hand a second vote.
-  function recommend(first) {
-    const groups = new Map()
-    for (const r of first.slice(0, 30)) {
-      const ratio = r.call / (r.before - r.call)
-      if (!groups.has(ratio)) groups.set(ratio, [])
-      groups.get(ratio).push(r)
-    }
-    let pick
-    for (const [ratio, rows] of groups) {
-      const misses = rows.filter(r => r.expected !== r.choice)
-      if (misses.length < 2 || !rows.slice(0, 5).some(r => r.expected !== r.choice)) continue
-      if (!pick || misses.length > pick.misses || (misses.length === pick.misses && misses[0].at > pick.at)) {
-        const { before, call, at } = misses[0]
-        pick = { ratio, before, call, at, misses: misses.length, n: rows.length }
-      }
-    }
-    return pick
-  }
-  let journal = [], suggested
-  function newDeal(target) {
-    // Mix challenging boundaries with hands where counting alone suffices.
-    const focus = Math.random() < 0.75
-    let q
-    for (let i = 0; i < 24; i++) {
-      const hand = fresh()
-      if (target) {
-        hand.before = target.before
-        hand.call = target.call
-      }
-      q = question(hand, target ? 'target' : 'practice')
-      if (!focus || q.result.opposite != null) break
-    }
-    return q
-  }
-  async function history(filter, start = 0) {
-    const target = $('#weightRound')
-    if (!target) return
-    while (writing) await writing
-    let saved
-    try { saved = await answerJournal('riverlab-weight') }
-    catch { return toast('無法讀取短課紀錄，請重試。') }
-    if (!modal.open || target !== $('#weightRound')) return
-    const all = saved.concat(queue).reverse().filter(r => r?.model === 'river-weight-1' &&
-      Number.isSafeInteger(r.at) && Number.isInteger(r.weight) && r.weight >= 0 && r.weight <= 200 &&
-      Number.isFinite(r.before) && Number.isFinite(r.call) && r.before > r.call && r.call > 0 &&
-      ['call','fold','tie'].includes(r.choice) && ['call','fold','tie'].includes(r.expected) &&
-      Array.isArray(r.hole) && Array.isArray(r.board) && r.hole.length === 2 && r.board.length === 5 &&
-      [...r.hole,...r.board].every(c => Study.deck.includes(c)))
-    const first = all.filter(r => !r.retry)
-    const miss = first.filter(r => r.expected !== r.choice)
-    const unique = new Set()
-    suggested = recommend(first.slice().reverse().filter(r => {
-      // Keep only the earliest first answer for each exact spot.
-      const id = JSON.stringify([r.hole.slice().sort(), r.board.slice().sort(), r.before, r.call])
-      if (unique.has(id)) return false
-      unique.add(id)
-      return true
-    }).reverse())
-    const rows = filter === 'miss' ? miss : all
-    journal = rows.slice(start, start + 8)
-    current = null
-    target.innerHTML = `<section class="riverWorkshop weightClass">
-      <b>權重短課 · 共 ${all.length} 筆</b>
-      <p>初次作答 ${first.length} 筆，判斷不符 ${miss.length} 筆。重練及同牌換權重另計。只反映假設下的判斷，不能推論長期進步。</p>
-      ${suggested ? `<p>為什麼練這個尺度？最近 30 手不同題面中，面對約 ${+(suggested.ratio * 100).toFixed(2)}% 底池，${suggested.n} 手有 ${suggested.misses} 手判斷不符，最近五手同尺度仍有出現。</p>
-        ${btn('weight:target','同尺度換新牌 →','primary wide')}` : ''}
-      <div class="coachActions">${btn('weight:all','全部','secondary')}${btn('weight:miss','初答不符','secondary')}</div>
-      ${journal.map((r,i) => btn('weight:open-' + i,
-        '<span>' + esc(new Date(r.at).toLocaleDateString('zh-TW')) + ' · AK × ' + (r.weight/100).toFixed(2) +
-        (r.retry ? ' · 重練' : '') + '</span><span>' + (r.expected === r.choice ? '吻合' : '不符') + ' ›</span>', 'weightEntry')).join('') || '<p>尚無符合的作答。</p>'}
-      <div class="coachActions">
-      ${start ? btn('weight:' + filter + '-' + (start - 8), '上一頁','secondary') : ''}
-      ${start + 8 < rows.length ? btn('weight:' + filter + '-' + (start + 8), '下一頁','secondary') : ''}
-      ${btn('weight:next','練新題','primary')}</div>
-      ${btn('weight:export','匯出短課作答','secondary wide')}${back()}</section>`
-  }
-  function back() {
-    return $('.weightLab') ? btn('weight:back','回到原牌','secondary wide') : ''
-  }
-  function render() {
-    const target = $('#weightRound')
-    if (!target || !current) return
-    const { hand, source, data, weight, row } = current
-    const credit = g => g.wins + g.ties / 2
-    const { hole, board, before, call } = hand
-    const label = { fold: '棄牌', call: '跟注', tie: '等值' }
-    const count = g => `${g.n} 組，贏 ${g.wins}、平 ${g.ties}、輸 ${g.losses}`
-    const lesson = row ? `<b>${row.choice === row.expected ? '判斷吻合' : '再算一次'} · 你選了${label[row.choice]}</b>
-      <p>先扣除可見牌。QQ+ 有 ${count(data.pairs)}。AK 有 ${count(data.ak)}。平手算半勝。</p>
-      <p>設 AK 每組權重為 x。打平時，(${credit(data.pairs)} + ${credit(data.ak)}x) ÷ (${data.pairs.n} + ${data.ak.n}x) = ${call} ÷ (${before} + ${call})。</p>
-      ${weightOutput(data, weight)}
-      <div class="coachActions">${btn('weight:next','下一手 →','primary')}${btn('weight:other','同牌換權重','secondary')}${btn('weight:retry','原題重試','secondary')}</div>
-      <small id="weightSave" role="status">${current.review ? '回看已存作答' : queue.length ? '正在儲存…' : '已存於本機短課紀錄'}</small>` :
-      `<p>先數你能贏或平分的組合，再判斷跟注與棄牌哪個 EV 較高。</p>
-      <div class="coachActions">${Object.keys(label).map(k => btn('weight:' + k, label[k], 'secondary')).join('')}</div>`
-    target.innerHTML = `<section class="riverWorkshop weightClass">
-      <b>河牌權重 · ${source === 'table' ? '原牌變式' : source === 'target' ? '同尺度新題' : '模擬題'}${current.retry ? ' · 重練' : ''}</b>
-      <div class="cards mini">${cards(hole)}</div><div class="cards mini">${cards(board)}</div>
-      <p>下注前 ${before-call} BB，對手下注 ${call} BB。只考慮跟棄，無抽水。每組 QQ+ 權重為 1，每組 AK 權重為 <strong>${(weight/100).toFixed(2)}</strong>。</p>
-      ${lesson}
-      <small>river-weight-1 · 假設範圍逐組枚舉，EV 顯示至 0.001 BB。GTO 未評分，與盲練分開。</small>
-      ${btn('weight:all','短課紀錄與重練','secondary wide')}${back()}</section>`
-    target.scrollIntoView?.({ block: 'nearest' })
-  }
-  async function flush() {
-    if (writing) return writing
-    writing = (async () => {
-      try {
-        while (queue.length) {
-          await answerJournal('riverlab-weight', queue[0])
-          queue.shift()
-        }
-      } catch { /* Retain the entire unwritten suffix. */ }
-      finally { writing = null; storageStatus() }
-    })()
-    await writing
-    const note = $('#weightSave')
-    if (note) note.textContent = queue.length ? '未寫入，請補存或匯出。' : '已存於本機短課紀錄'
-  }
-  async function command(action) {
-    if (action === 'flush') return queue.length && flush()
-    if (action === 'export') {
-      while (writing) await writing
-      const pending = queue.slice()
-      let rows
-      try { rows = await answerJournal('riverlab-weight') }
-      catch {
-        if (!pending.length) return toast('無法讀取短課紀錄，請重試。')
-        return downloadHands('riverlab-weight-partial.json', pending.map(r => JSON.stringify(r, fields)))
-      }
-      return downloadHands('riverlab-weight.json', rows.concat(pending).map(r => JSON.stringify(r, fields)))
-    }
-    if (modal.open && $('#weightRound')) {
-      const [op, index] = action.split('-')
-      if (op === 'back') {
-        current = null
-        $('#weightRound').innerHTML = ''
-        return
-      }
-      if (op === 'all' || op === 'miss') return history(op, Number(index) || 0)
-      if (op === 'target' && suggested && !current) {
-        current = newDeal(suggested)
-        return render()
-      }
-      if (op === 'open' && journal[index]) {
-        const row = journal[index]
-        const { hole, board, before, call, weight } = row
-        current = question({hole, board, before, call}, row.source, row.retry, weight)
-        current.row = row
-        current.review = true
-        return render()
-      }
-    }
-    if (action === 'start') {
-      show('短課 · 權重與跟棄', '<div id="weightRound"></div>')
-      current = newDeal()
-    } else if (!modal.open || !$('#weightRound')) return
-    else if (action === 'table' && spot) {
-      const lab = $('.weightLab')
-      if (lab) lab.open = false
-      current = question(spot, 'table')
-    } else if ((!current || current.row) && action === 'next') current = newDeal()
-    else if (!current) return
-    else if (current.row && ['retry','other'].includes(action)) {
-      const { hand, source, options, weight } = current
-      current = question(hand, source, true, action === 'retry' ? weight : options.find(w => w !== weight))
-    } else if (!current.row && ['call','fold','tie'].includes(action)) {
-      const { hand, source, retry, weight, result } = current
-      const { ev, equity, threshold, crossing } = result
-      current.row = { ...hand, source, retry, weight, choice: action, at: Date.now(),
-        model: 'river-weight-1', version: riverlabVersion, status: 'unscored',
-        ev, equity, threshold, crossing, expected: ev === 0 ? 'tie' : ev > 0 ? 'call' : 'fold' }
-      queue.push(current.row)
-      render()
-      return flush()
-    } else return
-    render()
-  }
-  return { command, prepare, question, pending: () => queue.length }
-})()
-
 function weightOutput({ pairs, ak, before, call }, weight) {
   const { equity, ev, crossing, opposite, threshold } = Study.riverWeight(pairs, ak, weight, before, call)
   const pct = n => (n * 100).toFixed(2) + '%'
@@ -1273,6 +1060,41 @@ function weightOutput({ pairs, ak, before, call }, weight) {
     <p>權益 = (${credit(pairs)} + ${multiple(weight)} × ${credit(ak)}) ÷ (${pairs.n} + ${multiple(weight)} × ${ak.n}) = ${pct(equity)}。跟注門檻 ${pct(threshold)}。</p>
     <p>跟注 EV = 權益 × ${before + call} − ${call} = <strong>${money(ev)} BB</strong>，棄牌 EV 0。</p>
     <p>${crossing == null ? '' : '打平權重約 ' + crossing.toFixed(3) + ' 倍。'}${contrast}</p>`
+}
+function rangeCompare(spot) {
+  const { hole, board, before, call } = spot
+  const select = (side,k,value) =>
+    `<select aria-label="範圍 ${side} 的 ${k} 權重" data-side="${side}">${[0,25,50,75,100,150,200].map(w =>
+      `<option value="${w}" ${w === value ? 'selected' : ''}>${w/100}</option>`).join('')}</select>`
+  const left = [100,100,100,0,0], right = [100,100,100,100,100]
+  const result = Study.compareRiver(spot,left,right,evaluate)
+  return `<details class="rangeCompare" data-spot="${esc(JSON.stringify({hole,board,before,call}))}">
+    <summary>比較兩種下注範圍 A / B</summary>
+    <p>每組合法牌的相對權重，0 代表排除。預設 A 為 QQ+，B 加上 AK。兩邊都可調整。</p>
+    <div class="rangePair"><b>組合 · 阻擋前 → 後</b><b>A</b><b>B</b>
+    ${result.rows.map((g,i) => `<span>${g.k} · ${g.original} → ${g.n}<small>勝 ${g.win} 平 ${g.tie} 負 ${g.loss}</small></span>
+      ${select('A',g.k,left[i])}${select('B',g.k,right[i])}`).join('')}</div>
+    <div class="rangeResult" aria-live="polite">${rangeResult(result)}</div>
+    <small>river-compare-1 · 排除可見牌，逐組枚舉，平手算半勝。無抽水，只比較跟棄。EV 最多顯示三位小數。原牌 GTO 未評分，不寫入成績。</small>
+  </details>`
+}
+function rangeResult({ left, right, delta, rows }) {
+  if (!left || !right) return '<p>請讓 A 和 B 各至少有一組未被阻擋的牌具有正權重。暫不比較。</p>'
+  const bb = n => Math.abs(n) < 1e-10 ? '0' : Math.abs(n) < 0.001 ?
+    (n < 0 ? '−' : '+') + '不足 0.001' : signed(+n.toFixed(3))
+  const side = (name,s) => `<p>${name} · 權益 ${(s.equity*100).toFixed(2)}% · 跟注 EV ${bb(s.ev)} BB · ${s.ev === 0 ? '等值' : s.ev > 0 ? '跟注較高' : '棄牌較高'}</p>`
+  const largest = Math.max(...rows.map(g => Math.abs(g.delta)))
+  const names = rows.filter(g => Math.abs(Math.abs(g.delta)-largest)<1e-10).map(g=>g.k)
+  return `${side('A',left)}${side('B',right)}
+    <p><strong>跟注 EV 差值 B − A = ${bb(delta)} BB</strong></p>
+    <p>${largest < 1e-10 ? '各類貢獻均為零。' : '絕對貢獻最大的是 ' + names.join('、') + '。'}各類佔比變化 × 該類跟注 EV，合計為差值。</p>
+    <p>${rows.map(g=>g.k+' '+bb(g.delta)).join(' · ')} BB</p>`
+}
+function updateRangeCompare(select) {
+  const lab = select.closest('.rangeCompare')
+  const weights = side => [...lab.querySelectorAll('[data-side="'+side+'"]')].map(el=>Number(el.value))
+  lab.querySelector('.rangeResult').innerHTML =
+    rangeResult(Study.compareRiver(JSON.parse(lab.dataset.spot),weights('A'),weights('B'),evaluate))
 }
 function weightLab({ hole, board, before, call }, range) {
   WeightLesson.prepare({ hole, board, before, call })
@@ -1350,7 +1172,7 @@ function riverWorkshop(index, range, choice) {
     ${run && answer ? `<b class="green">${feedback}</b><span>${original ? '首答 · ' + (original.choice === 'call' ? '跟注' : '棄牌') : '原牌動作 · ' + esc(reviewing.log[index].label)}　GTO 未評分</span>${next}<small id="blindSaved" role="status">儲存中…</small>` : ''}
     ${answer ? results + (original ? '' : btn(run ? cmd + '-' + (1 - range) : cmd, '換範圍再試', 'secondary wide')) : options + moves}
     <p>原牌 GTO 未評分。這裡只比較跟注與棄牌，不考慮加注。對手範圍是假設，扣除可見牌後逐組等權枚舉，EV 用完整權益計算。試算不計入成績。</p>
-    ${answer ? weightLab(spot, range) : ''}
+    ${answer ? weightLab(spot, range) + rangeCompare(spot) : ''}
     ${transfer}
     ${original || (run && !answer) ? '' : btn('retry:' + index, '從原決策重打', 'secondary wide') +
       btn('summary', run ? '看原牌覆盤' : '回到覆盤', 'secondary wide')}
@@ -1792,6 +1614,8 @@ document.addEventListener('input', (e) => {
     setRaise(+e.target.value, e.target.id === 'slider')
 })
 document.addEventListener('change', (e) => {
+  if (e.target.matches?.('.rangeCompare select')) return updateRangeCompare(e.target)
+  if (e.target.id === 'weightFile') return WeightLesson.previewFile(e.target)
   if (e.target.id === 'blindFile') return showBlindCheck(e.target)
   if (e.target.id === 'previewFile') return showPreview(e.target)
   if (e.target.id === 'amount') setRaise(+e.target.value)

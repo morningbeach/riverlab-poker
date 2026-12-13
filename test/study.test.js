@@ -136,3 +136,30 @@ test('weighted river accounts for dead AK combinations and board ties', () => {
   assert.equal(S.riverWeight(...tied, 37, 6, 2).equity, 0.5)
   assert.equal(S.riverWeight(...tied, 37, 6, 2).opposite, undefined)
 })
+
+test('river range comparison normalizes legal combinations and attributes EV differences', () => {
+  const spot = { hole:['Ts','Th'], board:['2h','4d','6c','8s','9d'], before:6, call:2 }
+  const a = [100,100,100,0,0], b = [100,100,100,100,100]
+  const r = S.compareRiver(spot,a,b,E.evaluate)
+  assert.equal(r.left.ev,-2)
+  close(r.right.ev,8*16/34-2)
+  close(r.delta,r.rows.reduce((s,g)=>s+g.delta,0))
+  assert.equal(r.rows.at(-1).n,12)
+  const scaled = S.compareRiver(spot,b,b.map(()=>25),E.evaluate)
+  assert.ok(scaled.rows.every(g=>g.delta===0))
+  const empty = S.compareRiver(spot,a,b.map(()=>0),E.evaluate)
+  assert.equal(empty.right,null)
+  assert.equal(empty.delta,null)
+  assert.throws(()=>S.compareRiver(spot,a,[1,2,3,-1,5],E.evaluate))
+})
+test('river comparison excludes blocked hands and splits ties', () => {
+  const a = [100,100,100,0,0], b = [0,0,0,50,200]
+  const spot = { hole:['Ac','Kd'],board:['Ts','Js','Qs','Ks','As'],before:6,call:2 }
+  const result = S.compareRiver(spot,a,b,E.evaluate)
+  assert.deepEqual(result.rows.map(g=>g.n),[1,1,3,1,3])
+  assert.equal(result.right.equity,0.5)
+  assert.equal(result.delta,0)
+  close(result.rows.reduce((s,g)=>s+g.delta,0),0)
+  const empty = S.compareRiver({...spot,hole:['Ac','Ah'],board:['As','Ad','Qs','Ks','2c']},a,b,E.evaluate)
+  assert.equal(empty.right,null)
+})

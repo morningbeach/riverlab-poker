@@ -565,40 +565,47 @@ const BlindImport = (() => {
     return plan
   }
   function commit(plan) {
-    return new Promise((resolve, reject) => {
-      if (!plan?.count || plan.issue || blindQueue.length || blindWriting) return reject(Error('Not ready'))
-      const req = indexedDB.open('riverlab-blind', 1)
-      let blocked = false
-      req.onblocked = req.onerror = () => { blocked = true; reject(Error('Unavailable')) }
-      req.onupgradeneeded = () => req.transaction.abort()
-      req.onsuccess = () => {
-        const db = req.result
-        try {
-          if (blocked) return
-          const tx = db.transaction('answers', 'readwrite')
-          tx.onabort = () => reject(Error('Stale or aborted'))
-          tx.oncomplete = () => resolve()
-          const store = tx.objectStore('answers')
-          const keys = store.getAllKeys(), all = store.getAll()
-          all.onsuccess = () => {
-            try {
-              if (blindQueue.length || blindWriting || JSON.stringify(all.result) !== plan.snapshot)
-                return tx.abort()
-              if (plan.additions) {
-                for (const r of plan.additions) store.add({ ...r, importBatch: plan.batch })
-              } else {
-                all.result.forEach((r,i) => {
-                  if (r.importBatch === plan.batch) store.delete(keys.result[i])
-                })
-              }
-            } catch (error) {
-              // An earlier request may already have aborted the transaction.
-              try { tx.abort() } catch { reject(error) }
-            }
-          }
-        } catch (e) { reject(e) } finally { db.close() }
+    if (!plan?.count || plan.issue || blindQueue.length || blindWriting) return Promise.reject(Error('Not ready'))
+    return changeAnswers('riverlab-blind', (rows, keys, store) => {
+      if (blindQueue.length || blindWriting || JSON.stringify(rows) !== plan.snapshot)
+        throw Error('Stale')
+      if (plan.additions) {
+        for (const r of plan.additions) store.add({ ...r, importBatch: plan.batch })
+      } else {
+        rows.forEach((r,i) => {
+          if (r.importBatch === plan.batch) store.delete(keys[i])
+        })
       }
     })
   }
   return { preview, commit }
 })()
+
+// Check the same snapshot that will be mutated. No await inside the transaction.
+function changeAnswers(name, update) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(name, 1)
+    let blocked = false
+    req.onblocked = req.onerror = () => { blocked = true; reject(Error('Unavailable')) }
+    req.onupgradeneeded = () => req.transaction.abort()
+    req.onsuccess = () => {
+      const db = req.result
+      try {
+        if (blocked) return
+        const tx = db.transaction('answers', 'readwrite')
+        tx.onabort = () => reject(Error('Stale or aborted'))
+        tx.oncomplete = () => resolve()
+        const store = tx.objectStore('answers')
+        const keys = store.getAllKeys(), all = store.getAll()
+        all.onsuccess = () => {
+          try {
+            update(all.result, keys.result, store)
+          } catch (error) {
+            // An earlier request may already have aborted the transaction.
+            try { tx.abort() } catch { reject(error) }
+          }
+        }
+      } catch (e) { reject(e) } finally { db.close() }
+    }
+  })
+}

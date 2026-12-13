@@ -237,6 +237,33 @@ const Study = (() => {
     let n = wins + ties + losses
     return { n, wins, ties, losses, groups, equity: n ? (wins + 0.5 * ties) / n : null }
   }
+  // river-compare-1. Each contribution uses the CHANGE in the normalized
+  // share of a class times its call EV. Rescaling a whole range cancels out.
+  const riverClasses = ['AA','KK','QQ','AKs','AKo']
+  function compareRiver({hole,board,before,call}, a, b, score) {
+    const total = before + call
+    if (!Number.isFinite(total) || !(before > call && call > 0)) throw Error('底池金額無效')
+    const { groups } = river(hole, board, riverClasses, score)
+    const rows = riverClasses.map(k => {
+      const {win,tie,loss} = groups.find(g => g.k === k) || {win:0,tie:0,loss:0}
+      const n = win + tie + loss
+      return { k, win, tie, loss, n, original:combos[k].length,
+        net:(win + tie/2)*total - n*call }
+    })
+    function calculate(weights) {
+      if (!Array.isArray(weights) || weights.length !== rows.length ||
+          !weights.every(w => Number.isInteger(w) && w >= 0 && w <= 200))
+        throw Error('權重超出範圍')
+      const sum = field => rows.reduce((v,g,i) => v + weights[i]*g[field],0)
+      const units = sum('n')
+      if (!units) return null
+      return { units, equity:(sum('win') + sum('tie')/2)/units, ev:sum('net')/units }
+    }
+    const left = calculate(a), right = calculate(b)
+    for (const [i,g] of rows.entries())
+      g.delta = left && right ? g.net * (b[i]/right.units - a[i]/left.units) : null
+    return { left, right, rows, delta:left && right ? right.ev - left.ev : null }
+  }
   // river-weight-1. Integer hundredths keep comparisons exact for half-BB amounts.
   function riverWeight(pairs, ak, weight, before, call) {
     if (!Number.isInteger(weight) || weight < 0 || weight > 200 ||
@@ -319,6 +346,7 @@ const Study = (() => {
     diagnose,
     river,
     riverWeight,
+    compareRiver,
     icm,
     bubble,
     pct,

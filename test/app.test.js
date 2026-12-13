@@ -680,7 +680,7 @@ function drillDB(abort = false) {
       const entries = journals[name]
       if (!entries) return general.open(name, version)
       assert.equal(version, 1)
-      let cancelled = false, staged, batch
+      let cancelled = false, staged, batch, serial = 0
       const tx = {
         abort() { cancelled = true },
         objectStore() {
@@ -711,7 +711,7 @@ function drillDB(abort = false) {
             add(r, key) {
               if (batch) {
                 if (failPut) cancelled = true
-                batch.set(batch.size + 1, structuredClone(r))
+                batch.set(entries.length + (++serial), structuredClone(r))
                 return
               }
               if (key !== undefined && entries.some((row, i) => keyOf(row, i) === key))
@@ -3273,4 +3273,140 @@ test('weight recommendation excludes repeats, requires a recent miss and transfe
   for (const c of ['9c','9h','5d','5c','5s']) add(c, {choice:'fold'})
   await ui.send('weight:all')
   assert.doesNotMatch(ui.round(), /weight:target/)
+})
+
+async function weightMisses(ui, time) {
+  await ui.send('weight:start')
+  for (const [i, card] of ['9d','9c'].entries()) {
+    ui.setTime(time + i)
+    ui.weight.prepare({ hole: ['Ts','Th'], board:['2h','4d','6c','8s',card], before:6, call:2 })
+    await ui.send('weight:table')
+    await ui.send('weight:tie')
+  }
+  await ui.send('weight:all')
+}
+test('weight quiz resumes on another day, rejects stale tabs, and hides all five until commit', async () => {
+  const db = drillDB(), ui = app(new Map(), db)
+  const today = +new Date(2026,5,7,12)
+  await weightMisses(ui, today)
+  assert.match(ui.round(), /同尺度盲測 5 手/)
+  await ui.send('weight:blind')
+  assert.doesNotMatch(ui.round(), /權益|算式|判斷不符|吻合|打平|EV/)
+  const other = app(new Map(), db)
+  other.setTime(today + 100)
+  await other.send('weight:blind')
+  await Promise.all([ui.send('weight:q-0-fold'),ui.send('weight:q-0-call')])
+  await other.send('weight:q-0-call')
+  assert.match(other.round(), /未寫入/)
+  assert.equal(db.weights.at(-1).answers.length, 1)
+  assert.equal((await ui.download('weight:export')).length, 2)
+  await ui.send('close')
+  const next = app(new Map(), db)
+  next.setTime(today+86400000)
+  await next.send('weight:blind')
+  assert.match(next.round(), /2 \/ 5/)
+  for (let i = 1; i < 4; i++) {
+    await next.send('weight:q-'+i+'-call')
+    assert.doesNotMatch(next.round(), /權益|吻合|打平|EV/)
+  }
+  db.failImport(true)
+  await next.send('weight:q-4-fold')
+  assert.equal(db.weights.length, 3)
+  assert.equal(db.weights.at(-1).answers.length, 4)
+  db.failImport(false)
+  await next.send('weight:q-4-fold')
+  assert.match(next.round(), /同日盲測 · 本組吻合/)
+  const entries = db.weights.filter(r=>r.quiz)
+  assert.equal(new Set(entries.map(r=>r.board.slice().sort().join())).size,5)
+  assert.ok(entries.every(r=>r.before===6 && r.call===2 && r.status==='unscored'))
+  await next.send('weight:all')
+  assert.match(next.round(), /初次作答 2 筆/)
+  assert.match(next.round(), /隔日驗收/)
+  await next.send('weight:blind')
+  for (let i=0;i<5;i++) await next.send('weight:q-'+i+'-tie')
+  assert.match(next.round(), /跨日盲測 · 本組吻合/)
+  await next.send('weight:open-0')
+  assert.match(next.round(), /回看已存作答/)
+  await next.send('weight:following')
+  assert.match(next.round(), /盲測解析 2 \/ 5/)
+  await next.send('weight:report')
+  assert.match(next.round(), /跨日盲測 · 本組吻合/)
+  await next.send('weight:open-0')
+  await next.send('weight:retry')
+  await next.send('weight:fold')
+  assert.equal(db.weights.at(-1).retry,true)
+  assert.equal(db.weights.at(-1).parent,db.weights.at(-6).id)
+  await next.send('weight:all')
+  assert.doesNotMatch(next.round(), /隔日驗收/)
+  assert.equal(db.blind.length+db.entries.length,0)
+})
+
+test('weight backup validates five-question sources and scores, atomically merges and protects later retries', async () => {
+  const src = app(new Map(),drillDB())
+  const at = Date.now() - 86400000
+  await weightMisses(src,at)
+  src.setTime(at+100)
+  await src.send('weight:blind')
+  await src.send('weight:q-0-fold')
+  const active = await src.download('weight:backup')
+  assert.equal(active.total, 2)
+  assert.equal(active.excludedActive, true)
+  for (let i=1;i<5;i++) await src.send('weight:q-'+i+'-call')
+  await src.send('weight:open-0')
+  await src.send('weight:retry')
+  await src.send('weight:call')
+  const file = await src.download('weight:backup')
+  assert.equal(file.total,8)
+  assert.equal(file.excludedActive,false)
+  const db = drillDB(), dest = app(new Map(),db)
+  const { inspect, commit, undoPreview } = dest.weight
+  for (const bad of [{total:7},{complete:false},{schemaVersion:3},{pending:10},{model:'unknown'}])
+    await assert.rejects(inspect({...file,...bad}))
+  for (const patch of [{ev:999}, {crossing:1}, {parent:'oops'}, {weight:-2}, {source:'invalid'},
+    {day:'2021-01-01'}, {hole:['Ts','Ts']}, {hidden:'private'}]) {
+    const corrupted = structuredClone(file)
+    Object.assign(corrupted.rows.at(-1),patch)
+    assert.ok((await inspect(corrupted)).issue)
+  }
+  assert.match((await inspect(file.rows.slice(0,6))).issue,/盲測/)
+  assert.match((await inspect(file.rows.slice(2))).issue,/初答/)
+  assert.match((await inspect([file.rows.at(-1)])).issue,/來源/)
+  const plan = await inspect(file)
+  assert.equal(plan.issue,'')
+  db.failImport(true)
+  await assert.rejects(commit(plan))
+  assert.equal(db.weights.length,0)
+  db.failImport(false)
+  await commit(plan)
+  await assert.rejects(commit(plan))
+  assert.equal((await inspect(file)).duplicate,8)
+  const reloaded = app(new Map(),db)
+  assert.deepEqual(await reloaded.download('weight:backup'),file)
+  await commit(undoPreview(db.weights))
+  assert.equal(db.weights.length,0)
+  await commit(await inspect(file))
+  await reloaded.send('weight:start')
+  await reloaded.send('weight:exams')
+  await reloaded.send('weight:open-0')
+  await reloaded.send('weight:retry')
+  await reloaded.send('weight:fold')
+  const undo = undoPreview(db.weights)
+  assert.match(undo.issue,/來源/)
+  await assert.rejects(commit(undo))
+  assert.equal(db.weights.length,9)
+})
+test('legacy weight rows require unambiguous source and cancellation is read-only', async () => {
+  const ui = app(new Map(), drillDB())
+  await weightMisses(ui,Date.now()-5000)
+  const [r] = await ui.download('weight:export')
+  for (const k of ['id','day','offset']) delete r[k]
+  r.version='1.3.10'
+  const retry = {...r, retry:true, at:r.at+2}
+  const target = app(new Map(),drillDB())
+  const plan = await target.weight.inspect([r,retry])
+  assert.ok(plan.legacy && !plan.issue)
+  assert.match((await target.weight.inspect([r,{...r,at:r.at+1},retry])).issue,/唯一來源/)
+  let active=true
+  assert.equal(await target.weight.inspect(Array(200).fill(r),()=>active,()=>{ active=false }),null)
+  assert.equal((await ui.download('weight:export')).length,2)
 })

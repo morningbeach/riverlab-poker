@@ -122,6 +122,15 @@
       await dispatch('workshop:11-1-call')
       requireCount('.riverWorkshop section', 2)
       fits('河牌反例')
+      const compare = document.querySelector('.rangeCompare')
+      compare.open = true
+      requireCount('.rangePair select', 10)
+      fits('範圍對照')
+      const controls = compare.querySelectorAll('[data-side="B"]')
+      controls.forEach(input => { input.value = '0' })
+      updateRangeCompare(controls[0])
+      if (!compare.textContent.includes('暫不比較')) throw Error('空範圍不應給出建議')
+      compare.open = false
       await dispatch('weight:table')
       requireCount('[data-do="weight:tie"]', 1)
       requireCount('[data-do="weight:next"]', 0)
