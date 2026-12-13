@@ -349,26 +349,106 @@ function handStamp(t) {
   return source + ' · ' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
 }
 const recordRow = (t, i, archived = false) =>
-  `<div class="entry">${archived ? '' : btn('mark:' + i, icon('book'), 'square ' + (t.star ? 'marked' : ''), '標記')}${btn((archived ? 'archived:' : 'record:') + i, `<span>桌 ${pad(t.id + 1)} · #${t.num}<small class="handStamp">${handStamp(t)}</small></span><span class="cards mini">${cards(t.p[0].hole)}</span><strong>${pos(t, 0)}</strong><span class="cards mini community">${cards(t.board)}</span><span class="grow"></span><b class="${t.net >= 0 ? 'green' : 'red'}">${signed(t.net)} BB</b>${icon('chev')}`, 'row')}</div>`
+  `<div class="entry">${archived ? '' : btn('mark:' + i, icon('book'), 'square ' + (t.star ? 'marked' : ''), '標記')}${btn((archived ? 'archived:' : 'record:') + i, `<span>桌 ${pad(t.id + 1)} · #${t.num}<small class="handStamp">${handStamp(t)}${archived && t.depth ? ' · ' + Number(t.depth) + ' BB' : ''}</small></span><span class="cards mini">${cards(t.p[0].hole)}</span><strong>${pos(t, 0)}</strong><span class="cards mini community">${cards(t.board)}</span><span class="grow"></span><b class="${t.net >= 0 ? 'green' : 'red'}">${signed(t.net)} BB</b>${icon('chev')}`, 'row')}</div>`
 let archiveView = null, archiveRequest = 0, recentOffset = 0
-const archiveFilters = {
-  all: '全部', random: '隨機', exercise: '指定情境', retry: '重打',
-  ...Object.fromEntries(positions.map((p) => [p, p])),
+const archiveSources = { random: '隨機', exercise: '指定情境', retry: '重打' }
+const archiveDepths = [20, 40, 50, 100, 150, 200]
+function localDay(date) {
+  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
 }
-function archiveQuery(filter, offset, serialize) {
-  const field = filter === 'all' ? undefined : positions.includes(filter) ? 'position' : 'source'
-  return readArchive(offset, field, field ? filter : undefined, serialize)
+function archiveControls({ criteria: c, total, analyze }) {
+  const select = (name, label, options, value) =>
+    `<label>${label}<select id="archive${name}"><option value="">全部</option>${
+      Object.entries(options).map(([k, text]) =>
+        `<option value="${k}"${k === String(value) ? ' selected' : ''}>${text}</option>`
+      ).join('')
+    }</select></label>`
+  const options = (items, suffix = '') => Object.fromEntries(items.map(x => [x, x + suffix]))
+  const date = (name, label, value) =>
+    `<label>${label}<input type="date" id="archive${name}" value="${esc(value || '')}" min="0001-01-01" max="9999-12-31"></label>`
+  const active = Object.values(c).some(x => x !== null && x !== undefined && x !== '')
+  return `<div class="archiveQuery panel">
+    <div class="archiveFields">
+      ${select('Source', '牌局來源', archiveSources, c.source)}
+      ${select('Position', '我的位置', options(positions), c.position)}
+      ${select('Depth', '起始籌碼', options(archiveDepths, ' BB'), c.depth)}
+      ${select('Street', '我的決策街次', streets, c.street)}
+      ${date('From', '完成日期起', c.from)}${date('To', '完成日期迄', c.to)}
+    </div>
+    <div class="archiveCommands">
+      ${btn('archiveDays:7', '近 7 天')}${btn('archiveDays:30', '近 30 天')}
+      <div class="grow"></div>${btn('library:all', '清除條件')}${btn('archiveApply', '套用篩選', 'primary')}
+    </div>
+    <div id="archiveMessage" role="status" hidden></div>
+  </div>
+  <div class="handTools archiveResults">
+    <strong>${active ? '符合條件' : '全部封存'} · ${total} 手</strong><div class="grow"></div>
+    ${btn('archiveAnalyze', icon('chart', 16) + (analyze ? '收起分析' : '位置分析'), 'secondary', '', `aria-expanded="${analyze}" ${total ? '' : 'disabled'}`)}
+    ${btn('exportArchive', '匯出 ' + total + ' 手', 'secondary', '', total ? '' : 'disabled')}
+  </div>`
 }
-async function openArchive(filter, offset = 0) {
+function archiveReport({ stats, criteria, total }) {
+  if (!stats || !total) return ''
+  const street = streets[criteria.street] || '全部街次'
+  let decisions = 0
+  const rows = positions.map(p => {
+    const { hands, counts } = stats[p]
+    if (!hands) return ''
+    const n = counts.reduce((a, b) => a + b, 0)
+    decisions += n
+    return `<tr><th scope="row">${p}<small>${hands} 手</small></th><td>${n}</td>${counts.map(count =>
+      `<td>${n ? Study.pct(count / n) + '<small>' + count + ' 次</small>' : '—'}</td>`
+    ).join('')}</tr>`
+  }).join('')
+  return `<section class="panel streetStats archiveReport">
+    <div class="studyHeading">位置分析<small>${street} · ${total} 手 · ${decisions} 次決策</small></div>
+    <table aria-label="所有符合條件的手牌依位置統計"><thead><tr>
+      <th>位置</th><th>決策</th><th>棄牌</th><th>過牌</th><th>跟注</th><th>下注或加注</th>
+    </tr></thead><tbody>${rows}</tbody></table>
+    <p>涵蓋符合條件的所有頁。比例以各位置的親自決策次數為分母，同一手可能決策多次。排除預設行動和重打前的歷史動作。樣本少時請先回看手牌。</p>
+  </section>`
+}
+function archiveSelection(days) {
+  const source = $('#archiveSource').value || ''
+  const position = $('#archivePosition').value || ''
+  const depth = $('#archiveDepth').value
+  const street = $('#archiveStreet').value
+  const from = $('#archiveFrom'), to = $('#archiveTo')
+  if (days) {
+    const now = new Date()
+    to.value = localDay(now)
+    now.setDate(now.getDate() - days + 1)
+    from.value = localDay(now)
+  }
+  if ([from, to].some(el => el.validity && !el.validity.valid) ||
+    (from.value && to.value && from.value > to.value)) {
+    archiveMessage('請檢查日期，起日不得晚於迄日。下方保留上次查詢結果。')
+    return
+  }
+  return openArchive({
+    source, position, depth: depth ? Number(depth) : null,
+    street: street === '' || street == null ? null : Number(street),
+    from: from.value || '', to: to.value || '',
+  }, 0, archiveView?.analyze)
+}
+function archiveMessage(message) {
+  const status = $('#archiveMessage')
+  if (!status) return
+  status.textContent = message
+  status.hidden = false
+  document.querySelectorAll('.handLibrary [data-do="exportArchive"], .handLibrary [data-do="archiveAnalyze"], .handLibrary [data-do^="handPage:"]').forEach(b => { b.disabled = true })
+}
+async function openArchive(criteria, offset = 0, analyze = false) {
   const request = ++archiveRequest
   archiveView = { loading: true }
   render()
   window.scrollTo(0, 0)
   try {
     while (syncing) await syncing
-    const data = await archiveQuery(filter, offset)
     if (request !== archiveRequest || page !== 'history') return
-    archiveView = { filter, offset, ...data }
+    const data = await queryArchive(criteria, offset, undefined, analyze)
+    if (request !== archiveRequest || page !== 'history') return
+    archiveView = { criteria, offset, analyze, ...data }
   } catch {
     if (request !== archiveRequest || page !== 'history') return
     archiveView = { failed: true }
@@ -395,14 +475,11 @@ function historyPage() {
     <span aria-live="polite">${total ? offset + 1 : 0}–${offset + rows.length} / ${total} 手</span>
     ${move(Math.min(last, offset + archiveSize), '下一頁')}</div>`
   const tools = full
-    ? `<div class="handFilters">${Object.entries(archiveFilters).map(([k, label]) =>
-        btn('library:' + k, label, full.filter === k ? 'primary' : '', '', 'aria-pressed="' + (full.filter === k) + '"')
-      ).join('')}</div><div class="handTools"><span>本機已封存</span>
-      ${btn('exportArchive', '匯出' + archiveFilters[full.filter] + ' ' + total + ' 手', 'secondary', '', total ? '' : 'disabled')}</div>`
+    ? archiveControls(full) + archiveReport(full)
     : `<div class="handTools">${btn('filter', onlyStar ? '顯示全部' : '只看標記', 'secondary')}${btn('export', '匯出近期 JSON', 'secondary')}</div>`
   return section(`${tools}${pager}<div class="panel">${rows.join('') || '<p>尚無符合的紀錄。</p>'}</div>
     ${rows.length > 8 ? pager : ''}
-    <p>${full ? '依完成時間排序。僅含成功封存的牌局，清除網站資料前請匯出。' : '近期匯出包含最近 500 手，不受標記篩選影響。'}
+    <p>${full ? '依完成時間排序，日期以裝置當地時間為準。只列成功封存的牌局，匯出包含所有符合條件的完整手牌摘要。' : '近期匯出包含最近 500 手，不受標記篩選影響。'}
     點選手牌可重播或重打。一般牌桌缺少匹配基準，GTO 未評分。</p>`)
 }
 
@@ -443,9 +520,7 @@ function streetStats(playerHands) {
   for (const actions of playerHands) {
     for (const a of actions) {
       if (!Number.isInteger(a.street) || !counts[a.street]) continue
-      const index = a.action === 'call' && a.amount === 0
-        ? 1
-        : ['fold', 'check', 'call', 'raise'].indexOf(a.action)
+      const index = archiveActionIndex(a)
       if (index < 0) continue
       counts[a.street][index]++
       n++
@@ -667,7 +742,7 @@ async function dispatch(cmd, element) {
     case 'nav':
       Trainer.pause()
       if (key === 'street') {
-        Trainer = arg === 'push' ? pushTrainer : riverTrainer
+        Trainer = arg === 'push' ? pushTrainer : arg === 'turn' ? turnTrainer : riverTrainer
         arg = 'drill'
       }
       archiveRequest++
@@ -677,9 +752,11 @@ async function dispatch(cmd, element) {
       if (
         typeof history !== 'undefined' &&
         location.protocol !== 'file:' &&
-        (!location.hash || ['#drill', '#push'].includes(location.hash))
+        (!location.hash || ['#drill', '#push', '#turn', '#archive'].includes(location.hash))
       ) {
-        const hash = arg === 'drill' ? (Trainer === pushTrainer ? '#push' : '#drill') : ''
+        const hash = arg === 'drill'
+          ? (Trainer === pushTrainer ? '#push' : Trainer === turnTrainer ? '#turn' : '#drill')
+          : ''
         if (hash !== location.hash)
           history.replaceState(null, '', location.pathname + (location.search || '') + hash)
       }
@@ -789,23 +866,35 @@ async function dispatch(cmd, element) {
       recentOffset = 0
       break
     case 'library':
-      return openArchive(arg)
+      if (positions.includes(arg)) return openArchive({ position: arg })
+      return openArchive(Object.keys(archiveSources).includes(arg) ? { source: arg } : {})
+    case 'archiveDays':
+      return archiveSelection(i)
+    case 'archiveApply':
+      return archiveSelection()
+    case 'archiveAnalyze':
+      if (!archiveView?.rows) return
+      if (!archiveView.analyze) return openArchive(archiveView.criteria, archiveView.offset, true)
+      archiveView.stats = null
+      archiveView.analyze = false
+      break
     case 'archived':
       return review(archiveView.rows[i])
     case 'handPage':
-      if (archiveView) return openArchive(archiveView.filter, i)
+      if (archiveView) return openArchive(archiveView.criteria, i, archiveView.analyze)
       recentOffset = i
       window.scrollTo(0, 0)
       break
     case 'exportArchive': {
       const view = archiveView
       try {
-        const result = await archiveQuery(view.filter, 0, (t, session) =>
+        const result = await queryArchive(view.criteria, 0, (t, session) =>
           JSON.stringify(publicHand(t, session)),
         )
         if (result.rows.length !== result.total || result.total !== view.total)
           throw Error('Archive changed')
-        downloadHands('riverlab-' + view.filter + '.json', result.rows)
+        if (view !== archiveView) return
+        downloadHands('riverlab-' + (view.criteria.source || view.criteria.position || 'archive') + '.json', result.rows)
       } catch {
         toast('封存資料變動或讀取失敗，請重新開啟完整紀錄後再匯出。')
       }
@@ -859,7 +948,7 @@ async function dispatch(cmd, element) {
 }
 function archive(t) {
   t.completedAt = Date.now()
-  t.version = '1.3.0'
+  t.version = '1.3.1'
   t.evaluator = 'best5-v2'
   records.unshift(t)
   records.length = Math.min(500, records.length)
@@ -877,6 +966,9 @@ function setRaise(n, replace = true, el) {
     .forEach((b) => b.classList.toggle('on', b === el && b.dataset.do.startsWith('size')))
 }
 document.addEventListener('input', (e) => {
+  if (page === 'history' && e.target.id?.startsWith('archive')) {
+    archiveMessage('條件已變更。請按「套用篩選」更新下方結果。')
+  }
   if (['amount', 'slider'].includes(e.target.id))
     setRaise(+e.target.value, e.target.id === 'slider')
 })
@@ -898,6 +990,7 @@ document.addEventListener('keydown', (e) => {
     !e.altKey &&
     !['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)
   ) {
+    if (e.key === ' ' && ['SUMMARY', 'BUTTON'].includes(e.target.tagName)) return
     const action = { 1: 'dr.answer:0', 2: 'dr.answer:1', ' ': 'dr.next' }[e.key]
     if (action) {
       e.preventDefault()
@@ -926,7 +1019,11 @@ document.addEventListener('keydown', (e) => {
   }
 })
 if (location.hash === '#push') dispatch('street:push')
-else if (location.hash === '#drill') dispatch('nav:drill')
+else if (location.hash === '#turn') dispatch('street:turn')
+else if (location.hash === '#archive') {
+  page = 'history'
+  openArchive({})
+} else if (location.hash === '#drill') dispatch('nav:drill')
 else render()
 refresh().then(() => {
   if (local && location.search) {

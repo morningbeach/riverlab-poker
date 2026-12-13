@@ -127,6 +127,15 @@ function validPractice(s) {
 const gameSlot = progressSlot('riverlab2', '牌桌', validSession)
 const practiceSlot = progressSlot('riverlab-study-1', '專項訓練', validPractice)
 
+// Keep the journal, archive filters and statistics on the same definition of a
+// fresh player decision. Older exercises may not have usable timestamps.
+function journalActionSource(t, a, index) {
+  if (t.replay && index < t.sourceStep) return 'history'
+  if (!t.replay && t.exercise && index < t.scriptedCount) return 'preset'
+  if (a.at == null && (t.replay || t.exercise)) return 'unknown'
+  return a.i === 0 ? 'player' : 'bot'
+}
+
 // Public decisions and outcomes only. A replay prefix is context, not fresh play.
 function journalHand(t, session) {
   const source = t.replay ? 'retry' : t.exercise ? 'exercise' : 'random'
@@ -143,10 +152,7 @@ function journalHand(t, session) {
     netBB: t.net,
     winners: t.winners,
     actions: t.log.map((a, index) => {
-      let origin = 'unknown'
-      if (t.replay && index < t.sourceStep) origin = 'history'
-      else if (!t.replay && t.exercise && index < t.scriptedCount) origin = 'preset'
-      else if (a.at != null || source === 'random') origin = a.i === 0 ? 'player' : 'bot'
+      const origin = journalActionSource(t, a, index)
       const liveAction = origin === 'player' || origin === 'bot'
       return {
         index,
@@ -198,7 +204,7 @@ function journalTransaction(mode, run) {
         if (blocked) return
         const tx = db.transaction(['hands', 'replays'], mode)
         tx.onabort = () => reject(tx.error)
-        const result = run(tx)
+        const result = run(tx, reject)
         tx.oncomplete = () => resolve(result)
       } catch (error) {
         reject(error)
@@ -233,29 +239,108 @@ function appendJournal(batch, session) {
 }
 
 const archiveSize = 25
-// Count and cursor share a snapshot. Export visits the entire selection once,
-// building JSON chunks without loading all replay objects into memory.
-function readArchive(offset = 0, field, value, serialize) {
-  return journalTransaction('readonly', (tx) => {
+
+function archiveActionIndex(a) {
+  if (a.action === 'call' && a.amount === 0) return 1
+  return ['fold', 'check', 'call', 'raise'].indexOf(a.action)
+}
+
+// Local calendar boundaries, even on days with a daylight saving transition.
+function archiveMidnight(value, nextDay = false) {
+  const d = new Date(value + 'T00:00:00')
+  const [year, month, day] = value.split('-').map(Number)
+  if (d.getFullYear() !== year || d.getMonth() + 1 !== month || d.getDate() !== day)
+    throw RangeError('Invalid archive date')
+  return nextDay ? d.setHours(24, 0, 0, 0) : d.getTime()
+}
+
+// Test the street and accumulate counts in one pass over the actual decisions.
+// A hand with no decision still contributes one hand if no street was selected.
+function archiveDecisions(hand, street, bucket) {
+  let matched = street == null
+  for (let i = 0; i < hand.log.length; i++) {
+    const a = hand.log[i]
+    if (a.i !== 0 || (street != null && street !== a.s)) continue
+    if (!Number.isInteger(a.s) || !streets[a.s] || journalActionSource(hand, a, i) !== 'player')
+      continue
+    const index = archiveActionIndex(a)
+    if (index < 0) continue
+    if (!bucket) return true
+    bucket.counts[index]++
+    matched = true
+  }
+  if (matched && bucket) bucket.hands++
+  return matched
+}
+
+// Read a consistent snapshot. Simple pages use count/advance. Compound queries
+// scan matching index entries once and retain at most one page of replay data.
+async function queryArchive(criteria = {}, offset = 0, serialize, analyze = false) {
+  const { position, source, from, to } = criteria
+  const number = (v) => v == null || v === '' ? null : Number(v)
+  const depth = number(criteria.depth), street = number(criteria.street)
+  const start = from ? archiveMidnight(from) : -Infinity
+  const end = to ? archiveMidnight(to, true) : Infinity
+  if (start >= end) throw RangeError('Invalid archive date range')
+  const fast = !serialize && !analyze && !(source && position) &&
+    !from && !to && depth == null && street == null
+  return journalTransaction('readonly', (tx, reject) => {
     const store = tx.objectStore('replays')
-    const source = field ? store.index(field) : store
-    const result = { total: 0, rows: [] }
-    const count = source.count(value)
-    count.onsuccess = () => { result.total = count.result }
-    const request = source.openCursor(value, 'prev')
-    let skip = serialize ? 0 : offset
+    const index = position ? store.index('position') : source ? store.index('source') : store
+    const key = position || source || undefined
+    const stats = analyze
+      ? Object.fromEntries(positions.map(p => [p, { hands: 0, counts: [0, 0, 0, 0] }]))
+      : null
+    const result = { total: 0, rows: [], stats }
+    if (fast) {
+      const count = index.count(key)
+      count.onsuccess = () => { result.total = count.result }
+    }
+    // The shorter array [end] sorts before every [end, session, table, hand].
+    // Seek past newer hands without decoding all their replay payloads.
+    const range = !key && to && typeof IDBKeyRange !== 'undefined'
+      ? IDBKeyRange.upperBound([end], true)
+      : key
+    const request = index.openCursor(range, 'prev')
+    let skip = fast ? offset : 0
     request.onsuccess = () => {
       const cursor = request.result
       if (!cursor) return
-      if (skip) {
-        const distance = skip
-        skip = 0
-        cursor.advance(distance)
-        return
+      try {
+        if (skip) {
+          const distance = skip
+          skip = 0
+          cursor.advance(distance)
+          return
+        }
+        if (key && to && cursor.continuePrimaryKey && cursor.primaryKey[0] >= end) {
+          cursor.continuePrimaryKey(key, [end])
+          return
+        }
+        const row = cursor.value
+        const { id, hand } = row
+        // Index ties follow the compound primary key, newest completion first.
+        if (from && id[0] < start) return
+        if (fast) {
+          result.rows.push(hand)
+          if (result.rows.length === archiveSize) return
+        } else if (
+          (!source || row.source === source) &&
+          (depth == null || hand.depth === depth) &&
+          (!(from || to) || (Number.isFinite(hand.completedAt) &&
+            hand.completedAt >= start && hand.completedAt < end)) &&
+          ((street == null && !stats) || archiveDecisions(hand, street, stats?.[row.position]))
+        ) {
+          if (serialize) result.rows.push(serialize(hand, id[1]))
+          else if (result.total >= offset && result.rows.length < archiveSize) result.rows.push(hand)
+          result.total++
+        }
+        cursor.continue()
+      } catch (error) {
+        // Reject errors in the asynchronous callback instead of returning a
+        // partial export when the readonly transaction completes.
+        reject(error)
       }
-      const { id, hand } = cursor.value
-      result.rows.push(serialize ? serialize(hand, id[1]) : hand)
-      if (serialize || result.rows.length < archiveSize) cursor.continue()
     }
     return result
   })

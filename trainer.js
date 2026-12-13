@@ -1,5 +1,7 @@
 // Append-only, separate from the general-practice journal.
-function createTrainer(Drill, pre = false) {
+function createTrainer(Drill, street) {
+  const pre = street === 'push', turn = street === 'turn'
+  const dbName = pre ? 'riverlab-push' : turn ? 'riverlab-turn' : 'riverlab-drill'
   const scale = (v) => pre ? v + ' BB' : pc(v) + ' 底池'
   const scaleButton = (v) => v ? (pre ? scale(v) : pc(v)) : (pre ? '全部深度' : '全部尺度')
   const attacker = pre ? 'SB' : 'BTN'
@@ -17,6 +19,7 @@ function createTrainer(Drill, pre = false) {
     rows = [],
     warning = '',
     saving = false,
+    showRivers = false,
     auto = false,
     delay = 3,
     timer
@@ -42,7 +45,7 @@ function createTrainer(Drill, pre = false) {
     })
   function data(row) {
     return new Promise((resolve, reject) => {
-      const req = indexedDB.open(pre ? 'riverlab-push' : 'riverlab-drill', 1)
+      const req = indexedDB.open(dbName, 1)
       req.onupgradeneeded = () => req.result.createObjectStore('answers', { autoIncrement: true })
       req.onerror = req.onblocked = () => reject(Error('storage unavailable'))
       req.onsuccess = () => {
@@ -112,7 +115,30 @@ function createTrainer(Drill, pre = false) {
   function alertMessage() {
     return warning ? `<p role="alert" class="red">${warning}</p>` : ''
   }
+  function riverBreakdown(q) {
+    const toggle = btn('dr.rivers', (showRivers ? '▾ ' : '▸ ') + '哪張河牌對我有利？',
+      'riverToggle', '', 'aria-expanded="' + showRivers + '"')
+    if (!showRivers) return '<div class="turnRivers">' + toggle + '</div>'
+    const values = Drill.riverBreakdown(q)
+    if (!values.length) return ''
+    const heading = q.role === 'bet' ? '過牌後，對上大盲的起始範圍' : '跟注後，對上莊位的全下範圍'
+    return `<div class="turnRivers">${toggle}
+      <p>${heading}。每個點數合併所有可發花色，已排除雙方底牌。平手計一半。</p>
+      <div class="runoutGrid">${values.slice().sort((a, b) => (b.equity ?? -1) - (a.equity ?? -1)).map(v =>
+        `<div><b>${v.rank === 'T' ? '10' : v.rank}</b><span>${v.equity == null ? '—' : pc(v.equity)}</span><small>${pc(v.probability)}</small></div>`
+      ).join('')}</div>
+      <p>上排是攤牌權益，下排是河牌出現機率。按權益由高到低排列。</p>
+    </div>`
+  }
   function details(row) {
+    if (turn) {
+      const equity = row.showdownEquity == null ? '—' : pc(row.showdownEquity)
+      const q = row.q
+      const note = q.role === 'bet'
+        ? '過牌到底權益 ' + pc(row.checkEquity) + '　對手棄牌率 ' + pc(row.foldEquity) + '　被跟注時權益 ' + equity
+        : '對全下範圍權益 ' + equity + '　跟注門檻 ' + pc(q.bet / (q.pot + 2 * q.bet))
+      return `<p class="pushNote">${note}</p>`
+    }
     if (!pre) return row.originalGrade ? '<p>舊紀錄已用 best5-v2 重新計算。</p>' : ''
     const equity = row.showdownEquity == null ? '—' : pc(row.showdownEquity)
     const note = row.q.role === 'bet'
@@ -130,7 +156,7 @@ function createTrainer(Drill, pre = false) {
         `<div class="drResult"><b>${i === choice ? '✓ ' : ''}${label}</b><span><i style="width:${pc(i ? freq : 1 - freq)}"></i></span><b>${pc(i ? freq : 1 - freq)}</b><small>${fmt(ev[i])} BB</small></div>`,
     )
     .join('')}
-  ${details(row)}<p>${loss ? '面對均衡對手，' + labels(q)[1 - choice] + ' 的期望值較高。' : freq > 1e-7 && freq < 1 - 1e-7 ? '兩個動作等值。混合策略要用多次決策判斷。' : '此結果只比較目前範圍和可選動作。'}</p></div>`
+  ${details(row)}<p>${loss ? '面對均衡對手，' + labels(q)[1 - choice] + ' 的期望值較高。' : freq > 1e-7 && freq < 1 - 1e-7 ? '兩個動作等值。混合策略要用多次決策判斷。' : '此結果只比較目前範圍和可選動作。'}</p>${turn ? riverBreakdown(q) : ''}</div>`
   }
   function summary(set) {
     const total = set.length
@@ -150,8 +176,9 @@ function createTrainer(Drill, pre = false) {
       : hands[category([...hole(t), ...t.board])]
     const cost = pre && !bet ? t.depth - 1 : t.bet
     const question = pre ? (bet ? '小盲要全下，還是棄牌？' : '面對小盲全下，你會跟注嗎？')
-      : bet ? '過牌攤牌，還是全下？' : '面對 ' + scale(t.bet / t.pot) + '全下，你會跟注嗎？'
-    const hint = bet ? '全下後對手只能跟注或棄牌。'
+      : bet ? (turn ? '轉牌過牌到底，還是全下？' : '過牌攤牌，還是全下？') : '面對 ' + scale(t.bet / t.pot) + '全下，你會跟注嗎？'
+    const hint = turn && bet ? '過牌就直接發河牌攤牌，雙方不再下注。'
+      : bet ? '全下後對手只能跟注或棄牌。'
       : '跟注需要 ' + pc(cost / (pre ? 2 * t.depth : t.pot + 2 * t.bet)) + ' 的攤牌權益。'
     return `<div class="drGrid"><section class="drDesk">
   <div class="drLine drSetup drModes">${redo ? '<strong>重練 ' + (redo.index + 1) + ' / ' + redo.items.length + '</strong>' : dueItem ? '<strong>間隔複習 · 第 ' + (dueItem.stage + 1) + ' 階段</strong>' : review ? btn('dr.back', '← 返回紀錄', 'secondary') : ['mix', 'bet', 'call', 'focus'].map((m, i) => btn('dr.mode:' + m, ['混合', '進攻', '防守', '弱點加練'][i], mode === m ? 'active' : '')).join('')}<div class="grow"></div>
@@ -164,7 +191,7 @@ function createTrainer(Drill, pre = false) {
     <div class="drPot"><span aria-hidden="true"></span>底池 <strong>${t.pot + (bet ? 0 : t.bet)} BB</strong></div>
     ${pre ? `<div class="pushDepth"><small>起手有效籌碼</small><strong>${t.depth} BB</strong></div>
     <div class="drInfo">已付盲注 ${bet ? 0.5 : 1} BB　·　剩餘 ${cost} BB</div>`
-    : `<div class="cards">${cards(t.board)}</div>
+    : `<div class="cards">${cards(t.board)}${turn ? '<span class="card empty turnPending" aria-label="待發河牌">?</span>' : ''}</div>
     <div class="drInfo">下注前底池 ${t.pot} BB　·　有效籌碼 ${t.bet} BB</div>`}
     <div class="cards drHole">${cards(hole(t))}</div>
     <div class="drYou">${role(t)}　·　${hand}</div>
@@ -194,7 +221,7 @@ function createTrainer(Drill, pre = false) {
   <section class="drSide">
   ${summary(rows)}
   ${row ? feedback(row) : `<div class="drQuestion"><small>第 ${rows.length + 1} 手　/　${role(t)}</small><h3>${question}</h3><p>${hint} 作答後顯示 GTO 頻率和 EV。</p></div>`}
-  <div class="drRanges">${ranges(t, row)}<small>雙方各 6 組等權起手牌，排除撞牌。對手實際手牌未知。${pre ? '僅限推棄子局 · push-lp-1' : ''}</small></div>
+  <div class="drRanges">${ranges(t, row)}<small>雙方各 6 組等權起手牌，排除撞牌。對手實際手牌未知。${pre ? '僅限推棄子局 · push-lp-1' : turn ? '轉牌過牌到底或全下 · turn-lp-1' : ''}</small></div>
   </section></div>`
   }
   let sample = 'both', historySize = 0, lossesOnly = false
@@ -392,15 +419,16 @@ function createTrainer(Drill, pre = false) {
   function view() {
     if (!loaded) return '<p>讀取練牌紀錄…</p>'
     return `<section class="dr"><div class="drHead"><div class="streetSwitch" role="group" aria-label="單挑連練模式">
-      ${btn('street:river', '河牌連練', pre ? '' : 'active', '', 'aria-pressed="' + !pre + '"')}
-      ${btn('street:push', '翻前推棄', pre ? 'active' : '', '', 'aria-pressed="' + pre + '"')}</div><div class="grow"></div>${btn('dr.train', '練牌', tab === 'train' ? 'active' : '')}${btn('dr.pick', '指定連練', tab === 'pick' ? 'active' : '')}${btn('dr.history', '全部紀錄', tab === 'history' ? 'active' : '')}${btn('dr.progress', '趨勢與複習', tab === 'progress' ? 'active' : '')}</div>
+      ${[['push', '翻前推棄'], ['turn', '轉牌連練'], ['river', '河牌連練']].map(([id, label]) =>
+        btn('street:' + id, label, street === id ? 'active' : '', '', 'aria-pressed="' + (street === id) + '"')
+      ).join('')}</div><div class="grow"></div>${btn('dr.train', '練牌', tab === 'train' ? 'active' : '')}${btn('dr.pick', '指定連練', tab === 'pick' ? 'active' : '')}${btn('dr.history', '全部紀錄', tab === 'history' ? 'active' : '')}${btn('dr.progress', '趨勢與複習', tab === 'progress' ? 'active' : '')}</div>
   ${(tab === 'train' && answer) || review ? '' : alertMessage()}
   ${tab === 'pick' ? comparisons(Date.now()) : tab === 'progress' ? progress() : tab === 'history' && !review ? history() : table()}
   <details class="drHelp"><summary>GTO 計算範圍與紀錄方式</summary>${pre ? `<p>push-lp-1 · 單挑翻前，無前注、無抽水。盲注 0.5 / 1 BB，莊位是小盲。SB 只能棄牌或全下，BB 面對全下只能棄牌或跟注。由 20 組指定手牌各抽 6 組，合法配對等權，題目出現率不代表實戰。這是限定範圍的均衡，不能套用到完整起手牌表。</p>
-  <p>每個合法對局精確枚舉 1,712,304 個公共牌組合，平手各半。線性規劃求一組均衡，雙方最佳回應的增益總和不超過 10⁻⁸ BB。BB 跟注依 SB 推牌機率加權。兩個動作從當前決策計算，已付盲注不再扣除，棄牌 EV 為 0。</p>` : `<p>單挑河牌，大盲先過牌，莊位僅能過牌或全下。模型 river-lp-1 以線性規劃求一組均衡，要求雙方最佳回應的增益總和不超過下注前底池的 10⁻⁸。雙方起始範圍各 6 組，排除共用牌後每對組合等權。防守時依對手全下頻率重新加權。題目會抽取不同決策，不模擬實戰出現率。結果限於畫面上的範圍與動作，未涵蓋完整六人桌。舊版紀錄以 best5-v2 重算，原評分另存於匯出欄位 originalGrade。</p>`}
+  <p>每個合法對局精確枚舉 1,712,304 個公共牌組合，平手各半。線性規劃求一組均衡，雙方最佳回應的增益總和不超過 10⁻⁸ BB。BB 跟注依 SB 推牌機率加權。兩個動作從當前決策計算，已付盲注不再扣除，棄牌 EV 為 0。</p>` : turn ? `<p>turn-lp-1 · 單挑轉牌，大盲已過牌。莊位可以過牌到底或全下，大盲面對全下只能跟注或棄牌。兩條路線都沒有河牌下注。雙方各 6 組指定底牌，合法配對等權，每對排除 8 張已知牌後逐張計算剩下的 44 張河牌，平手各半。</p><p>過牌以完整的相容範圍計算，跟注則依對方全下頻率加權。線性規劃求一組均衡，雙方最佳回應增益總和不超過下注前底池的 10⁻⁸。結果適用於本題指定的範圍、籌碼和動作。實戰若河牌仍可下注，策略可能不同。</p>` : `<p>單挑河牌，大盲先過牌，莊位僅能過牌或全下。模型 river-lp-1 以線性規劃求一組均衡，要求雙方最佳回應的增益總和不超過下注前底池的 10⁻⁸。雙方起始範圍各 6 組，排除共用牌後每對組合等權。防守時依對手全下頻率重新加權。題目會抽取不同決策，不模擬實戰出現率。結果限於畫面上的範圍與動作，未涵蓋完整六人桌。舊版紀錄以 best5-v2 重算，原評分另存於匯出欄位 originalGrade。</p>`}
   <p>弱點加練只看最近 100 手新題。每手的 EV 損失除以下注前底池，再按位置和${axis}加總，優先練習合計最高的情境。每次換牌重新計算，原題重練不列入。這是選題依據，無法單獨判斷長期能力。</p>
   <p>間隔複習會一致替換花色，保留原牌的阻擋關係。選到零 EV 損失的動作就通過。未到達表示該手牌在此均衡中不會面對全下。趨勢依裝置當地日期計算，包含今天並與前一段相同天數比較。偏差是實際頻率減去同批題目的平均均衡頻率。</p>
-  <p>EV 從當前決策計算，損失為最高 EV 減去所選 EV。翻前與河牌分開統計及匯出。每次作答獨立存於此瀏覽器，沒有 500 手上限。清除網站資料前請匯出。按 1、2 作答，空白鍵下一手。開啟自動下一手後可選擇結果停留 1、3 或 5 秒。切換頁面會暫停自動換牌。</p></details></section>`
+  <p>EV 從當前決策計算，損失為最高 EV 減去所選 EV。翻前、轉牌與河牌各自統計及匯出。每次作答獨立存於此瀏覽器，沒有 500 手上限。清除網站資料前請匯出。按 1、2 作答，空白鍵下一手。開啟自動下一手後可選擇結果停留 1、3 或 5 秒。切換頁面會暫停自動換牌。</p></details></section>`
   }
   let retry = false,
     target = null
@@ -424,8 +452,18 @@ function createTrainer(Drill, pre = false) {
   }
   async function command(k, arg) {
     if (page !== 'drill' || !loaded || saving) return
+    if (k === 'rivers') {
+      if (!turn || !(review || answer) || !scored(review || answer)) return
+      pause()
+      showRivers = !showRivers
+      render()
+      document.querySelector('.riverToggle')?.focus?.({ preventScroll: true })
+      document.querySelector('.turnRivers')?.scrollIntoView?.({ block: 'nearest' })
+      return
+    }
     if (k === 'answer') {
       if (answer || review || tab !== 'train' || !['0', '1'].includes(arg)) return
+      showRivers = false
       answer = { ...Drill.grade(q, +arg), retry, mode }
       if (!scored(answer)) pause()
       if (redo) {
@@ -507,7 +545,7 @@ function createTrainer(Drill, pre = false) {
       a.href = URL.createObjectURL(
         new Blob([JSON.stringify(records, null, 2)], { type: 'application/json' }),
       )
-      a.download = (pre ? 'Riverlab-Push' : 'Riverlab-GTO') + (subset ? '-filtered' : '') + '.json'
+      a.download = (pre ? 'Riverlab-Push' : turn ? 'Riverlab-Turn' : 'Riverlab-GTO') + (subset ? '-filtered' : '') + '.json'
       a.click()
       setTimeout(() => URL.revokeObjectURL(a.href), 1000)
       return
@@ -530,7 +568,10 @@ function createTrainer(Drill, pre = false) {
         review = null
         offset = 0
       }
-      if (k === 'open') review = rows[+arg]
+      if (k === 'open') {
+        showRivers = false
+        review = rows[+arg]
+      }
       if (k === 'back') review = null
       if (k === 'retry' && review && scored(review)) startRedo([review])
       if (k === 'batch' && tab === 'history' && !review)
@@ -565,8 +606,9 @@ function createTrainer(Drill, pre = false) {
   const instance = { load, view, command, pause }
   return instance
 }
-const riverTrainer = createTrainer(Drill)
-const pushTrainer = createTrainer(Push, true)
+const riverTrainer = createTrainer(Drill, 'river')
+const pushTrainer = createTrainer(Push, 'push')
+const turnTrainer = createTrainer(Turn, 'turn')
 let Trainer = riverTrainer
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {

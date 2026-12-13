@@ -69,6 +69,12 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
       await context.dispatch(command)
       return JSON.parse(await blob.text())
     },
+    archiveFields(values) {
+      for (const key of ['Source', 'Position', 'Depth', 'Street', 'From', 'To']) {
+        select('#archive' + key).value = String(values[key.toLowerCase()] ?? '')
+      }
+    },
+    queryArchive: (...args) => context.queryArchive(...args),
     warning: () => select('#storageWarning').textContent,
     html: () => select('#root').innerHTML,
     send: (k) => context.dispatch(k),
@@ -264,21 +270,28 @@ function journalDB(abort = false) {
         assert.equal(order, 'prev')
         const data = select(value).sort((a,b) => b.id[0] - a.id[0])
         const request = {}
-        function step(i) {
-          request.result = data[i] && {
-            value: structuredClone(data[i]),
-            advance: n => step(i + n),
-            continue: () => step(i + 1),
+        // Drain cursor requests before the fake transaction completes, without
+        // recursive callbacks that overflow the JS stack on large exports.
+        queueMicrotask(() => {
+          let next = 0
+          while (next !== null) {
+            const i = next
+            next = null
+            request.result = data[i] && {
+              value: structuredClone(data[i]),
+              advance: n => { next = i + n },
+              continue: () => { next = i + 1 },
+            }
+            request.onsuccess()
           }
-          request.onsuccess()
-        }
-        queueMicrotask(() => step(0))
+        })
         return request
       },
     }
   }
   return {
     rows, replays,
+    setAborted(value) { abort = value },
     writes: () => writes,
     open(name, version) {
       assert.equal(name, 'riverlab-journal')
@@ -432,13 +445,14 @@ test('a full journal retains existing summaries beyond 500 and backfills availab
 })
 
 function drillDB(abort = false) {
-  const general = journalDB(),
-    river = [], pushes = []
+  const general = journalDB(), river = [], pushes = [], turns = []
+  const journals = { 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns }
   return {
-    entries: river, pushes,
+    entries: river, pushes, turns,
     open(name, version) {
-      if (!['riverlab-drill', 'riverlab-push'].includes(name)) return general.open(name, version)
-      const entries = name === 'riverlab-push' ? pushes : river
+      const entries = journals[name]
+      if (!entries) return general.open(name, version)
+      assert.equal(version, 1)
       const tx = {
         objectStore() {
           return {
@@ -969,6 +983,151 @@ test('archive read failure leaves recent export and bookmark pagination usable',
   assert.equal((await ui.download()).length, 1)
 })
 
+test('combined archive filters use inclusive local days, page matching hands and export the whole selection', async () => {
+  const store = new Map(), first = app(store)
+  await first.send('fold:0')
+  const state = first.game(), sample = state.records[0]
+  // The spring-forward day is shorter than 24 h in America/New_York.
+  const start = +new Date(2027, 2, 14), end = +new Date(2027, 2, 15)
+  const day = '2027-03-14'
+  const matches = Array.from({ length: 28 }, (_, i) => ({
+    ...sample, num: i + 1, completedAt: i === 27 ? end - 1 : start + i,
+  }))
+  const excluded = [
+    { completedAt: start - 1 }, { completedAt: end }, { completedAt: null },
+    { depth: 50 }, { btn: 4 }, { replay: true, sourceStep: sample.scriptedCount },
+    { log: sample.log.slice(0, sample.scriptedCount) },
+  ]
+  state.records = matches.concat(excluded.map((change, i) => ({
+    ...sample, num: 100 + i, completedAt: start + 100 + i, ...change,
+  })))
+  store.set('riverlab2', JSON.stringify(state))
+  const ui = app(store)
+  await ui.send('nav:history')
+  await ui.send('library:all')
+  assert.match(ui.html(), /1–25 \/ 35 手/)
+  const criteria = { source: 'exercise', position: 'BTN', depth: 100, street: 1, from: day, to: day }
+  ui.archiveFields(criteria)
+  await ui.send('archiveApply')
+  assert.match(ui.html(), /1–25 \/ 28 手/)
+  assert.match(ui.html(), /#28</)
+  await ui.send('archiveAnalyze')
+  assert.match(ui.html(), /翻牌 · 28 手 · 28 次決策/)
+  assert.match(ui.html(), /100\.0%<small>28 次/)
+  await ui.send('handPage:25')
+  assert.match(ui.html(), /26–28 \/ 28 手/)
+  assert.match(ui.html(), /翻牌 · 28 手 · 28 次決策/)
+  assert.equal(ui.html().match(/class="entry"/g).length, 3)
+  assert.match(ui.html(), /#1</)
+  const exported = await ui.download('exportArchive')
+  assert.deepEqual(exported.map(r => r.number), matches.map(r => r.num).reverse())
+  assert.ok(exported.every(r => r.journal.id[1] === state.started))
+  assert.doesNotMatch(JSON.stringify(exported), /"(deck|hole|p|token|account)"/)
+  assert.equal((await ui.queryArchive({ from: day })).total, 33)
+  assert.equal((await ui.queryArchive({ to: day })).total, 33)
+  await ui.send('library:all')
+  assert.match(ui.html(), /1–25 \/ 35 手/)
+})
+
+test('archive rejects invalid dates and failed serialization without returning partial results', async () => {
+  const ui = app()
+  await ui.send('fold:0')
+  await ui.send('fold:1')
+  await ui.send('nav:history')
+  await ui.send('library:all')
+  const original = ui.html()
+  const reversed = { from: '2027-03-15', to: '2027-03-14' }
+  ui.archiveFields(reversed)
+  await ui.send('archiveApply')
+  assert.equal(ui.html(), original)
+  await assert.rejects(ui.queryArchive(reversed), /Invalid archive date/)
+  await assert.rejects(ui.queryArchive({ from: '2027-02-29' }), /Invalid archive date/)
+  let visited = 0
+  await assert.rejects(ui.queryArchive({}, 0, t => {
+    if (++visited === 2) throw Error('serialization failed')
+    return t.num
+  }), /serialization failed/)
+  assert.equal((await ui.queryArchive({})).total, 2)
+})
+
+test('position analysis counts only fresh actions on the chosen street, including preflop index zero', async () => {
+  const store = new Map(), first = app(store)
+  await first.send('fold:0')
+  const state = first.game(), sample = state.records[0]
+  const move = (s, action, amount, i = 0) => ({ i, s, action, amount, at: 150 })
+  const raise = move(0, 'raise', 3), call = move(0, 'call', 6)
+  const check = move(1, 'call', 0), fold = move(1, 'fold', 0)
+  state.records = [
+    { exercise: false, log: [raise, move(0, 'raise', 9, 2), call, check, fold] },
+    { scriptedCount: 1, log: [raise, check] },
+    { replay: true, sourceStep: 2, log: [raise, call, fold] },
+    { btn: 4, exercise: false, log: [move(0, 'call', 0), move(1, 'raise', 4)] },
+    { scriptedCount: 0, log: [{ ...call, at: null }] },
+  ].map((change, i) => ({ ...sample, num: 10 + i, completedAt: 500 + i, ...change }))
+  store.set('riverlab2', JSON.stringify(state))
+  const ui = app(store)
+  await flush()
+  const analyze = async filters => structuredClone(await ui.queryArchive(filters, 0, undefined, true))
+  const pre = await analyze({ street: 0 })
+  assert.equal(pre.total, 2)
+  assert.deepEqual(pre.stats.BTN, { hands: 1, counts: [0, 0, 1, 1] })
+  assert.deepEqual(pre.stats.BB, { hands: 1, counts: [0, 1, 0, 0] })
+  const flop = await analyze({ street: 1, position: 'BTN' })
+  assert.equal(flop.total, 3)
+  assert.deepEqual(flop.stats.BTN, { hands: 3, counts: [2, 2, 0, 0] })
+  assert.equal((await analyze({ street: 0, source: 'retry' })).total, 0)
+  const all = await analyze({ street: '', depth: '', from: '', to: '' })
+  assert.equal(all.total, 5)
+  assert.deepEqual(all.stats.BTN, { hands: 4, counts: [2, 2, 1, 1] })
+  assert.deepEqual(all.stats.BB, { hands: 1, counts: [0, 1, 0, 1] })
+})
+
+test('10,000 archived hands keep a 25-hand page and export once in descending order', async () => {
+  const db = journalDB(), ui = app(new Map(), db)
+  const log = [{ i: 0, s: 0, action: 'fold', amount: 0, at: 1 }]
+  for (let n = 1; n <= 10000; n++) {
+    const id = [10000 + n, n % 3, 1, n]
+    const hand = { id: 0, num: n, btn: 0, depth: n % 2 ? 50 : 100, completedAt: id[0], log }
+    db.replays.set(JSON.stringify(id), { id, hand, source: 'random', position: 'BTN' })
+  }
+  const criteria = { depth: 100, street: 0 }
+  const page = await ui.queryArchive(criteria, 4975, undefined, true)
+  assert.equal(page.total, 5000)
+  assert.equal(page.rows.length, 25)
+  assert.equal(page.rows[0].num, 50)
+  assert.equal(page.rows.at(-1).num, 2)
+  assert.equal(page.stats.BTN.hands, 5000)
+  assert.equal(page.stats.BTN.counts[0], 5000)
+  const result = await ui.queryArchive({}, 0, (hand, session) => [hand.num, session])
+  assert.equal(result.total, 10000)
+  assert.equal(result.rows.length, 10000)
+  assert.ok(result.rows.every(([num, session], i) => num === 10000 - i && session === num % 3))
+})
+
+test('archive resumes in the same tab after failed writes without skipping or duplicating buffered hands', async () => {
+  const db = journalDB(), store = new Map(), ui = app(store, db)
+  await ui.send('fold:0')
+  await flush()
+  db.setAborted(true)
+  await ui.send('fold:1')
+  await ui.send('fold:2')
+  await flush()
+  assert.match(ui.warning(), /決策紀錄/)
+  assert.equal(db.replays.size, 1)
+  assert.equal((await ui.download()).length, 3)
+  db.setAborted(false)
+  await ui.send('fold:3')
+  await flush()
+  assert.equal(ui.warning(), '')
+  assert.equal(db.writes(), 4)
+  assert.equal(db.replays.size, 4)
+  const restored = app(store, db)
+  await restored.send('nav:history')
+  await restored.send('library:all')
+  assert.equal(db.writes(), 4)
+  assert.deepEqual((await restored.download('exportArchive')).map(r => r.table).sort(), [1, 2, 3, 4])
+})
+
 test('continuous retry freezes filtered first misses across pages and restores the unfinished target', async () => {
   const D = require('../drill'), db = drillDB(), ui = app(new Map(), db)
   const now = Date.now() - 3 * 86400000
@@ -1140,4 +1299,176 @@ test('push/fold storage failure pauses automation and still exports the unsaved 
   assert.equal(timers.size,0)
   assert.equal(db.pushes.length,0)
   assert.equal((await ui.drillDownload())[0].q.model,'push-lp-1')
+})
+
+test('turn drills preserve unfinished deals and keep auto-deal, records and exports isolated by street', async () => {
+  const db = drillDB(), timers = new Map(), store = new Map(), ui = app(store, db, timers)
+  const before = ui.game()
+  await ui.send('street:river')
+  const river = ui.html()
+  await ui.send('street:push')
+  const push = ui.html()
+  await ui.send('street:turn')
+  assert.match(ui.html(), /data-do="street:turn"[^>]*aria-pressed="true"/)
+  assert.match(ui.html(), /turn-lp-1/)
+  await ui.send('dr.pick')
+  assert.equal((ui.html().match(/data-do="dr.target:/g) || []).length, 8)
+  await ui.send('dr.target:call-0.75')
+  const turn = ui.html()
+  const board = turn.match(/<div class="cards">([\s\S]*?)<\/div>/)[1]
+  assert.equal((board.match(/class="card [shdc]"/g) || []).length, 4)
+  assert.match(board, /待發河牌/)
+  assert.match(turn, /跟注需要 30%/)
+  assert.match(turn, /BB 防守 · 75%/)
+  assert.doesNotMatch(turn, /所選動作頻率|class="drFeedback"|turnRivers|對全下範圍權益/)
+  await ui.send('street:push')
+  assert.equal(ui.html(), push)
+  await ui.send('dr.answer:1')
+  await ui.send('street:turn')
+  assert.equal(ui.html(), turn)
+  await ui.send('dr.auto')
+  await ui.send('dr.speed:5')
+  await Promise.all([ui.send('dr.answer:1'), ui.send('dr.answer:0')])
+  assert.deepEqual([...timers.values()], [5000])
+  assert.match(ui.html(), /所選動作頻率/)
+  assert.match(ui.html(), /對全下範圍權益/)
+  assert.match(ui.html(), /跟注門檻 30%/)
+  assert.match(ui.html(), /哪張河牌對我有利/)
+  assert.doesNotMatch(ui.html(), /NaN|Infinity/)
+  assert.equal(db.turns.length, 1)
+  const first = db.turns[0]
+  assert.equal(first.q.model, 'turn-lp-1')
+  assert.equal(first.q.board.length, 4)
+  assert.equal(first.q.bet / first.q.pot, 0.75)
+  assert.equal(first.choice, 1)
+  assert.equal(first.action, 'call')
+  assert.equal(first.mode, 'target')
+  assert.ok(first.ev.every(Number.isFinite))
+  assert.ok(first.gap <= first.q.pot * 1e-8)
+  await ui.send('street:river')
+  assert.equal(timers.size, 0)
+  assert.equal(ui.html(), river)
+  await ui.send('dr.answer:0')
+  await ui.send('street:turn')
+  await ui.send('dr.next')
+  await ui.send('dr.pick')
+  await ui.send('dr.target:bet-1.5')
+  assert.match(ui.html(), /BTN 進攻 · 150%/)
+  await ui.send('dr.answer:0')
+  assert.match(ui.html(), /過牌到底權益/)
+  assert.match(ui.html(), /對手棄牌率/)
+  assert.equal(db.turns[1].action, 'check')
+  assert.equal(timers.size, 0)
+  assert.deepEqual([db.entries.length, db.pushes.length, db.turns.length], [1, 1, 2])
+
+  const restored = app(store, db)
+  await restored.send('street:turn')
+  await restored.send('dr.progress')
+  assert.match(restored.html(), /近 7 天 · 2 手/)
+  await restored.send('dr.ratio:0.75')
+  assert.match(restored.html(), /近 7 天 · 1 手/)
+  await restored.send('dr.archive:call-0.75')
+  assert.deepEqual(await restored.drillDownload(true), [first])
+  assert.deepEqual(await restored.drillDownload(), db.turns.slice().reverse())
+  await restored.send('dr.open:1')
+  await restored.send('dr.retry')
+  await restored.send('dr.answer:0')
+  assert.deepEqual(db.turns[2].q, first.q)
+  assert.equal(db.turns[2].retry, true)
+  assert.equal(db.turns[2].retryOf, first.at)
+  await restored.send('street:river')
+  assert.deepEqual(await restored.drillDownload(), db.entries)
+  await restored.send('street:push')
+  assert.deepEqual(await restored.drillDownload(), db.pushes)
+  assert.deepEqual(restored.game(), before)
+})
+
+test('turn review rotates suits, preserves both EVs and restores the original unplayed question', async () => {
+  const T = require('../turn'), db = drillDB(), ui = app(new Map(), db)
+  // Select a genuine missed action, not an invented EV loss.
+  let seed = 1729, miss
+  const random = () => ((seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 2 ** 32)
+  for (let i = 0; i < 12 && !miss; i++) {
+    const q = T.deal('call', random, 1)
+    miss = [T.grade(q, 0), T.grade(q, 1)].find(r => r.loss > 0)
+  }
+  assert.ok(miss)
+  db.turns.push({ ...miss, at: Date.now() - 2 * 86400000 })
+  await ui.send('street:turn')
+  const felt = () => ui.html().split('class="drFelt"')[1].split('class="drMoves"')[0]
+  const pending = felt()
+  await ui.send('dr.progress')
+  assert.match(ui.html(), /已到期 1 手/)
+  await ui.send('dr.due')
+  await ui.send('dr.answer:' + (1 - miss.choice))
+  const retry = db.turns[1]
+  assert.equal(retry.mode, 'delayed')
+  assert.equal(retry.reviewStage, 1)
+  assert.equal(retry.loss, 0)
+  assert.deepEqual(retry.ev, miss.ev)
+  assert.notDeepEqual(retry.q.board, miss.q.board)
+  await ui.send('dr.next')
+  assert.match(ui.html(), /累計通過 1 \/ 1 次/)
+  assert.match(ui.html(), /近 7 天 · 1 手/)
+  await ui.send('dr.train')
+  assert.equal(felt(), pending)
+  for (const street of ['river', 'push']) {
+    await ui.send('street:' + street)
+    await ui.send('dr.progress')
+    assert.match(ui.html(), /目前沒有待複習手牌/)
+    assert.match(ui.html(), /累計通過 0 \/ 0 次/)
+  }
+})
+
+test('turn history retains unscored decisions, skips foreign models and excludes both from trends', async () => {
+  const T = require('../turn'), D = require('../drill'), db = drillDB()
+  const record = T.grade(T.deal('bet'), 0)
+  const unscored = { ...record, status: 'unscored', freq: null, frequency: null,
+    ev: null, loss: null, gap: null, deviationPP: null }
+  db.turns.push(unscored, D.grade(D.deal('bet'), 0))
+  const ui = app(new Map(), db)
+  await ui.send('street:turn')
+  await ui.send('dr.history')
+  assert.deepEqual(await ui.drillDownload(), [unscored])
+  assert.equal(db.turns.length, 2)
+  await ui.send('dr.open:0')
+  assert.match(ui.html(), /GTO 未評分/)
+  assert.doesNotMatch(ui.html(), /重練這手|所選動作頻率/)
+  await ui.send('dr.progress')
+  assert.match(ui.html(), /近 7 天 · 0 手/)
+  assert.match(ui.html(), /目前沒有待複習手牌/)
+})
+
+test('failed turn writes cancel auto-deal and keep the unsaved action available for export', async () => {
+  const timers = new Map(), db = drillDB(true), ui = app(new Map(), db, timers)
+  await ui.send('street:turn')
+  await ui.send('dr.auto')
+  await ui.send('dr.answer:1')
+  assert.match(ui.html(), /寫入失敗/)
+  assert.equal(timers.size, 0)
+  assert.equal(db.turns.length, 0)
+  const exported = await ui.drillDownload()
+  assert.equal(exported.length, 1)
+  assert.equal(exported[0].q.model, 'turn-lp-1')
+  assert.equal(exported[0].choice, 1)
+})
+
+test('turn breakdown is opt-in, pauses automatic dealing and resets for the next decision', async () => {
+  const timers = new Map(), db = drillDB(), ui = app(new Map(), db, timers)
+  await ui.send('street:turn')
+  await ui.send('dr.auto')
+  await ui.send('dr.rivers')
+  assert.doesNotMatch(ui.html(), /runoutGrid|riverToggle/)
+  await ui.send('dr.answer:0')
+  assert.equal(timers.size, 1)
+  assert.doesNotMatch(ui.html(), /runoutGrid/)
+  await ui.send('dr.rivers')
+  assert.equal(timers.size, 0)
+  assert.match(ui.html(), /runoutGrid/)
+  assert.equal(ui.html().split('class="runoutGrid"')[1].split('</div>\n')[0].match(/<b>/g).length, 13)
+  await ui.send('dr.next')
+  assert.doesNotMatch(ui.html(), /runoutGrid|riverToggle/)
+  await ui.send('dr.answer:1')
+  assert.doesNotMatch(ui.html(), /runoutGrid/)
+  assert.equal(db.turns.length, 2)
 })
