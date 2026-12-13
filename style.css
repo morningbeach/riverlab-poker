@@ -1977,3 +1977,9 @@ dialog:has(.replayField) {
     width: 98cqw;
   }
 }
+#storageWarning {
+  color: #ffe2ac;
+  background: #432f19;
+  padding: 10px 4vw;
+  text-align: center;
+}

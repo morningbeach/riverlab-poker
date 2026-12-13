@@ -148,3 +148,17 @@ test('retry preserves original cards and actions up to the chosen decision', () 
   assert.equal(retry.turn, 0)
   assert.equal(retry.num, 11)
 })
+test('two incomplete all-ins cumulatively reopen action after a full raise increment', () => {
+  const t = deal(0)
+  act(t, 'raise', 4)
+  t.p[4].stack = 5
+  t.p[5].stack = 7
+  act(t, 'raise', 5)
+  act(t, 'raise', 7)
+  for (let i = 0; i < 3; i++) act(t, 'call')
+  assert.equal(t.turn, 3)
+  assert.equal(limits(t).raise, true)
+  assert.equal(limits(t).min, 10)
+  assert.throws(() => act(t, 'raise', 9))
+  act(t, 'raise', 10)
+})

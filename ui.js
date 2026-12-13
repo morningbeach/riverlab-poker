@@ -74,23 +74,17 @@ let config = { count: 5, depth: 100, sound: false, colors: false, auto: false },
   started = Date.now(),
   raiseTo = 0,
   onlyStar = false
-try {
-  let saved = JSON.parse(localStorage.getItem('riverlab2'))
-  if (saved) {
-    ;({ config, tables, records, focus, started } = saved)
-    if (saved.tableDepths?.length === 5) tableDepths = saved.tableDepths
-  }
-} catch {}
+const savedGame = gameSlot.load()
+if (savedGame) {
+  ;({ config, tables, records, focus, started } = savedGame)
+  if (savedGame.tableDepths?.length === 5) tableDepths = savedGame.tableDepths
+}
 if (!tables.length) tables = seats.slice(0, 5).map((_, i) => exercise(i))
 function save() {
-  try {
-    localStorage.setItem(
-      'riverlab2',
-      JSON.stringify({ tables, focus, records, config, started, tableDepths }),
-    )
-  } catch {
-    toast('儲存空間不足，目前僅保留在記憶體。')
-  }
+  gameSlot.write({ schema: 1, tables, focus, records, config, started, tableDepths })
+  const message = [gameSlot.warning, practiceSlot.warning].filter(Boolean).join(' ')
+  $('#storageWarning').textContent = message
+  $('#storageWarning').hidden = !message
 }
 let timer
 function toast(msg) {
@@ -691,7 +685,7 @@ async function dispatch(cmd, element) {
 }
 function archive(t) {
   t.completedAt = Date.now()
-  t.version = '1.1.1'
+  t.version = '1.1.2'
   records.unshift(t)
   records.length = Math.min(500, records.length)
 }

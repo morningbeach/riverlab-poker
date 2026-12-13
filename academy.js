@@ -35,16 +35,10 @@ const Academy = (() => {
     stacks: [40, 30, 20, 10],
     prizes: [50, 30, 20],
   }
-  try {
-    let saved = JSON.parse(localStorage.getItem('riverlab-study-1'))
-    if (saved) Object.assign(state, saved)
-  } catch {}
+  const savedPractice = practiceSlot.load()
+  if (savedPractice) Object.assign(state, savedPractice)
   function storeState() {
-    try {
-      localStorage.setItem('riverlab-study-1', JSON.stringify(state))
-    } catch {
-      toast('練習進度暫時無法寫入。')
-    }
+    practiceSlot.write(state)
   }
   const today = () => new Date().toLocaleDateString('sv-SE')
   const selected = (a, b) => (a === b ? 'chosen' : '')

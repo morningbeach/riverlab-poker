@@ -39,6 +39,7 @@ function app(store = new Map()) {
   for (let match of read('index.html').matchAll(/<script src="([^"?]+)/g))
     vm.runInContext(read(match[1]), context)
   return {
+    warning: () => select('#storageWarning').textContent,
     html: () => select('#root').innerHTML,
     send: (k) => context.dispatch(k),
     data: () => JSON.parse(store.get('riverlab-study-1')),
@@ -133,7 +134,7 @@ test('five bet drafts survive navigation and reload without crossing tables or d
   }
   await ui.send('fold:4')
   assert.equal(ui.game().tables[4].draft, undefined)
-  assert.equal(ui.game().records[0].version, '1.1.1')
+  assert.equal(ui.game().records[0].version, '1.1.2')
   assert.ok(ui.game().records[0].completedAt)
   assert.equal(ui.game().records[0].log.findLast((a) => !a.i).hinted, false)
   assert.deepEqual(ui.game().tables.slice(0, 4), prev.tables.slice(0, 4))
@@ -145,4 +146,57 @@ test('step replay navigates both directions, then restores a hero decision', asy
   for (let n of [0, 4, 5, 4, ui.game().records[0].log.length, 9]) await ui.send('frame:' + n)
   await ui.send('retry:9')
   assert.equal(ui.game().tables[0].sourceStep, 9)
+})
+test('legacy five-table snapshot restores missing optional fields and preserves original backup', async () => {
+  const store = new Map()
+  let ui = app(store)
+  await ui.send('fold:0')
+  let legacy = ui.game()
+  delete legacy.schema
+  delete legacy.tableDepths
+  const old = JSON.stringify(legacy)
+  store.set('riverlab2', old)
+  ui = app(store)
+  assert.equal(store.get('riverlab2-previous'), old)
+  assert.equal(ui.game().records.length, 1)
+  assert.deepEqual(ui.game().tables, legacy.tables)
+  assert.equal(ui.warning(), '')
+})
+test('invalid or newer game data cannot be overwritten, previous snapshot can be viewed', async () => {
+  const store = new Map()
+  let ui = app(store)
+  await ui.send('select:3')
+  await ui.send('select:1')
+  for (const broken of ['{', 'null', '{"tables":[]}', JSON.stringify({ ...ui.game(), schema: 100 })]) {
+    store.set('riverlab2', broken)
+    const reading = app(store)
+    assert.match(reading.html(), /牌桌 04/)
+    assert.match(reading.warning(), /上次備份/)
+    await reading.send('select:2')
+    assert.equal(store.get('riverlab2'), broken)
+  }
+})
+test('malformed practice data stays untouched and does not disable independent game saves', async () => {
+  const store = new Map([['riverlab-study-1', '{']])
+  const ui = app(store)
+  await ui.send('nav:lab')
+  await ui.send('lab.tab:icm')
+  assert.match(ui.warning(), /專項訓練/)
+  assert.equal(store.get('riverlab-study-1'), '{')
+  await ui.send('nav:play')
+  await ui.send('select:2')
+  assert.equal(ui.game().focus, 2)
+})
+test('a stale tab cannot roll back the other tab’s hand or study history', async () => {
+  const store = new Map()
+  const active = app(store),
+    stale = app(store)
+  await active.send('fold:0')
+  await active.send('nav:lab')
+  await active.send('lab.answer:0')
+  await stale.send('select:1')
+  await stale.send('nav:lab')
+  assert.match(stale.warning(), /其他分頁/)
+  assert.equal(active.game().records.length, 1)
+  assert.equal(active.data().history.length, 1)
 })
