@@ -18,6 +18,25 @@ function createStreetCoach({button,check,exact,board,amount,equityResult,due,upd
     const c=cards.split(' ')
     return {hole:c.slice(0,2),board:c.slice(2),a,b,source:'example'}
   })
+  const monoDemos=['As Qd','Ah Qd','Ah Qh'].map(cards=>({
+    hole:cards.split(' '),board:['2h','7h','Jh'],a:'KK',b:'AKs',source:'example'
+  }))
+  const mono=q=>q.board.length===3 && q.board.every(c=>c[1]===q.board[0][1])
+  function monoProof(q) {
+    const a=Study.monotoneFlop(q.hole,q.board,q.a),b=Study.monotoneFlop(q.hole,q.board,q.b)
+    const {held,left,unconditional}=a
+    const formula=(n,k)=>[`C(${k},2)`,`C(${n},2) − C(${n-k},2)`,`C(${n},2)`][held]
+    const explain=['兩張都要同花色，才能在公牌湊出同花。你沒有這個花色的底牌，無法靠它提高同花點數。',
+      '還差一張。用全部發法扣掉兩張都沒中的發法。','已成同花，仍可能輸給更高的同花或葫蘆等牌型。'][held]
+    const proof=(label,x)=>`<details><summary>${label} · ${x.n} 組 · 約 ${amount(100*x.hits/x.total)}%</summary>
+      <p>每組再扣兩張對手牌，剩 C(45,2) = 990 種。按組合權重加總，${x.hits} ÷ ${x.total}。</p>
+      ${x.cases.map(c=>`<p>${c.pair.join(' ')} · 權重 ${c.weight} · 剩 ${c.remaining} 張<br>${formula(45,c.remaining)} = ${c.ways} 種</p>`).join('')}</details>`
+    return `<section><b>單色翻牌 · ${['公牌後門同花','同花聽牌','已成同花'][held]}</b>
+      <p>底牌有 ${held} 張與翻牌同花色。${explain}</p>
+      <p>先不限定對手，剩 ${left} 張同花色。轉河不分順序，共 47 × 46 ÷ 2 = 1081 種。${formula(47,left)} = ${unconditional} 種，約 ${amount(100*unconditional/1081)}%。</p>
+      <small>C(n,2) = n × (n − 1) ÷ 2。只數湊齊五張該花色的機率，含公牌同花。勝平負另看攤牌權益。</small>
+      ${proof('A',a)}${proof('B',b)}</section>`
+  }
   const boardKey=q=>[...q.board].sort().join('')
   const legal=(text,cards)=>[...Study.riverWeights(text).keys()].some(k=>
     Study.combos[k].some(pair=>pair.every(c=>!cards.includes(c))))
@@ -43,7 +62,7 @@ function createStreetCoach({button,check,exact,board,amount,equityResult,due,upd
   function scan(rows) {
     const groups=new Map(),ids=new Map(),seen=new Set()
     for (const r of rows) {
-      check(exact(r,'id uid model status at day offset retry review choice correct hole board a b source origin'))
+      check(exact(r,'id uid model status at day offset retry review choice correct hole board a b source origin'+(Object.hasOwn(r,'shift')?' shift':'')))
       check(r.model===model && r.status==='unscored' && Number.isSafeInteger(r.at) && r.at>0 &&
         r.at<=Date.now() && blindDateValid(r) && typeof r.uid==='string' && /^[a-z0-9-]{6,64}$/.test(r.uid) &&
         !ids.has(r.uid) && [0,1,2].includes(r.choice) && [0,1,2].includes(r.correct))
@@ -60,11 +79,12 @@ function createStreetCoach({button,check,exact,board,amount,equityResult,due,upd
       check(r.retry===!!g && (r.review===null || !!g && typeof r.review==='string' && !!r.review))
       if (g) check(['a','b','source','correct'].every(k=>g.first[k]===r[k]) &&
         g.first.board.join('')===r.board.join('') && g.first.hole.join('')===r.hole.join(''))
-      else check(r.source==='example'?demos.some(q=>key(q)===r.id && r.a===q.a && r.b===q.b):
+      else check(r.source==='example'?demos.concat(monoDemos).some(q=>key(q)===r.id && r.a===q.a && r.b===q.b):
         r.source==='archive' && (origin || pairs.some(([a,b])=>a===r.a && b===r.b)))
+      if (Object.hasOwn(r,'shift')) check(g && r.review && r.shift===1+g.reviews%3)
       const plan=updatePlan(g?.plan,r)
-      if (g) {g.rows.push(r);g.plan=plan}
-      else groups.set(r.id,{first:r,rows:[r],plan,origin})
+      if (g) {g.rows.push(r);g.plan=plan;if (r.review) g.reviews++}
+      else groups.set(r.id,{first:r,rows:[r],plan,origin,reviews:0})
     }
     const all=[...groups.values()].sort((x,y)=>y.rows.at(-1).at-x.rows.at(-1).at)
     const ready=all.filter(g=>due(g.plan)).sort((a,b)=>a.plan.day.localeCompare(b.plan.day)||a.plan.at-b.plan.at)
@@ -146,6 +166,46 @@ function createStreetCoach({button,check,exact,board,amount,equityResult,due,upd
     }
     return [...buckets].sort((a,b)=>b[1].length-a[1].length)[0]||['',[]]
   }
+  // Civil-day window on the first answer only. A retry never changes
+  // which category was missed, or counts as an additional observation.
+  function recent(all,days) {
+    const end=localDay(new Date(Date.now()))
+    const start=new Date(Date.parse(end)-(days-1)*86400000).toISOString().slice(0,10)
+    const pool=all.filter(({first:r})=>r.source==='archive' && r.day>=start && r.day<=end)
+    const groups=new Map()
+    for (const g of pool) {
+      const r=g.first
+      if (!miss(r)) continue
+      const k=(mono(r)?'單色翻牌':name(r))+' · '+reason(r)
+      if (!groups.has(k)) groups.set(k,[])
+      groups.get(k).push(g)
+    }
+    const latest=list=>list.reduce((at,g)=>Math.max(at,g.first.at),0)
+    const [label,most]=[...groups].sort((a,b)=>b[1].length-a[1].length||
+      latest(b[1])-latest(a[1]))[0]||['',[]]
+    const missed=pool.filter(g=>miss(g.first)).length
+    return {start,end,pool,missed,label,most}
+  }
+  function recentReport(all,days) {
+    const {start,end,pool,missed,label,most}=recent(all,days)
+    const block=(label,list)=>`<section><b>${label} · ${list.length} 題</b>
+      <p>首答吻合 ${rate(list.map(g=>g.first))}</p></section>`
+    show('五桌首答 · 近 '+days+' 天',`<div class="riverWorkshop riverRecall streetQuiz">
+      <div class="coachActions">${act('window-7','近 7 天',days===7?'primary':'secondary')}${act('window-30','近 30 天',days===30?'primary':'secondary')}</div>
+      <small>${start} 至 ${end} · 以首次作答當地日計，排除教學範例、重試和複習。</small>
+      ${most.length?`<b>先練${label}</b>
+        <p>${pool.length} 題中首答錯 ${missed} 題，這類占 ${most.length} 題，數量最多。並列時先選最近出錯的一類。</p>
+        ${act('target-'+days,'重練這類 · '+Math.min(10,most.length)+' 題','primary')}`:
+        `<p>${pool.length?'這段期間沒有首答錯題。':'尚無五桌首答樣本。'}</p>`}
+      <div class="streetBuckets">${block('單色翻牌',pool.filter(g=>mono(g.first)))}${block('其他翻牌',pool.filter(g=>g.first.board.length===3&&!mono(g.first)))}${block('轉牌',pool.filter(g=>g.first.board.length===4))}</div>
+      <small>題目由你選練，數量和難度不一。只用來安排練習，不能推論進步。重練不影響到期日期。</small>${menuButton()}</div>`)
+  }
+  function shifted(q,shift) {
+    if (!shift) return q
+    const suits='shdc'
+    const rotate=c=>c[0]+suits[(suits.indexOf(c[1])+shift)%4]
+    return {...q,hole:q.hole.map(rotate),board:q.board.map(rotate)}
+  }
   function samples(all,n) {
     const list=all.filter(g=>g.first.board.length===n)
     const rows=list.flatMap(g=>g.rows)
@@ -155,12 +215,14 @@ function createStreetCoach({button,check,exact,board,amount,equityResult,due,upd
   async function home() {
     try {
       const {all,ready}=scan(await answerJournal(db,undefined,true))
+      const {pool,label,most}=recent(all,7)
       return `<div class="riverTransfer"><b>翻牌與轉牌 · 到期 ${ready.length} 題</b>
         <p>${all.length?'已練 '+all.length+' 個不同決策，重試與複習分開計算。':'從五桌單挑牌譜練權益比較，也可先學轉牌補牌。'}</p>
-        <div class="coachActions">${ready.length?act('due','當街複習 · '+ready.length,'primary'):''}${menuButton()}${act('lesson','轉牌聽牌短課')}</div></div>`
+        ${most.length?`<p>近 7 天五桌首答 ${pool.length} 題，最多錯在${label}（${most.length} 題）。</p>`:''}
+        <div class="coachActions streetHome">${ready.length?act('due','當街複習 · '+ready.length,'primary'):''}${most.length?act('target-7','重練這類'):''}${act('window-7','五桌首答分析')}${menuButton()}${act('mono','單色翻牌短課')}${act('lesson','轉牌聽牌短課')}</div></div>`
     } catch {return '<p>當街盲測讀取失敗，請檢查本機儲存。</p>'+menuButton()}
   }
-  let queue=[],state,history=[]
+  let queue=[],state,history=[],reportPage,sourcePage
   function pairedReport(all) {
     const linked=all.filter(g=>g.origin)
     if (!linked.length) return ''
@@ -172,6 +234,44 @@ function createStreetCoach({button,check,exact,board,amount,equityResult,due,upd
       <p>新題首次 ${rate(linked.map(g=>g.first))} · 其中異日首次 ${rate(later.map(g=>g.first))}</p>
       <p>同日 ${same.length} 題 · 日期倒序 ${linked.length-same.length-later.length} 題 · 來源原題重試 ${rate(retried)}</p>
       <small>異日指作答當地日晚於來源錯答日。底牌、位置和下注可能不同，僅固定街次與 A/B 假設。新題首次和原題重試的分母不同，不能直接判斷進步。</small></details>`
+  }
+  function byMistake(all,start) {
+    history=all
+    reportPage=start
+    sourcePage=null
+    const groups=new Map()
+    for (const g of all) {
+      if (!g.origin) continue
+      for (const r of g.rows) {
+        const key=r.day+' · '+name(g.origin)+' · '+reason(g.origin)
+        if (!groups.has(key)) groups.set(key,{sources:new Set(),rows:[]})
+        const bucket=groups.get(key)
+        bucket.sources.add(g.origin.id)
+        bucket.rows.push(r)
+      }
+    }
+    const list=[...groups].sort(([x],[y])=>y.localeCompare(x))
+    const sections=list.slice(start,start+6).map(([label,{sources,rows}])=>`<section>
+      <b>${label}</b><p>不同來源 ${sources.size} 題 · 新題首次 ${rate(rows.filter(r=>!r.retry))}<br>
+      一般重試 ${rate(rows.filter(r=>r.retry&&!r.review))} · 到期複習 ${rate(rows.filter(r=>r.review))}</p>
+      <details><summary>依來源回看</summary>${[...sources].map(id=>{
+        const i=history.findIndex(g=>g.first.id===id),r=history[i].first
+        return act('source-'+i,r.hole.join(' ')+' · '+r.board.join(' '))
+      }).join('')}</details></section>`).join('')
+    show('換題錯因回查',`<div class="riverWorkshop riverRecall streetQuiz">
+      <p>按新題作答當地日、原題街次與當時的錯因分組。分數為吻合次數 / 作答次數。同一原題在各組各算一次，少量練習不能推論趨勢。</p>
+      ${sections||'尚無同街換題紀錄。'}
+      <div class="coachActions">${start?act('dates-'+(start-6),'上一頁'):''}${start+6<list.length?act('dates-'+(start+6),'下一頁'):''}${menuButton()}</div></div>`)
+  }
+  function siblings(i,start=0) {
+    const src=history[i].first
+    sourcePage=i+'x'+start
+    const list=history.map((g,n)=>({g,n})).filter(x=>x.g.origin?.id===src.id)
+    show('同一來源 · 全部日期',`<div class="riverWorkshop riverRecall streetQuiz">
+      ${board(src)}<p>A　${esc(src.a)} · B　${esc(src.b)} · 共 ${list.length} 個新牌面</p>
+      ${act('read-'+i,'回看原題')}
+      ${list.slice(start,start+6).map(({g,n})=>act('read-'+n,g.first.day+' · '+reason(g.origin)+' · '+g.first.board.join(' '))).join('')}
+      <div class="coachActions">${start?act('source-'+i+'x'+(start-6),'上一頁'):''}${start+6<list.length?act('source-'+i+'x'+(start+6),'下一頁'):''}${act('dates-'+reportPage,'回錯因回查')}</div></div>`)
   }
   function comparison(g,solved) {
     const src=g.origin
@@ -187,16 +287,18 @@ function createStreetCoach({button,check,exact,board,amount,equityResult,due,upd
   function menu(data,start=0) {
     const {all,ready}=data,[label,redo]=focus(all)
     history=all
+    sourcePage=null
     show('當街權益盲測',`<section class="riverWorkshop riverRecall streetQuiz">
       <b>五桌封存 · 從最近未答的單挑決策開始</b>
       <div class="coachActions">${act('flop','翻牌盲測','primary')}${act('turn','轉牌盲測','primary')}</div>
       ${ready.length?act('due','最早到期 · '+ready.length,'primary wide'):''}
-      ${act('lesson','轉牌聽牌短課 · 先數補牌')}${act('examples','六道教學範例')}
+      ${act('mono','單色翻牌短課')}${act('lesson','轉牌聽牌短課 · 先數補牌')}${act('examples','六道教學範例')}
       ${redo.length?`<section><b>推薦 · ${label}</b><p>各題最近一次仍答錯，以這類最多（${redo.length} 題）。並列時先練最近答過的一類。</p>${act('focus','重練這類 · '+Math.min(10,redo.length),'primary wide')}</section>`:''}
       <small>每批最多 10 題。每街相同底牌與公牌合併計一次，含教學範例。不同範圍的單挑試算，沒有推斷對手打法。GTO 未評分。</small>
       <details><summary>作答統計 · 吻合次數 / 作答次數</summary>${samples(all,3)}${samples(all,4)}
         <small>首答錯誤隔日複習，答對再隔 3、7 日，複習答錯回隔日。一般重試不改日期。樣本少，不能證明進步。</small></details>
-      ${pairedReport(all)}
+      ${act('window-7','五桌首答分析 · 7 / 30 天')}
+      ${pairedReport(all)}${all.some(g=>g.origin)?act('dates','換題錯因回查'):''}
       ${all.slice(start,start+6).map(({first:r,rows},i)=>act('read-'+(start+i),r.day+' · '+name(r)+' · '+(r.origin?'換題':r.source==='archive'?'五桌':'範例')+' · '+rows.length+' 次')).join('')}
       <div class="coachActions">${start?act('page-'+(start-6),'上一頁'):''}${start+6<all.length?act('page-'+(start+6),'下一頁'):''}${button('backup','備份與還原')}</div>
     </section>`)
@@ -231,18 +333,20 @@ function createStreetCoach({button,check,exact,board,amount,equityResult,due,upd
   function ask(index,retry=false) {
     const item=queue[index]
     if (!item) return
-    const q=item.q
-    state={q,index,ref:retry?null:item.ref,fresh:!retry && item.fresh,origin:retry?null:item.origin,prior:item.prior}
+    const shift=retry?0:item.shift
+    const q=shifted(item.q,shift)
+    state={q:item.q,shift,index,ref:retry?null:item.ref,fresh:!retry && item.fresh,origin:retry?null:item.origin,prior:item.prior}
     show(name(q)+'盲測 · '+(index+1)+' / '+queue.length,`<section class="riverWorkshop riverRecall streetQuiz">
       <b>${q.source==='archive'?'五桌封存':'教學範例'} · 哪個範圍讓你的攤牌權益更高？</b>
       ${board(q)}
+      ${mono(q)?'<p>三張翻牌同花色。先數你有幾張這個花色，再想對手可能拿走哪些牌。</p>':''}
       <div class="streetChoices">${act('pick-0','A　'+esc(q.a))}${act('pick-2','B　'+esc(q.b))}</div>
       ${act('pick-1','兩者等值')}
       <small>street-equity-1 · 單挑，不再下注。未標權重為 100，每個合法組合依權重計算。假設範圍不代表真實對手。只在本機記錄，GTO 未評分。</small>
       <div id="quizStatus" role="status"></div></section>`)
   }
   function feedback(g,solved,index) {
-    const {a,b}=solved,r=g.rows.at(-1),q=g.first
+    const {a,b}=solved,r=g.rows.at(-1),q=shifted(g.first,state.shift)
     const retries=g.rows.filter(x=>x.retry&&!x.review),reviews=g.rows.filter(x=>x.review)
     const diff=amount(100*(b.equity-a.equity))
     const title=miss(r)?reason(r):'答對了'
@@ -253,14 +357,17 @@ function createStreetCoach({button,check,exact,board,amount,equityResult,due,upd
       <b>${title} · ${labels[r.correct]}</b>
       <p>你選${labels[r.choice]}。A 約 ${amount(100*a.equity)}%，B 約 ${amount(100*b.equity)}%。權益差 B − A ≈ ${diff} 個百分點。</p>
       <div class="coachActions">${next}${act('retry','重試')}</div>
+      ${queue[index]?.back?act('source-'+queue[index].back,'回同一來源'):''}
       ${state.source?act('fresh',g.origin?'同街再一手':'沿用 A/B 換新牌面'):''}
       ${board(q)}
+      ${state.shift?'<p>到期盲測已統一換花色。相同花色關係與範圍權益不變，沿用原題排程。</p>':''}
+      ${mono(q)?monoProof(q):''}
       ${comparison(g,solved)}
       ${q.board.length===4?rivers(solved):''}
       <small>首次 ${rate([q])} · 重試 ${rate(retries)} · 複習 ${rate(reviews)}${g.plan?' · 下次 '+g.plan.day:''}</small>
       ${q.board.length===4?'<details><summary>這手有哪些同花或兩頭順補牌？</summary>'+drawProof(q)+'</details>':''}
       ${equityResult('A　'+esc(q.a),a)}${equityResult('B　'+esc(q.b),b)}
-      <details><summary>作答時間線 · ${g.rows.length} 次</summary>${g.rows.map(x=>`<p>${x.day} · ${x.review?'間隔複習':x.retry?'重試':'首次'} · ${labels[x.choice]} · ${miss(x)?reason(x):'吻合'}</p>`).join('')}</details>
+      <details><summary>作答時間線 · ${g.rows.length} 次</summary>${g.rows.map(x=>`<p>${x.day} · ${x.review?'間隔複習':x.retry?'重試':'首次'} · ${labels[x.choice]} · ${miss(x)?reason(x):'吻合'}</p>${x.shift?`<details><summary>當時的換色牌面</summary>${board(shifted(x,x.shift))}</details>`:''}`).join('')}</details>
       <small>street-equity-1 · 固定範圍單挑到底，所有合法組合及後續公牌逐一列舉。顯示約至小數三位，依未取整值判定。沒有下注策略評分，GTO 未評分。</small>${more||queue[index+1]?menuButton():''}</section>`)
   }
   async function submit(choice) {
@@ -271,13 +378,14 @@ function createStreetCoach({button,check,exact,board,amount,equityResult,due,upd
     out.textContent='正在列舉，完成後才保存…'
     try {
       const {q,ref,index}=s
-      const solved=await solve(q,current)
+      const solved=await solve(shifted(q,s.shift),current)
       if (s.prior) await solve(s.prior,current)
       if (!current()) return
       const at=Date.now(),id=key(q)
       const r={id,model,status:'unscored',at,day:localDay(new Date(at)),offset:new Date(at).getTimezoneOffset(),
         uid:crypto.randomUUID?.()||at.toString(36)+'-'+Math.random().toString(36).slice(2),choice,correct:solved.correct,
         review:ref??null,origin:s.origin??null,hole:q.hole,board:q.board,a:q.a,b:q.b,source:q.source}
+      if (s.shift) r.shift=s.shift
       let g
       await changeAnswers(db,(rows,keys,store)=>{
         const old=rows.filter(x=>x.id===id)
@@ -310,19 +418,26 @@ function createStreetCoach({button,check,exact,board,amount,equityResult,due,upd
       if (!current()) return
       const {all,groups,ready}=data
       if (op==='menu'||op==='page') return menu(data,+n||0)
+      if (op==='window') return recentReport(all,n==='30'?30:7)
+      if (op==='dates') return byMistake(all,+n||0)
+      if (op==='source') return siblings(...String(n).split('x').map(Number))
       if (op==='read') {
         const g=groups.get(history[+n].first.id),solved=await solve(g.first,current)
         if (g.origin) check((await solve(g.origin,current)).correct===g.origin.correct)
         if (!current()) return
         check(solved.correct===g.first.correct)
         state={done:true,index:0}
-        queue=[{q:g.first,prior:g.origin}]
+        queue=[{q:g.first,prior:g.origin,back:sourcePage}]
         return feedback(g,solved,0)
       }
       const batch=[]
       if (op==='due') {
         refreshBlindHome()
-        for (const g of ready) batch.push({q:g.first,ref:g.plan.ref,prior:g.origin})
+        for (const g of ready) batch.push({q:g.first,ref:g.plan.ref,prior:g.origin,shift:1+g.reviews%3})
+      } else if (op==='target') {
+        const days=n==='30'?30:7
+        for (const g of recent(all,days).most.slice(0,10)) batch.push({q:g.first,prior:g.origin})
+        if (!batch.length) return recentReport(all,days)
       } else if (op==='focus') {
         for (const g of focus(all)[1].slice(0,10)) batch.push({q:g.first,prior:g.origin})
       } else if (op==='fresh') {
@@ -332,7 +447,7 @@ function createStreetCoach({button,check,exact,board,amount,equityResult,due,upd
         await queryArchive({source:'random',street},0,undefined,false,t=>{
           if (!current()) return false
           const q=question(t,street)
-          if (!q) return
+          if (!q || (mono(source)&&!mono(q))) return
           if (seen.has(boardKey(q))) {known++;return}
           const cards=q.hole.concat(q.board)
           if (!legal(source.a,cards)||!legal(source.b,cards)) {blocked++;return}
@@ -340,15 +455,15 @@ function createStreetCoach({button,check,exact,board,amount,equityResult,due,upd
           return false
         })
         if (current()&&!batch.length) return show('尚無同街新題',`<div class="riverWorkshop">
-          <p>五桌可重建的${name(source)}單挑決策，公牌已練 ${known} 手，原範圍缺合法組合 ${blocked} 手。請先累積更多隨機局。</p>${menuButton()}</div>`)
-      } else if (op==='examples') {
-        for (const q of demos) batch.push({q:groups.get(key(q))?.first||q,prior:groups.get(key(q))?.origin})
-      } else if (['draws','flop','turn'].includes(op)) {
-        const street=op==='flop'?1:2,seen=new Set(groups.keys())
+          <p>五桌可重建的${mono(source)?'單色翻牌':name(source)}單挑決策，公牌已練 ${known} 手，原範圍缺合法組合 ${blocked} 手。請先累積更多隨機局。</p>${menuButton()}</div>`)
+      } else if (op==='examples'||op==='monodemo') {
+        for (const q of op==='examples'?demos:monoDemos) batch.push({q:groups.get(key(q))?.first||q,prior:groups.get(key(q))?.origin})
+      } else if (['draws','flop','turn','mono'].includes(op)) {
+        const street=op==='flop'||op==='mono'?1:2,seen=new Set(groups.keys())
         await queryArchive({source:'random',street},0,undefined,false,t=>{
           if (!current()) return false
           const q=question(t,street)
-          if (!q || seen.has(key(q))) return
+          if (!q || (op==='mono'&&!mono(q)) || seen.has(key(q))) return
           if (op==='draws'&&!Study.turnDraws(q.hole,q.board).candidates.length) return
           seen.add(key(q))
           if (batch.length===10) {
@@ -359,6 +474,9 @@ function createStreetCoach({button,check,exact,board,amount,equityResult,due,upd
         })
       }
       if (!current()) return
+      if (!batch.length && op==='mono') return show('單色翻牌短課',`<div class="riverWorkshop">
+        <p>目前沒有未答的五桌單挑單色翻牌。三張公牌同花色時，先數底牌有幾張相同花色，再比較對手阻擋的牌。</p>
+        ${act('monodemo','三題教學範例','primary')}${menuButton()}</div>`)
       if (!batch.length) return show('當街權益盲測',`<div class="riverWorkshop">${op==='due'?'尚無到期題。':op==='focus'?'沒有待重練的錯題。':'尚無未答且可重建的五桌隨機單挑決策。只取玩家實際行動，排除重打。'+(op==='draws'?'這組另需同花或兩頭順聽牌。':'')}${act('examples','先練教學範例')}${menuButton()}</div>`)
       queue=batch
       ask(0)

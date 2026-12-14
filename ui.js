@@ -978,7 +978,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -1773,12 +1773,15 @@ const RiverCounter=(()=>{
         ${RiverReview.board(q.spot)}<div id="customResult" aria-live="polite"></div></div>`)
     }
     const {spot,changes,index}=q
-    const {a,k,from,to}=changes[index]
+    const {a,b,k,from,to}=changes[index]
     $('#customResult').innerHTML=`<section class="riverGuess">
-      <b>只改一類 · ${k}　${from} → ${to}</b>
+      ${q.review?.rank===2?`<b>抓詐唬 · 面對下注，要跟嗎？</b>
+        <p>底池含對手下注 ${spot.before} BB，跟注 ${spot.call} BB。</p>
+        <p class="catchWeights">假設 B ${b.split(' ').map(v=>`<span>${esc(v.replace(':',' '))}</span>`).join('')}</p>
+        <small>先算打平門檻，再按權重數贏和平的組合。單挑無抽水，只比較跟棄。</small>`:`<b>只改一類 · ${k}　${from} → ${to}</b>
       ${q.review?`<p>A　${esc(a)}</p><p>B 只改上方權重。底池 ${spot.before} BB，跟注 ${spot.call} BB。B 怎麼選？</p>`:
         `<p>以 A 為起點。假設 B 只改這個權重，其他牌不變。底池 ${spot.before} BB，跟注 ${spot.call} BB。你選哪個？</p>
-        <details><summary>核對起點 A</summary>${esc(a)}</details>`}
+        <details><summary>核對起點 A</summary>${esc(a)}</details>`}`}
       <div class="coachActions">${labels.map((x,i)=>btn('counter:'+i,x,'secondary')).join('')}</div>
       <small>提交後在本機記錄自己的牌、公牌、金額、範圍與答案，不含對手暗牌。只驗算假設，GTO 未評分。</small>
       <div id="counterError" role="status"></div></section>`
@@ -1800,7 +1803,7 @@ const RiverCounter=(()=>{
     if (!q || q.spot!==customSpot || q.busy) return
     const {spot,changes,index}=q
     if (q.done) {
-      if (arg==='retry'||arg==='next') ask({spot,changes,review:q.review?{...q.review,ref:null,fresh:null}:null,index:arg==='next'?(index+1)%changes.length:index})
+      if (arg==='retry'||arg==='next') ask({spot,changes,review:q.review?{...q.review,ref:null,fresh:null,newCatch:false}:null,index:arg==='next'?(index+1)%changes.length:index})
       return
     }
     if (!/^[012]$/.test(arg)) return
@@ -1835,12 +1838,15 @@ const RiverCounter=(()=>{
     const threshold=spot.call/(spot.before+spot.call)
     const gap=(right.equity-threshold)*100
     const distance=Math.abs(gap)<0.001?'不到 0.001':String(+Math.abs(gap).toFixed(3))
+    const actions=`<div class="coachActions">${q.review?.actions||''}${btn('counter:retry','重試這題','secondary')}${changes.length>1?btn('counter:next','換個權重','secondary'):''}</div>`
     out.innerHTML=`<b>${missed?'再想一次':'判斷吻合'} · 你選${labels[+arg]}，B 為${labels[correct]}</b>
-      <p>${k}　${from} → ${to}。${first.origin?'沿用來源錯題的跟注門檻與權重，換牌後重新列舉合法組合。':'本題選擇'+((q.review?q.review.rank:index)?'接近跟棄門檻的變化':'讓跟注 EV 變動最大的調整')+'，候選權重為 0、25、50、100。'}</p>
+      ${q.review?.rank===2?actions:''}
+      ${q.review?.rank===2?`<p>假設 B　${esc(b)}<br>反例 A　${esc(a)}</p>${RiverReview.catchProof(spot,left,right)}`:
+        `<p>${k}　${from} → ${to}。${first.origin?'沿用來源錯題的跟注門檻與權重，換牌後重新列舉合法組合。':'本題選擇'+((q.review?q.review.rank:index)?'接近跟棄門檻的變化':'讓跟注 EV 變動最大的調整')+'，候選權重為 0、25、50、100。'}</p>`}
       <p>B 的攤牌權益${right.ev===0?'正好等於門檻':(right.ev>0?'高於':'低於')+'門檻 '+distance+' 個百分點'}。${missed?'先用跟注額除以跟注後底池，再比較勝加半平的比例。':''}</p>
       <p>同題首答 ${Number(first.choice===correct)} / 1 · 重試 ${retries.filter(x=>x.choice===correct).length} / ${retries.length} · 間隔複習 ${reviews.filter(x=>x.choice===correct).length} / ${reviews.length}。同手重練不增加牌局樣本。</p>
       <p>${plan?'下次複習 '+plan.day:reviews.length?'已完成三次間隔複習。':''}</p>
-      <div class="coachActions">${q.review?.actions||''}${btn('counter:retry','重試這題','secondary')}${changes.length>1?btn('counter:next','換個權重','secondary'):''}</div>
+      ${q.review?.rank===2?'':actions}
       ${!q.review && blindRun?'':RiverReview.follow(first)}${RiverReview.slider(first)}
       ${customProof(spot,left,right,'calc')}`
     out.scrollIntoView?.({block:'start'})

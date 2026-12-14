@@ -460,3 +460,46 @@ test('turn trace matches each conditional river and sums to the original equity 
     }
   }
 })
+
+test('monotone flop counts both future cards and each weighted opponent blocker independently',()=>{
+  const board=['2h','7h','Jh']
+  for (const [held,hole] of [['As','Qd'],['Ah','Qd'],['Ah','Qh']].entries()) {
+    const d=S.monotoneFlop(hole,board,'AKs:25 KK:70 QQ:0')
+    assert.equal(d.held,held)
+    assert.equal(d.unconditional,[45,378,1081][held])
+    let hits=0,total=0
+    for (const [k,w] of [['AKs',25],['KK',70]]) for (const pair of S.combos[k]) {
+      const seen=new Set([...hole,...board,...pair])
+      if (seen.size!==7) continue
+      const deck=S.deck.filter(c=>!seen.has(c))
+      for (const [i,c] of deck.entries()) for (const b of deck.slice(i+1)) {
+        if ([...hole,...board,c,b].filter(x=>x.endsWith('h')).length>=5) hits+=w
+        total+=w
+      }
+    }
+    assert.deepEqual([d.hits,d.total],[hits,total])
+  }
+  assert.throws(()=>S.monotoneFlop(['Ah','2h'],board,'AA'))
+  assert.throws(()=>S.monotoneFlop(['Ah','Ad'],['4h','2h','6d'],'KK'))
+  assert.throws(()=>S.monotoneFlop(['As','Ad'],['Ah','2h','6h'],'AA'))
+})
+
+test('bluff catching reverses the call edge at the same price, counting wins, splits and losses independently',()=>{
+  const signs=new Set()
+  for (const last of ['9d','9c','9s','9h']) {
+    const spot={hole:['Ts','Th'],board:['2h','4d','6c','8s',last],before:4.5,call:2}
+    const q=S.bluffCatch(spot,E.evaluate)
+    assert.deepEqual(q,S.bluffCatch({...spot,hole:['Th','Ts']},E.evaluate))
+    const [a,b]=[q.a,q.b].map(text=>S.customRiver(spot,text,E.evaluate))
+    assert.ok(a.ev*b.ev<0)
+    signs.add(Math.sign(b.ev))
+    assert.ok(b.wins && b.losses && b.ties)
+    assert.equal(b.ties,10)
+    for (const r of [a,b]) {
+      close(r.ev,(4.5*r.wins+1.25*r.ties-2*r.losses)/r.mass)
+      assert.ok(r.classes.every(x=>[x.win,x.tie,x.loss].filter(Boolean).length===1))
+    }
+  }
+  assert.equal(signs.size,2)
+  assert.equal(S.bluffCatch({hole:['2h','3h'],board:['As','Ks','Qs','Js','Ts'],before:5,call:2},E.evaluate),null)
+})

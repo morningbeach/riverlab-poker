@@ -422,6 +422,33 @@ const Study = (() => {
     if (!total) throw Error('沒有合法組合。')
     return {total,hits,wins,ties,losses,example}
   }
+  // Count five cards in the flop suit, including a flush on the board.
+  // These frequencies do not measure showdown equity.
+  function monotoneFlop(hole,board,text) {
+    const known=new Set(hole.concat(board)),suit=board[0]?.[1]
+    const matches=c=>c[1]===suit
+    if (hole.length!==2 || board.length!==3 || known.size!==5 ||
+        ![...known].every(c=>deck.includes(c)) || !board.every(matches)) throw Error('請核對單色翻牌。')
+    const held=hole.filter(matches).length,left=10-held
+    const choose2=n=>n*(n-1)/2
+    const count=(n,k)=>held===0?choose2(k):held===1?choose2(n)-choose2(n-k):choose2(n)
+    let hits=0,total=0,n=0
+    const cases=[]
+    for (const [k,weight] of riverWeights(text)) {
+      if (!weight) continue
+      for (const pair of combos[k]) {
+        if (pair.some(c=>known.has(c))) continue
+        const remaining=left-pair.filter(matches).length
+        const ways=count(45,remaining)
+        cases.push({pair,weight,remaining,ways})
+        n++
+        hits+=ways*weight
+        total+=990*weight
+      }
+    }
+    if (!total) throw Error('沒有合法組合。')
+    return {held,left,n,cases,hits,total,unconditional:count(47,left)}
+  }
   function riverWeights(text) {
     if (typeof text!=='string'||text.length>3000) throw Error('請輸入最多 169 個牌類。')
     const weights=new Map()
@@ -485,6 +512,34 @@ const Study = (() => {
   function boundaryValue({fixed,base,slope,n},weight) {
     if (!Number.isInteger(weight)||weight<0||weight>100) throw RangeError('權重限 0 至 100 整數')
     return (fixed+slope*weight)/(base+n*weight)
+  }
+  // A teaching range, derived only from visible cards and the price.
+  // Require pure value and pure losing classes and a genuine reversal.
+  function bluffCatch(spot,score) {
+    const {hole,board,before,call}=spot
+    const groups=river(hole,board,grid,score).groups
+    const value=groups.filter(g=>!g.win&&!g.tie).sort((a,b)=>b.loss-a.loss)[0]
+    const split=groups.find(g=>!g.win&&!g.loss)
+    if (!value) return null
+    const fixed=value.loss*100*call
+    const ties=split && split.tie*5*(before-call)<fixed/2?split:null
+    const cost=fixed-(ties?ties.tie*5*(before-call):0)
+    const candidates=[]
+    for (const {k,win,tie,loss} of groups) {
+      if (tie||loss||win*100*before<=cost) continue
+      for (const to of [25,50,100]) {
+        const edge=win*to*before-cost
+        if (!edge) continue
+        candidates.push({k,to,edge})
+      }
+    }
+    if (!candidates.length) return null
+    const seed=hole.concat(board).reduce((n,c)=>n+deck.indexOf(c),0)
+    const side=candidates.filter(c=>Number(c.edge>0)===seed%2)
+    const {k,to,edge}=(side.length?side:candidates).sort((a,b)=>Math.abs(a.edge)-Math.abs(b.edge))[0]
+    const from=edge>0?0:100
+    const range=w=>[value.k+':100%',ties&&ties.k+':10%',w&&k+':'+w+'%'].filter(Boolean).sort().join(' ')
+    return {a:range(from),b:range(to),k,from,to}
   }
   // Change one class at a time. Evaluate all 990 holdings just once, then
   // adjust the integer equity numerator and denominator for each candidate.
@@ -709,7 +764,7 @@ const Study = (() => {
     grade,
     diagnose, opponentReport, opponentContext,
     river,
-    riverWeight, streetEquities, turnDraws, drawOutcomes, customRiver, riverChanges, riverWeights, riverBoundary, boundaryValue, boundaryAnswer,
+    riverWeight, streetEquities, monotoneFlop, turnDraws, drawOutcomes, customRiver, bluffCatch, riverChanges, riverWeights, riverBoundary, boundaryValue, boundaryAnswer,
     compareRiver,
     icm,
     sixLesson,

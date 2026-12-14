@@ -213,8 +213,50 @@ const RiverReview=(()=>{
       [0,25,50,100].includes(to) && left.ev!==right.ev && correct===1+Math.sign(right.ev) &&
       Study.grid.every(x=>x===k || weight(left,x)===weight(right,x)),'權重或 EV 不符')
   }
+  async function catchLesson(data,anchor) {
+    const current=()=>modal.open && anchor===$('#modal .content')
+    const seen=new Set(data.all.filter(g=>!g.first.origin && g.first.a.includes('%')).map(g=>keyOf(g.first.spot)))
+    let question,used=0,skipped=0
+    await queryArchive({source:'random',street:'blind'},0,undefined,false,t=>{
+      if (!current()) return false
+      if (t.replay || t.exercise || t.tournament) return
+      const s=riverSpot(t,riverIndex(t))
+      if (!s || !['fold','call'].includes(t.log[s.index].action)) return
+      if (seen.has(keyOf(s))) {used++;return}
+      const {hole,board,before,call}=s,spot={hole,board,before,call}
+      const change=Study.bluffCatch(spot,evaluate)
+      if (!change) {skipped++;return}
+      question={spot,...change}
+      return false
+    })
+    if (!current()) return
+    if (!question) return show('河牌抓詐唬短課',`<div class="riverWorkshop">
+      <p>五桌單挑跟棄決策中，已練 ${used} 手，無法用一類權重翻轉跟棄 ${skipped} 手。請再累積隨機局。</p>
+      <p>先算跟注額 ÷ 跟注後底池，再比較你能贏的加權組合加上一半平手，占全部組合的比例。</p>
+      ${button('all','反例回看')}${boundButton('examples','先練門檻範例')}</div>`)
+    RiverCounter.review(question,{rank:2,newCatch:true,progress:'五桌 · 河牌抓詐唬',
+      actions:button('catch','下一手抓詐唬','primary')+button('all','反例回看')})
+  }
+  function catchProof(spot,left,right) {
+    const {hole,board,before,call}=spot
+    const known=hole.concat(board)
+    const list=right.classes.map(x=>{
+      const combos=Study.combos[x.k].filter(pair=>pair.every(c=>!known.includes(c)))
+      return `<p>${x.win?'能贏':x.tie?'平分':'落敗'} · ${x.k} × ${x.weight}% · ${x.n} 組<br>${combos.map(pair=>pair.join(' ')).join('、')}</p>`
+    }).join('')
+    return `<section><b>抓詐唬 · 還差多少權益？</b>
+      <p>跟注要付 ${call} BB。打平需 ${call} ÷ (${before} ＋ ${call}) ≈ ${amount(100*call/(before+call))}%。B 加權後，(${right.wins} ＋ ${right.ties} ÷ 2) ÷ ${right.mass} ≈ ${amount(100*right.equity)}%。</p>
+      <details><summary>B · 攤牌逐組核對</summary>${list}${right.ties?'':'<p>平分 0 組</p>'}</details>
+      <p>反例 A 只改你能贏的牌類，跟注 EV 從 B 的 ${amount(right.ev)} 變成 ${amount(left.ev)} BB，改選${left.ev>0?'跟注':'棄牌'}。</p>
+      <small>刻意挑選可翻轉的教學範圍。你能贏的牌未必是詐唬，無法從一手推論對手頻率。river-custom-1 · 約至小數三位，GTO 未評分。</small></section>`
+  }
   function rankOf(r) {
     if (r.origin) return -1
+    if (r.a.includes('%')) {
+      const change=Study.bluffCatch(r.spot,evaluate)
+      check(change && change.a===r.a && change.b===r.b,'無法重建抓詐唬選題')
+      return 2
+    }
     const rank=Study.riverChanges(r.spot,r.a,evaluate).findIndex(x=>x.a===r.a && x.b===r.b)
     check(rank>=0,'無法重建選題')
     return rank
@@ -284,7 +326,7 @@ const RiverReview=(()=>{
         ${wrong.length?button('practice','連練首答錯題',ready.length?'secondary':'primary'):''}
         ${wrong.some(g=>!g.first.origin)?button('lesson','錯因短課'):''}
         ${all.some(g=>g.first.origin)?button('pairs','新題回查'):''}
-        ${button('all','反例回看')}${transfer()}</div></div>`
+        ${button('catch','河牌抓詐唬短課')}${button('all','反例回看')}${transfer()}</div></div>`
     } catch {return '<p>河牌反例讀取失敗，請檢查瀏覽器儲存空間。</p>'}
   }
   let currentGroups=new Map(),items=[],mode='all',pageStart=0,days=0
@@ -328,7 +370,7 @@ const RiverReview=(()=>{
         <p>A　${esc(r.a)}<br>B　${esc(r.b)}<br>只改 ${r.k}，${r.from} → ${r.to}。B 為${labels[r.correct]}。</p>
         <div class="coachActions">${button('play-'+n,'重新作答')}${actions}</div>
         <details><summary>作答時間線 · 共 ${rows.length} 次</summary>${rows.map(x=>`<p>${when(x.at)} · ${x.review?'間隔複習':x.retry?'重試':'首答'} · ${labels[x.choice]} · ${x.choice===r.correct?'吻合':'未吻合'}</p>`).join('')}</details>
-        ${slider(r)}${customProof(s,left,right,'calc')}<small>river-custom-1 · 假設單挑、無抽水、無加注，合法組合逐一列舉，顯示約至小數三位。GTO 未評分。</small></div>`)
+        ${rank===2?catchProof(s,left,right):''}${slider(r)}${customProof(s,left,right,'calc')}<small>river-custom-1 · 假設單挑、無抽水、無加注，合法組合逐一列舉，顯示約至小數三位。GTO 未評分。</small></div>`)
     } catch {show('無法重建選題',`<p>舊題與目前的模型不符，紀錄已保留。</p>${actions}`)}
   }
   const canonical=x=>JSON.stringify(x,(_,v)=>v && typeof v==='object' && !Array.isArray(v)
@@ -825,6 +867,7 @@ const RiverReview=(()=>{
       const data=scan(await answerJournal(db))
       if (!modal.open || anchor!==$('#modal .content')) return
       currentGroups=data.groups
+      if (op==='catch') return await catchLesson(data,anchor)
       if (op==='direct') {
         lessons=[data.groups.get(lastSource)]
         return await fresh(data,0,anchor)
@@ -854,12 +897,13 @@ const RiverReview=(()=>{
       row.origin=review.fresh
       checkLink(row,data.groups,new Set(data.all.map(g=>boardKey(g.first.spot))))
     }
-    if (review && !review.fresh && !prior) throw Error('Missing original')
+    if (review?.newCatch) check(!prior,'這手已作答')
+    else if (review && !review.fresh && !prior) throw Error('Missing original')
     row.retry=!!prior
     row.review=review?.ref??null
     const plan=updatePlan(prior?.plan,row)
     const attempts=(prior?.rows||[]).concat(row)
     return {first:attempts[0],retries:attempts.filter(x=>x.retry&&!x.review),reviews:attempts.filter(x=>x.review),plan}
   }
-  return {command,home,board,preview,append,slider,slide,follow}
+  return {command,home,board,preview,append,slider,slide,follow,catchProof}
 })()

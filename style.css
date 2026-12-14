@@ -3376,3 +3376,13 @@ nav button[data-do='nav:drill']:not(.selected) {
 .streetQuiz .streetChoices button { color:var(--green); font-size:16px; font-weight:700; min-height:60px; }
 .streetQuiz #quizStatus:empty { display:none; }
 .streetQuiz section { min-width:0; font-variant-numeric:tabular-nums; }
+
+.streetBuckets { display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr)); }
+.streetBuckets b { color:var(--green); }
+.streetBuckets p { font-variant-numeric:tabular-nums; }
+.streetQuiz details > button { margin:3px 0; width:100%; }
+.riverRecall .catchWeights { display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-variant-numeric:tabular-nums; }
+.riverRecall .catchWeights span { color:var(--green); background:#172d28; padding:4px 7px; border-radius:6px; font-weight:600; }
+
+#blindHome .streetHome { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,122px),1fr)); gap:8px; }
+#blindHome .streetHome button { min-width:0; padding:8px; height:auto; min-height:48px; white-space:normal; }
