@@ -253,6 +253,42 @@ const Study = (() => {
     let n = wins + ties + losses
     return { n, wins, ties, losses, groups, equity: n ? (wins + 0.5 * ties) / n : null }
   }
+  // Relative weights are integer units per legal suit combination. Keep
+  // the numerator in half-pot units until the final division.
+  function customRiver({hole,board,before,call},text,score) {
+    if (!Number.isSafeInteger(before*2)||!Number.isSafeInteger(call*2)||!(before>call&&call>0))
+      throw Error('底池或跟注額無效。')
+    if (typeof text!=='string'||text.length>3000) throw Error('請輸入最多 169 個牌類。')
+    const weights=new Map()
+    for (const token of text.trim().split(/[\s,，、]+/).filter(Boolean)) {
+      const parts=/^([2-9TJQKA]{2}[so]?)(?:[:：](\d{1,3})%?)?$/.exec(token)
+      if (!parts||!grid.includes(parts[1])||Number(parts[2])>100)
+        throw Error('請用 AA、AKs:50 或 AKo:25 等格式，權重限 0 至 100 的整數。')
+      if (weights.has(parts[1])) throw Error('牌類重複，請合併成一個權重。')
+      if (parts[2]===undefined || +parts[2]>0) weights.set(parts[1],Number(parts[2]??100))
+      else weights.set(parts[1],0)
+    }
+    const keys=[...weights.keys()].filter(k=>weights.get(k)>0)
+    const legal=river(hole,board,keys,score)
+    if (!legal.n) throw Error('沒有正權重的合法組合。請檢查阻擋牌與權重。')
+    const byKey=new Map(legal.groups.map(x=>[x.k,x]))
+    const total=before+call
+    let wins=0,ties=0,losses=0,raw=0
+    const classes=keys.map(k=>{
+      const {win=0,tie=0,loss=0}=byKey.get(k)||{}
+      const weight=weights.get(k),n=win+tie+loss,initial=combos[k].length
+      raw+=initial
+      wins+=weight*win
+      ties+=weight*tie
+      losses+=weight*loss
+      return {k,weight,initial,n,win,tie,loss,
+        edge:weight*((2*win+tie)*total-2*n*call)}
+    })
+    const mass=wins+ties+losses
+    for (const x of classes) x.contribution=x.edge/(2*mass)
+    return {raw,n:legal.n,wins,ties,losses,mass,classes,
+      equity:(2*wins+ties)/(2*mass),ev:((2*wins+ties)*total-2*mass*call)/(2*mass)}
+  }
   // river-compare-1. Each contribution uses the CHANGE in the normalized
   // share of a class times its call EV. Rescaling a whole range cancels out.
   const riverClasses = ['AA','KK','QQ','AKs','AKo']
@@ -446,7 +482,7 @@ const Study = (() => {
     grade,
     diagnose,
     river,
-    riverWeight,
+    riverWeight, customRiver,
     compareRiver,
     icm,
     sixLesson,

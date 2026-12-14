@@ -282,3 +282,19 @@ test('spaced price schedule uses recorded civil dates across zones and rejects a
   const fake={...row,retry:true,delayed:true,day:'2027-01-02'}
   assert.throws(()=>S.variantSchedule([{...row,match:true},fake]))
 })
+
+test('custom river enumerates all legal combos, removes blocked and zero weights and reconciles contributions',()=>{
+  const spot={hole:['Ts','Th'],board:['2h','4d','6c','8s','9d'],before:4.5,call:2}
+  const calc=s=>S.customRiver(spot,s,E.evaluate)
+  const r=calc('AA AKs:50 AKo:25 TT:100 QQ:0')
+  assert.deepEqual([r.raw,r.n,r.mass,r.wins,r.ties,r.losses],[28,23,1200,500,100,600])
+  close(r.ev,5.5/12*6.5-2)
+  close(r.ev,r.classes.reduce((n,x)=>n+x.contribution,0))
+  close(r.ev,calc('AA:80 AKs:40 AKo:20 TT:80').ev)
+  for (const bad of ['','AA:0','AK','AA AA:20','KAs','KK:-4','JJ:101','<img>','QJo:2.3']) assert.throws(()=>calc(bad))
+  assert.throws(()=>S.customRiver({...spot,board:['Tc','Td','2s','3d','Js']},'TT',E.evaluate))
+  const full=calc(S.grid.join(' '))
+  assert.equal(full.raw,1326)
+  assert.equal(full.n,990)
+  close(full.equity,S.river(spot.hole,spot.board,S.grid,E.evaluate).equity)
+})

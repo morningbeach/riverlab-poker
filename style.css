@@ -3321,3 +3321,12 @@ nav button[data-do='nav:drill']:not(.selected) {
 .mixChart summary { cursor: pointer; padding: 12px 0; }
 .mixChart details label { display: block; }
 #mixFile { width: 100%; display: block; margin: 12px 0; }
+.customLesson textarea {
+  display:block; width:100%; max-width:100%; box-sizing:border-box;
+  background:#101518; color:inherit; font:16px/1.45 system-ui; border:1px solid var(--edge);
+  padding:10px; margin:6px 0; border-radius:8px; resize:vertical;
+}
+.customLesson .coachActions { margin:12px 0; }
+#customResult:not(:empty) { display:grid; gap:10px; margin:14px 0; overflow-wrap:anywhere; }
+.mixBackup label { display:block; }
+.mixBackup input { display:block; width:100%; margin-top:8px; }

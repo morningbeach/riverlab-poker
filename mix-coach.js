@@ -172,8 +172,9 @@ const MixCoach=(()=>{
     repeat=again
     const {id,k,ask:action,counts}=q,n=sum(counts)
     const spot=id.split('-')[0]
-    show((again?'重試':'頻率盲練')+' · '+(index+1)+' / '+queue.length,`<section class="riverWorkshop priceTest">
-      <small>${n?'這格有 '+n+' 次可比決策，選取與設定相差最多的動作。':'手選題 · 未引用原牌，先練加注頻率。'}${again?'沿用原題快照。':''}</small>
+    show((again?'重試':q.review?'異日頻率複習':'頻率盲練')+' · '+(index+1)+' / '+queue.length,`<section class="riverWorkshop priceTest">
+      ${q.review?'<b>第 '+(q.stage+1)+' 次間隔 · 依舊設定作答'+(changed(q)?'（已改表或移除）':'')+'</b>':''}
+      <small>${n?'這格有 '+n+' 次可比決策，選取與設定相差最多的動作。':'未引用原牌，先練加注頻率。'}${again?'沿用原題快照。':''}</small>
       <b>${context(id)} · ${k}</b><p>${Academy.mixSpots[spot][1]}</p>
       <label>你設定的${labels(id)[action]}頻率是幾 %？
         <input id="mixGuess" inputmode="numeric" autocomplete="off" placeholder="0 至 100 的整數"></label>
@@ -198,17 +199,36 @@ const MixCoach=(()=>{
     const raw=input.value.trim()
     if (!/^\d{1,3}$/.test(raw) || +raw>100) return out.textContent='請輸入 0 至 100 的整數。'
     const at=Date.now(), value=+raw
-    const row={...question,model:'mix-1',version:riverlabVersion,status:'unscored',
-      value,match:value===question.target[question.ask],retry:repeat,at,day:localDay(new Date(at))}
-    try { await answerJournal(db,row) }
-    catch {out.textContent='尚未儲存。請檢查本機空間，再按核對頻率。';return}
+    const row={...snapshot(question),model:'mix-1',version:riverlabVersion,status:'unscored',
+      value,match:value===question.target[question.ask],retry:repeat||!!question.review,at,day:localDay(new Date(at)),
+      uid:at.toString(36)+'-'+Math.random().toString(36).slice(2,12)+'0',offset:new Date(at).getTimezoneOffset(),
+      review:repeat?null:question.review??null,stage:repeat?0:question.stage??0}
+    let stale=false
+    try {
+      if (row.review) await changeAnswers(db,(rows,keys,store)=>{
+        const item=schedule(rows).ready.find(x=>topic(x.first)===topic(row))
+        if (!item || item.stage!==row.stage || item.last.at!==row.review || row.at<item.last.at ||
+            !identical(item.first,row)) {
+          stale=true
+          throw Error('Review changed')
+        }
+        store.add(row)
+      })
+      else await answerJournal(db,row)
+    } catch {
+      out.textContent=stale?'進度或日期已變動，未重複計分。請重開到期題。':'尚未儲存。請檢查本機空間，再按核對頻率。'
+      return
+    }
+    refreshBlindHome()
     result=row
     if (!modal.open || input!==$('#mixGuess')) return
     show(row.match?'頻率吻合':'核對設定',`<section class="riverWorkshop">
       ${proof(row)}
+      ${row.review?'<b>'+(row.match && row.stage===2?'完成三次間隔複習':'下次複習 '+nextDay(row.day,row.match?row.stage+1:0))+'</b>':''}
+      ${changed(row)&&current(row)?btn('mixCoach:manual-'+row.id+'-'+row.k,'依新設定另開一題','secondary wide'):''}
       ${index+1<queue.length?btn('mixCoach:next','下一題 →','primary wide'):btn('mixCoach:history','查看作答紀錄','primary wide')}
       ${btn('mixCoach:retry','重試本題','secondary wide')}
-      <small>已存本機 · ${row.retry?'重試':'首答'}，與五桌原牌分開計算。</small></section>`)
+      <small>已存本機 · ${row.review?'異日複習':row.retry?'重試':'首答'}，與五桌原牌分開計算。</small></section>`)
   }
   function next() {
     if (result && index+1<queue.length) ask(queue[++index])
@@ -223,32 +243,134 @@ const MixCoach=(()=>{
       ask(queue[0],true)
     }
   }
+  const dayOK=s=>typeof s==='string' && /^\d{4}-\d\d-\d\d$/.test(s) &&
+    Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0,10)===s
+  const keyOf=x=>[x.id,x.k,x.target.join(',')].join('/')
+  const topic=x=>keyOf(x)+'/'+x.ask
+  const current=x=>Academy.mixCharts()[x.id]?.[x.k]
+  const changed=x=>current(x)?.join()!==x.target.join()
+  const snapshot=({id,k,ask,target,counts,period})=>({id,k,ask,target,counts,period})
+  const nextDay=(day,stage)=>new Date(Date.parse(day)+[1,3,7][stage]*86400000).toISOString().slice(0,10)
+  function identical(a,b) {
+    return topic(a)===topic(b) && a.counts.join()===b.counts.join() &&
+      a.period?.from===b.period?.from && a.period?.to===b.period?.to
+  }
   function validAnswer(x) {
-    if (typeof x?.day!=='string' || typeof x.version!=='string' || x.model!=='mix-1' || x.status!=='unscored' || typeof x.id!=='string' ||
+    if (typeof x?.day!=='string' || !['1.3.22','1.3.23'].includes(x.version) ||
+        x.model!=='mix-1' || x.status!=='unscored' || typeof x.id!=='string' ||
         !/^(BTN|BB|vsOpen|vsThree|vsSmall)-(20|50|100)$/.test(x.id) || !Study.grid.includes(x.k) ||
         !Array.isArray(x.counts) || x.counts.length!==labels(x.id).length ||
-        x.counts.some(n=>!Number.isSafeInteger(n)||n<0) || !Number.isInteger(x.ask) || x.ask<0 ||
-        x.ask>=x.counts.length || !Number.isInteger(x.value) || x.value<0 || x.value>100 ||
-        typeof x.retry!=='boolean' || !Number.isSafeInteger(x.at) || x.at<0 || !/^\d{4}-\d\d-\d\d$/.test(x.day) ||
-        !/^\d+\.\d+\.\d+$/.test(x.version) || Object.keys(x).length!==14) return false
-    if (x.period!==null && (!x.period || typeof x.period!=='object' || Array.isArray(x.period) ||
-        Object.keys(x.period).some(k=>!['from','to'].includes(k)||typeof x.period[k]!=='string'||!/^\d{4}-\d\d-\d\d$/.test(x.period[k])))) return false
+        x.counts.some(n=>!Number.isSafeInteger(n)||n<0) || !Number.isSafeInteger(sum(x.counts)) ||
+        !Number.isInteger(x.ask) || x.ask<0 || x.ask>=x.counts.length ||
+        !Number.isInteger(x.value) || x.value<0 || x.value>100 ||
+        typeof x.retry!=='boolean' || !Number.isSafeInteger(x.at) || x.at<=0 || x.at>Date.now() || !dayOK(x.day)) return false
+    const legacy=x.version==='1.3.22'
+    if (Object.keys(x).length!==(legacy?14:18)) return false
+    if (legacy) {
+      // The old schema recorded local dates without offsets.
+      const ms=x.at-Date.parse(x.day)
+      if (ms< -14*3600000 || ms>=36*3600000 || 'review' in x) return false
+    } else if (typeof x.uid!=='string' || !/^[a-z0-9]{1,12}-[a-z0-9]{1,24}$/.test(x.uid) ||
+      !blindDateValid(x) || !Number.isInteger(x.stage) || x.stage<0 || x.stage>2 ||
+      (x.review===null?x.stage!==0:(!x.retry||!Number.isSafeInteger(x.review)||x.review<=0))) return false
+    const fields='id k ask target counts period model version status value match retry at day'+(legacy?'':' uid offset review stage')
+    if (!fields.split(' ').every(k=>Object.hasOwn(x,k))) return false
+    const n=sum(x.counts), p=x.period
+    if (!n) {
+      if (p!==null || x.ask!==0) return false
+    } else {
+      if (!p || typeof p!=='object' || Array.isArray(p)) return false
+      if (Object.keys(p).length && (Object.keys(p).length!==2 || !dayOK(p.from) || !dayOK(p.to) ||
+          ![6,29].includes((Date.parse(p.to)-Date.parse(p.from))/86400000))) return false
+    }
     try { Study.mixSummary(x.id.split('-')[0],{[x.k]:x.target}) } catch {return false}
+    if (n) {
+      const gaps=x.counts.map((count,i)=>Math.abs(count/n*100-x.target[i]))
+      if (x.ask!==gaps.indexOf(Math.max(...gaps))) return false
+    }
     return x.match===(x.value===x.target[x.ask])
+  }
+  // One outstanding schedule per setting, class and action. Manual repeats
+  // never displace the originating sample or move its next date.
+  function schedule(rows,strict=false) {
+    const pending=new Map(),tried=new Set(),ids=new Set()
+    const valid=[]
+    function invalid() { if (strict) throw Error('Invalid frequency history') }
+    for (const x of rows) {
+      if (!validAnswer(x) || (x.uid && ids.has(x.uid))) {invalid();continue}
+      const key=topic(x),prior=pending.get(key)
+      if (x.review) {
+        if (!prior || prior.last.at!==x.review || x.stage!==prior.stage || x.day<prior.due ||
+            x.at<prior.last.at || !identical(x,prior.first)) {invalid();continue}
+        const stage=x.match?prior.stage+1:0
+        if (stage===3) pending.delete(key)
+        else pending.set(key,{first:prior.first,last:x,stage,due:nextDay(x.day,stage)})
+      } else if (!x.retry) {
+        tried.add(keyOf(x))
+        if (!x.match && !prior) pending.set(key,{first:x,last:x,stage:0,due:nextDay(x.day,0)})
+      }
+      if (x.uid) ids.add(x.uid)
+      valid.push(x)
+    }
+    const today=localDay(new Date(Date.now()))
+    const all=[...pending.values()].sort((a,b)=>a.due.localeCompare(b.due)||a.first.at-b.first.at)
+    const unused=[]
+    for (const [id,chart] of Object.entries(Academy.mixCharts())) for (const [k,target] of Object.entries(chart)) {
+      if (!tried.has(keyOf({id,k,target}))) unused.push({id,k,target,ask:0,counts:target.map(()=>0),period:null})
+    }
+    return {valid,all,ready:all.filter(x=>x.due<=today),unused,altered:all.filter(x=>changed(x.first))}
+  }
+  async function home() {
+    try {
+      const rows=await answerJournal(db)
+      const {all,ready,unused,altered,valid}=schedule(rows)
+      if (!rows.length && !unused.length) return ''
+      return `<div class="riverTransfer"><b>翻前頻率 · 到期 ${ready.length} 題</b>
+        <p>目前設定未練 ${unused.length} 格 · 待複習中已改表或移除 ${altered.length} 題</p>
+        ${ready.length?'<p>先練最早到期的錯題，依當時設定核對。</p>':all.length?'<p>下次複習 '+all[0].due+'</p>':''}
+        ${!Academy.mixCurrent()?'<p>設定已變動，請重新整理。</p>':''}
+        ${rows.length!==valid.length?'<p>略過無法核對的作答 '+(rows.length-valid.length)+' 筆。</p>':''}
+        <div class="coachActions">
+          ${ready.length?btn('mixCoach:due','連練到期頻率','primary'):''}
+          ${unused.length?btn('mixCoach:fresh','練未答格','secondary'):''}
+          ${altered.some(x=>current(x.first))?btn('mixCoach:changed','改用新設定出題','secondary'):''}
+          ${btn('mixCoach:backup','頻率作答備份','secondary')}</div>
+        <small>首答有誤才排程。隔 1、3、7 日重測，答錯回隔日。一般重試不改日期。</small></div>`
+    } catch {return '<p>頻率作答讀取失敗，請檢查本機儲存空間。</p>'}
+  }
+  async function beginPractice(mode) {
+    show('頻率複習','正在核對本機作答…')
+    const anchor=$('#modal .content')
+    const {ready,unused,altered}=schedule(await answerJournal(db))
+    if (!modal.open || anchor!==$('#modal .content')) return
+    if (mode==='due') queue=ready.map(x=>({...snapshot(x.first),review:x.last.at,stage:x.stage}))
+    if (mode==='fresh') queue=unused
+    if (mode==='changed') {
+      const cells=new Map()
+      for (const {first:x} of altered) {
+        const target=current(x)
+        if (target) cells.set(x.id+'/'+x.k,{id:x.id,k:x.k,target,counts:target.map(()=>0),ask:0,period:null})
+      }
+      queue=[...cells.values()]
+    }
+    if (!queue.length) return show('翻前頻率','目前沒有符合的題目。')
+    index=0
+    ask(queue[0])
   }
   async function history(offset) {
     show('頻率作答紀錄','正在讀取…')
     const anchor=$('#modal .content')
     const rows=await answerJournal(db)
     if (!modal.open || anchor!==$('#modal .content')) return
-    answers=rows.filter(validAnswer).reverse()
+    answers=schedule(rows).valid.reverse()
     show('頻率作答紀錄',`<section class="riverWorkshop">
       ${rows.length===answers.length?'':'<p>略過無法核對的作答 '+(rows.length-answers.length)+' 筆，原檔保留。</p>'}
-      <b>吻合 · 每輪首答 ${score(answers.filter(x=>!x.retry))} · 重試 ${score(answers.filter(x=>x.retry))}</b>
+      <b>吻合 · 每輪首答 ${score(answers.filter(x=>!x.retry))} · 重試 ${score(answers.filter(x=>x.retry&&!x.review))} · 異日 ${score(answers.filter(x=>x.review))}</b>
       <small>每次開新一輪重新計首答，可能重複相同牌格。只比較出題快照，不代表策略進步。</small>
       ${btn('mixCoach:blind','從目前設定盲練','primary wide')}
+      ${btn('mixCoach:backup','頻率作答備份','secondary wide')}
       ${answers.length?btn('mixCoach:exportQuiz','匯出全部作答','secondary wide'):''}
-      ${answers.slice(offset,offset+pageSize).map((x,i)=>`<details><summary>${x.day} · ${x.k} · ${x.retry?'重試':'首答'} · ${x.match?'吻合':'有差距'}</summary>
+      ${answers.slice(offset,offset+pageSize).map((x,i)=>`<details><summary>${x.day} · ${x.k} · ${x.review?'異日複習':x.retry?'重試':'首答'} · ${x.match?'吻合':'有差距'}</summary>
         ${proof(x)}${btn('mixCoach:retry-'+(i+offset),'依舊設定重試','secondary wide')}</details>`).join('')}
       ${pages('history',offset,answers.length)}</section>`)
   }
@@ -256,13 +378,102 @@ const MixCoach=(()=>{
     if (answers.length) downloadHands('riverlab-mix-quiz.json',answers.map(x=>JSON.stringify(x)),
       {model:'mix-1',status:'unscored',total:answers.length})
   }
+  // Backups contain only quiz results. Keep the local chart independent.
+  const canonical=x=>JSON.stringify(x,(_,v)=>v && typeof v==='object' && !Array.isArray(v)
+    ?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)
+  async function digest(rows) {
+    const bytes=await new Blob([canonical(rows)]).arrayBuffer()
+    const hash=await crypto.subtle.digest('SHA-256',bytes)
+    return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')
+  }
+  function backup() {
+    show('頻率作答備份',`<section class="riverWorkshop mixBackup">
+      <p>保存頻率首答、重試、異日複習與當時的設定和樣本。檔案只在本機處理，不含原牌或帳戶，不會變更現在的自訂表。</p>
+      ${btn('mixCoach:save','下載作答備份','secondary wide')}
+      <p id="mixSave" role="status"></p>
+      <label>預覽作答備份<input id="mixRestore" type="file" accept=".json,application/json"></label>
+      <div id="mixPlan" role="status"></div>
+      <small>請使用「下載作答備份」的檔案。一般查閱匯出與自訂表備份用途不同。雜湊用於檢查檔案完整性，不能證明來源。</small></section>`)
+  }
+  async function saveBackup() {
+    const out=$('#mixSave')
+    if (!out) return
+    try {
+      const rows=await answerJournal(db)
+      if (!rows.length) return out.textContent='尚無作答。'
+      schedule(rows,true)
+      const sha256=await digest(rows)
+      if (!modal.open || out!==$('#mixSave')) return
+      downloadHands('riverlab-mix-progress.json',rows.map(x=>JSON.stringify(x)),
+        {format:'riverlab-mix-progress',schema:1,total:rows.length,sha256})
+      out.textContent='已建立 '+rows.length+' 筆作答的備份。'
+    } catch { out.textContent='無法核對作答或建立雜湊，原紀錄保留。' }
+  }
+  // Old rows have no unique ID. Match the nth identical legacy row with
+  // its nth counterpart so repeated same-millisecond answers survive.
+  function rowKeys(rows) {
+    const seen=new Map()
+    return rows.map(x=>{
+      if (x.uid) return x.uid
+      const key=canonical(x)
+      seen.set(key,(seen.get(key)||0)+1)
+      return key+'/'+seen.get(key)
+    })
+  }
+  async function preview(file) {
+    const out=$('#mixPlan')
+    if (!out || !file || busy) return
+    const token={}
+    out.token=token
+    out.plan=null
+    out.textContent='正在核對作答與排程…'
+    try {
+      const data=JSON.parse(await file.text())
+      const rows=data.rows
+      if (data.format!=='riverlab-mix-progress' || data.schema!==1 || Object.keys(data).length!==5 ||
+          !Array.isArray(rows) || !rows.length || data.total!==rows.length ||
+          await digest(rows)!==data.sha256) throw Error('Invalid backup')
+      schedule(rows,true)
+      const local=await answerJournal(db)
+      schedule(local,true)
+      const known=new Map(rowKeys(local).map((key,i)=>[key,local[i]]))
+      const additions=[]
+      rowKeys(rows).forEach((key,i)=>{
+        if (!known.has(key)) additions.push(rows[i])
+        else if (canonical(known.get(key))!==canonical(rows[i])) throw Error('Conflicting ID')
+      })
+      const {all,ready}=schedule([...local,...additions],true)
+      if (out.token!==token || out!==$('#mixPlan')) return
+      out.plan=additions.length?{prior:JSON.stringify(local),additions}:null
+      out.innerHTML=`新增 ${additions.length} 筆 · 重複 ${rows.length-additions.length} 筆。合併後待複習 ${all.length} 題，已到期 ${ready.length} 題。
+        ${additions.length?btn('mixCoach:apply','確認合併作答','primary wide'):''}`
+    } catch {
+      if (out.token===token) out.textContent='無法核對格式、雜湊或作答順序，可能有分歧的複習紀錄。未變更資料。'
+    }
+  }
+  async function merge() {
+    const out=$('#mixPlan'),plan=out?.plan
+    if (!plan) return
+    out.plan=null
+    try {
+      await changeAnswers(db,(rows,keys,store)=>{
+        if (JSON.stringify(rows)!==plan.prior) throw Error('Stale preview')
+        for (const row of plan.additions) store.add(row)
+      })
+      out.textContent='已合併 '+plan.additions.length+' 筆。原有設定保留。'
+      refreshBlindHome()
+    } catch {out.textContent='進度已變動或寫入失敗。未合併，請重新預覽。'}
+  }
+  document.addEventListener('change',e=>{
+    if (e.target.id==='mixRestore') preview(e.target.files[0])
+  })
   let busy=false
   async function command(arg) {
     if (busy) return
     busy=true
     try {
       const [cmd,a,b,c]=arg.split('-')
-      if (['report','blind','manual'].includes(cmd) && !Academy.mixCurrent())
+      if (['report','blind','manual','fresh','changed'].includes(cmd) && !Academy.mixCurrent())
         return show('五桌翻前','自訂頻率已在其他分頁變更或無法讀取。請重新整理，再核對最新設定。')
       const i=Number(a)||0
       if (cmd==='report'||cmd==='blind') {
@@ -275,8 +486,12 @@ const MixCoach=(()=>{
         if (cmd==='blind') return start()
         return reportView()
       }
+      if (['due','fresh','changed'].includes(cmd)) return await beginPractice(cmd)
+      if (cmd==='backup') return backup()
       if (cmd==='history') return await history(i)
       if (!modal.open) return
+      if (cmd==='save') return await saveBackup()
+      if (cmd==='apply') return await merge()
       if (cmd==='manual') return manual(a+'-'+b,c)
       if (cmd==='submit') return await submit()
       if (cmd==='retry') return retry(a===undefined?undefined:i)
@@ -299,5 +514,5 @@ const MixCoach=(()=>{
       if (modal.open) show('五桌翻前','無法讀取本機紀錄。請檢查儲存空間，原有資料保留。'+btn('lab.mix:open','編輯頻率','secondary wide'))
     } finally {busy=false}
   }
-  return {command,scan}
+  return {command,scan,home,preview}
 })()

@@ -27,6 +27,7 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
   let context = vm.createContext({
     indexedDB,
     Blob,
+    crypto: require('node:crypto').webcrypto,
     URL: {
       createObjectURL(data) {
         blob = data
@@ -118,6 +119,13 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
     practiceResult: ()=>select("#practicePreview").textContent,
     practiceSave: ()=>select("#practiceSave").textContent,
     extraStatus: () => select('#extraNotice').textContent,
+    mixPlan:async data=>{
+      const out=select('#mixPlan')
+      out.innerHTML=''
+      await vm.runInContext('MixCoach',context).preview({text:async()=>JSON.stringify(data)})
+      return out.innerHTML||out.textContent
+    },
+    mixStatus:()=>select('#mixPlan').textContent,
     mixScan:vm.runInContext("MixCoach.scan",context),
     field:(id,value)=>{select('#'+id).value=value},
     result:id=>select('#'+id).innerHTML,
@@ -5372,4 +5380,126 @@ test('mix coach does not label a stale cross-tab chart as current',async()=>{
   await ui.send('mixCoach:blind')
   assert.match(ui.dialog(),/其他分頁/)
   assert.equal(db.mixQuiz.length,0)
+})
+
+function mixFixture(percent=65) {
+  return new Map([['riverlab-mix-1',JSON.stringify({model:'mix-1',charts:{'BTN-50':{AKo:[percent,100-percent]}}})]])
+}
+async function mixAnswer(ui,value) {
+  ui.field('mixGuess',String(value))
+  await ui.send('mixCoach:submit')
+}
+test('mix spaced review keeps the old chart, ignores manual retries and commits only one simultaneous review',async()=>{
+  const db=drillDB(),ui=app(mixFixture(),db)
+  const date=d=>+new Date(2026,11,d,0,1)
+  ui.setTime(date(14))
+  await ui.send('nav:coach')
+  assert.match(await ui.home(),/目前設定未練 1 格/)
+  await ui.send('mixCoach:fresh')
+  await mixAnswer(ui,5)
+  await ui.send('mixCoach:retry')
+  await mixAnswer(ui,65)
+  assert.match(await ui.home(),/下次複習 2026-12-15/)
+  ui.setTime(date(15))
+  assert.match(await ui.home(),/到期 1 題/)
+  const fresh=app(mixFixture(70),db)
+  fresh.setTime(date(15))
+  await fresh.send('nav:coach')
+  assert.match(await fresh.home(),/改表或移除 1 題/)
+  await ui.send('mixCoach:due')
+  await fresh.send('mixCoach:due')
+  assert.doesNotMatch(fresh.dialog(),/65%|70%/)
+  await mixAnswer(fresh,65)
+  assert.match(fresh.dialog(),/下次複習 2026-12-18/)
+  await mixAnswer(ui,60)
+  assert.equal(db.mixQuiz.length,3)
+  await fresh.send('mixCoach:changed')
+  await mixAnswer(fresh,70)
+  assert.match(fresh.dialog(),/頻率吻合/)
+  for (const [day,guess,due] of [[18,70,'12-19'],[19,65,'12-22'],[22,65,'12-29'],[29,65,'完成三次']]) {
+    fresh.setTime(date(day))
+    await fresh.send('mixCoach:due')
+    await mixAnswer(fresh,guess)
+    assert.ok(fresh.dialog().includes(due))
+  }
+  await fresh.send('mixCoach:history')
+  assert.match(fresh.dialog(),/首答 1 \/ 2 · 重試 1 \/ 1 · 異日 4 \/ 5/)
+  assert.match(await fresh.home(),/到期 0 題/)
+})
+
+test('mix backup validates checksums, samples and review chains, then commits only once without changing live charts',async()=>{
+  const db=drillDB(),ui=app(mixFixture(),db),targetDB=drillDB(),charts=mixFixture(25)
+  const fresh=app(charts,targetDB)
+  const time=(u,day)=>u.setTime(+new Date(2026,11,day,15))
+  time(ui,14)
+  const t=mixHand(['f','f','f'],'fold')
+  mixSeed(db,t)
+  await ui.send('mixCoach:blind')
+  await mixAnswer(ui,40)
+  await ui.send('mixCoach:retry')
+  await mixAnswer(ui,65)
+  time(ui,15)
+  await ui.send('mixCoach:due')
+  await mixAnswer(ui,65)
+  await ui.send('mixCoach:backup')
+  const file=await ui.download('mixCoach:save')
+  assert.equal(file.total,3)
+  assert.doesNotMatch(JSON.stringify(file),/seed|hole|deck|board/)
+  time(fresh,18)
+  await fresh.send('mixCoach:backup')
+  const corrupted=structuredClone(file)
+  corrupted.rows[0].counts=[0,2]
+  assert.match(await fresh.mixPlan(corrupted),/無法核對/)
+  for (const mutate of [x=>x.rows[0].match=true,x=>x.rows[0].target[0]++,x=>x.rows[2].stage=1,
+    x=>x.rows[2].review++,x=>x.rows[2].counts=[0,3],x=>x.rows[1].day='2026-12-12',
+    x=>x.rows[1].extra='bad',x=>x.rows[0].ask=1]) {
+    const bad=structuredClone(file)
+    mutate(bad)
+    const canonical=JSON.stringify(bad.rows,(_,v)=>v && typeof v==='object'&&!Array.isArray(v)?
+      Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)
+    bad.sha256=require('node:crypto').createHash('sha256').update(canonical).digest('hex')
+    assert.match(await fresh.mixPlan(bad),/無法核對/)
+  }
+  assert.match(await fresh.mixPlan(file),/新增 3 筆.*已到期 1 題/)
+  targetDB.failImport(true)
+  await fresh.send('mixCoach:apply')
+  assert.equal(targetDB.mixQuiz.length,0)
+  targetDB.failImport(false)
+  await fresh.mixPlan(file)
+  targetDB.mixQuiz.push(file.rows[0])
+  await fresh.send('mixCoach:apply')
+  assert.match(fresh.mixStatus(),/未合併/)
+  assert.match(await fresh.mixPlan(file),/新增 2 筆 · 重複 1 筆/)
+  await fresh.send('mixCoach:apply')
+  assert.deepEqual(targetDB.mixQuiz,file.rows)
+  assert.match(await fresh.mixPlan(file),/新增 0 筆 · 重複 3 筆/)
+  assert.equal(charts.get('riverlab-mix-1'),mixFixture(25).get('riverlab-mix-1'))
+  await fresh.send('mixCoach:due')
+  await mixAnswer(fresh,65)
+  assert.match(fresh.dialog(),/下次複習 2026-12-25/)
+})
+
+test('custom river lesson is blind until answer, rejects invalid weights and ignores hidden holdings',async()=>{
+  const db=drillDB(),ui=app(new Map(),db),t=headsUpRiver()
+  ui.inspect(t)
+  await ui.send('workshop:11-0')
+  assert.doesNotMatch(ui.dialog(),/customRiver/)
+  await ui.send('workshop:11-0-call')
+  assert.match(ui.dialog(),/自訂河牌範圍/)
+  ui.field('customA','AA')
+  ui.field('customB','AA AKs AKo')
+  await ui.send('customRiver:2')
+  const proof=ui.result('customResult')
+  assert.match(proof,/預測吻合 · B 較高/)
+  assert.match(proof,/跟棄選擇翻轉/)
+  assert.match(proof,/A · 跟注 EV -2 BB/)
+  ;[t.p[1].hole,t.p[2].hole]=[t.p[2].hole,t.p[1].hole]
+  ui.inspect(t)
+  await ui.send('workshop:11-0-call')
+  await ui.send('customRiver:2')
+  assert.equal(ui.result('customResult'),proof)
+  ui.field('customB','')
+  await ui.send('customRiver:calc')
+  assert.doesNotMatch(ui.result('customResult'),/B · 跟注/)
+  assert.equal(db.blind.length,0)
 })

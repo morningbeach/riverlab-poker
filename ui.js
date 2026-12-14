@@ -788,7 +788,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -1390,9 +1390,9 @@ async function refreshBlindHome() {
   const now=Date.now(), next=new Date(now)
   next.setHours(24,0,0,0)
   midnightTimer=setTimeout(refreshBlindHome,next.getTime()-now+50)
-  const [data,extra,prices]=await Promise.all([readBlind(),RoutePractice.home(),Academy.reviewHome()])
+  const [data,extra,prices,mix]=await Promise.all([readBlind(),RoutePractice.home(),Academy.reviewHome(),MixCoach.home()])
   if (request === homeRequest && target === $('#blindHome') && page === 'coach') {
-    target.innerHTML = blindHomeCard(data) + prices + extra + '<div id="weightNotice"></div>'
+    target.innerHTML = blindHomeCard(data) + mix + prices + extra + '<div id="weightNotice"></div>'
     await WeightLesson.notice()
   }
 }
@@ -1496,6 +1496,50 @@ function updateRangeCompare(select) {
   lab.querySelector('.rangeResult').innerHTML =
     rangeResult(Study.compareRiver(JSON.parse(lab.dataset.spot),weights('A'),weights('B'),evaluate))
 }
+let customSpot
+function customLesson({hole,board,before,call}) {
+  customSpot={hole:[...hole],board:[...board],before,call}
+  return `<details class="weightLab customLesson"><summary>自訂河牌範圍 · 哪組更值得跟？</summary>
+    <p>只用這手的底牌、公牌和金額。先假設對手用哪些牌下注。每個花色組合可給 0 至 100 的相對權重，省略為 100。0 不計入，總和不用等於 100。</p>
+    <label>範圍 A<textarea id="customA" rows="2" spellcheck="false" maxlength="3000">AA KK QQ</textarea></label>
+    <label>範圍 B（選填）<textarea id="customB" rows="2" spellcheck="false" maxlength="3000">AA KK QQ AKs AKo:50</textarea></label>
+    <small>例如 AKo:50，每個非同花 AK 組合的比重是 AA 的一半（AA 為 100 時）。預填是算術範例，不引用翻前表。</small>
+    <div class="coachActions">${['A 較高','相同','B 較高'].map((name,i)=>btn('customRiver:'+i,name,'secondary')).join('')}</div>
+    ${btn('customRiver:calc','直接核對算式','secondary wide')}
+    <div id="customResult" aria-live="polite"></div>
+    <small>river-custom-1 · 單挑可完整跟注，無抽水、不考慮加注。逐組列舉，按未取整數值比較。只試算，不存檔，GTO 未評分。</small></details>`
+}
+function runCustomRiver(choice) {
+  const out=$('#customResult'),a=$('#customA'),b=$('#customB')
+  if (!out||!a||!b||!customSpot||!modal.open) return
+  a.oninput=b.oninput=()=>{out.textContent='已修改範圍，請重新核對。'}
+  const {before,call}=customSpot
+  const fmt=x=>Math.abs(x)>0 && Math.abs(x)<0.0005?x.toPrecision(3):String(+x.toFixed(3))
+  const units=n=>fmt(n/100)
+  const describe=(name,r)=>`<section><b>${name} · 跟注 EV ${fmt(r.ev)} BB · ${r.ev>0?'跟注較高':r.ev<0?'棄牌較高':'跟棄等值'}</b>
+      <p>阻擋前 ${r.raw} 組，排除 ${r.raw-r.n} 組，剩 ${r.n} 組。按權重折算 ${units(r.mass)} 組。</p>
+      <p>加權贏 ${units(r.wins)}、平 ${units(r.ties)}、輸 ${units(r.losses)}。權益 ≈ (${units(r.wins)} ＋ ${units(r.ties)} ÷ 2) ÷ ${units(r.mass)} ≈ ${fmt(r.equity*100)}%。</p>
+      <p>跟注 EV ＝ 權益 × ${before+call} − ${call} ≈ ${fmt(r.ev)} BB。</p>
+      <details><summary>逐類核對 · ${r.classes.length} 類</summary>
+      <small>各類貢獻 ＝ 該類加權組數占比 × 該類跟注 EV。加總為整體跟注 EV。勝平負列原始合法組數。</small>
+      ${r.classes.map(x=>`<p>${x.k} · 權重 ${x.weight} · ${x.initial} → ${x.n} 組<br>贏 ${x.win}、平 ${x.tie}、輸 ${x.loss} · 貢獻 ${fmt(x.contribution)} BB</p>`).join('')}</details>
+    </section>`
+  try {
+    const left=Study.customRiver(customSpot,a.value,evaluate)
+    const right=b.value.trim()?Study.customRiver(customSpot,b.value,evaluate):null
+    let feedback=''
+    if (right) {
+      const result=1+Math.sign(right.ev-left.ev)
+      const differences=new Map(left.classes.map(x=>[x.k,-x.contribution]))
+      for (const x of right.classes) differences.set(x.k,(differences.get(x.k)||0)+x.contribution)
+      const [k,d]=[...differences].sort((x,y)=>Math.abs(y[1])-Math.abs(x[1]))[0]
+      feedback=`<b>${choice==='calc'?'':+choice===result?'預測吻合 · ':'再核對 · '}${['A 較高','相同','B 較高'][result]}</b>
+        <p>B − A ≈ ${fmt(right.ev-left.ev)} BB。${d?'貢獻變化最大的是 '+k+'（'+fmt(d)+' BB）。':'各類貢獻相同。'}${left.ev*right.ev<0?'換範圍後跟棄選擇翻轉。':''}</p>`
+    } else if (choice!=='calc') return out.textContent='請填入 B 再預測，或直接核對 A。'
+    out.innerHTML=feedback+'<p>棄牌 EV ＝ 0。打平門檻 '+call+' ÷ '+(before+call)+' ≈ '+fmt(100*call/(before+call))+'%。</p>'+
+      describe('A',left)+(right?describe('B',right):'')
+  } catch (error) {out.textContent=error.message}
+}
 function weightLab({ hole, board, before, call, hero, index }, range, tableNo) {
   WeightLesson.prepare({ hole, board, before, call }, { tableNo, heroPos:hero, decision:index+1 })
   const pairs = Study.river(hole, board, riverRanges[0], evaluate)
@@ -1584,7 +1628,7 @@ function riverWorkshop(index, range, choice, committed=false) {
     ${last && answer && run.answers ? routeLesson(run)+RoutePractice.invitation(run.answers,run.marker)+btn('routeReview','逐手回看首答','secondary wide') : ''}
     ${answer ? results + (original ? '' : btn(run ? cmd + '-' + (1 - range) : cmd, '換範圍再試', 'secondary wide')) : options + moves}
     <p>原牌 GTO 未評分。這裡只比較跟注與棄牌，不考慮加注。對手範圍是假設，扣除可見牌後逐組等權枚舉，EV 用完整權益計算。試算不計入成績。</p>
-    ${answer ? weightLab(spot, range, original ? original.id?.[2] : reviewing?.id+1) + rangeCompare(spot) : ''}
+    ${answer ? weightLab(spot, range, original ? original.id?.[2] : reviewing?.id+1) + rangeCompare(spot) + customLesson(spot) : ''}
     ${transfer}
     ${original || (run && !answer) ? '' : btn('retry:' + index, '從原決策重打', 'secondary wide') +
       btn('summary', run ? '看原牌覆盤' : '回到覆盤', 'secondary wide')}
@@ -1679,6 +1723,7 @@ async function dispatch(cmd, element) {
   let [key, arg] = cmd.split(':'),
     i = Number(arg),
     t = current()
+  if (key === 'customRiver') return runCustomRiver(arg)
   if (key === 'mixCoach') return MixCoach.command(arg)
   if (key === 'practice') return PracticeBackup.command(arg)
   if (key === 'six') return Academy.raceCommand(arg)
