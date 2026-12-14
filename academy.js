@@ -189,12 +189,133 @@ const Academy = (() => {
       `<div class="picker">${['s', 'h', 'd', 'c'].map((s) => [...'AKQJT98765432'].map((k) => btn('lab.pick:' + i + k + s, (k === 'T' ? 'T' : k) + suits[s], s === 'h' || s === 'd' ? 'red' : '', '', r.cards.includes(k + s) ? 'disabled' : '')).join('')).join('')}</div>`,
     )
   }
+  // A single, independent save. Do not touch the five table journal or
+  // accept a change if the browser could not persist that decision.
+  const raceSlot = progressSlot('riverlab-six-1','六人賽',data=>!!sixRestore(data))
+  let race, table
+  function prizeLesson(t) {
+    const {before,after,delta} = S.sixLesson(t)
+    const line = (label,r)=>`<p>${label} · ${r.stacks ? r.stacks.join(' / ')+' BB' : '名次已定'}<br>
+      65 × ${r.first.toFixed(4)} ＋ 35 × ${r.second.toFixed(4)} ≈ ${r.value.toFixed(2)} 點</p>`
+    return `<details class="sixICM"><summary>這手的籌碼與 ICM 權益</summary>
+      <b>籌碼 ${signed(t.net)} BB · 權益 ${signed(Number(delta.toFixed(2)))} 點</b>
+      <p>假設前兩名分得 65、35 點，其餘 0 點。第一個籌碼是你。用冠軍率和亞軍率分別乘上點數，再相加。</p>
+      ${line('手前',before)}${line('手後',after)}
+      <p>ICM 假設打牌能力相同。冠軍率＝你的籌碼 ÷ 總籌碼。亞軍率要把每位對手的冠軍率乘上移除該對手後你的籌碼占比，再加總。同手出局先比手前籌碼，同碼平分該名次點數。</p>
+      <small>six-1 · 機率顯示至小數四位，點數以未四捨五入的機率計算。只比較手前與結算，無法據此評判動作或推論進步。</small></details>`
+  }
+  function raceView(note='',past=null) {
+    const title = past ? '賽內回看' : '六人單桌賽'
+    const warning = note || raceSlot.warning
+    const notice = warning ? '<p role="alert">'+esc(warning)+'</p>' : ''
+    if (!table) return show(title,notice+`
+      <p>選擇每人起始籌碼。固定盲注 0.5 / 1 BB，無前注，每次決策自動存入本機，可隨時關閉續打。</p>
+      <div class="sixActions">${[20,50,100].map(n=>btn('six:start-'+n,n+' BB','primary')).join('')}</div>
+      <p>模擬練習至你出局或奪冠。無獎金，GTO 未評分。</p>`)
+    const t = past || table, hero = t.p[0], count = t.p.filter(p=>p.stack).length
+    const last = t.done && (!hero.stack || count===1)
+    let actions
+    if (t.done) {
+      actions = `<p><b>${!hero.stack?'你已出局':count===1?'你獲得冠軍':'本手結束'} · ${signed(t.net)} BB</b><br>
+        ${t.pots.filter(p=>!p.refund).map(p=>p.winners.map(i=>seats[i]).join('、')+' 分得底池 '+p.chips+' BB').join('<br>')}</p>
+        ${past ? btn('six:open','回目前第 '+table.num+' 手','primary wide') :
+          btn(last?'six:new':'six:next',last?'另開新賽…':'下一手 →','primary wide')}`
+    } else {
+      const {call,raise,min,max} = limits(t)
+      const lastBet = t.log.filter(a=>a.s===t.street && a.action==='raise').at(-1)
+      const price = lastBet ? t.p[lastBet.i].role+' '+lastBet.label+' '+lastBet.amount+' BB' :
+        t.street===0 ? '大盲 '+t.p[t.bb].bet+' BB' : '本街尚無下注'
+      actions = `<div>${price} · ${live(t).length} 人在池</div>
+        <div class="sixActions">
+        ${call ? btn('six:fold','棄牌','secondary') : ''}
+        ${btn('six:call',call?'跟注 '+call:'過牌','primary')}
+        ${raise ? [...new Set([min,Math.max(min,Math.min(max,half(t.price+(pot(t)+call)*0.66))),max])].map(to=>
+          btn('six:raise-'+to,(to===max?'全下 ':t.price?'加至 ':'下注 ')+to,'secondary')).join('') : ''}
+        </div>
+        ${raise && min<max ? `<details><summary>自訂下注總額</summary>
+          <label>加至 ${min}–${max} BB<input id="sixAmount" type="number" step="0.5" min="${min}" max="${max}" value="${min}"></label>
+          ${btn('six:custom','確認金額','secondary wide')}</details>` : ''}`
+    }
+    show(title,`<section class="sixGame">
+      ${notice}
+      <div class="sixHead">第 ${t.num} 手 · ${streets[t.street]} · ${t.done?count:t.p.filter(p=>p.initial).length} 人 · ${hero.role}</div>
+      <div class="sixFelt"><b>底池 ${pot(t)} BB</b>
+        <div>${cards(t.board)}${card().repeat(5-t.board.length)}</div>
+        <div>${cards(hero.hole)}</div>你 · ${hero.stack} BB</div>
+      ${actions}
+      ${t.done ? prizeLesson(t) : ''}
+      <div class="sixSeats">${t.p.filter(p=>p.initial).map(p=>`<div>
+        <b>${seats[p.id]} · ${p.role}</b> ${p.stack} BB<br>
+        ${t.done && t.show && !p.fold && p.id ? cards(p.hole) : esc(p.action)||'—'}</div>`).join('')}</div>
+      <details ${past?'open':''}><summary>本手行動 · ${t.log.length} 次</summary>
+      ${t.log.map(a=>streets[a.s]+'　'+seats[a.i]+' '+a.label+(a.amount?' '+a.amount:'')).join('<br>')}</details>
+      <div class="sixActions">
+        ${t.num>1 ? btn('six:view-'+(t.num-1),'回看上一手','secondary') : ''}
+        ${past && t.num+1<table.num ? btn('six:view-'+(t.num+1),'回看下一手','secondary') : ''}
+      </div>
+      ${btn('close','暫停並離開','secondary wide')}
+      ${btn('six:export','匯出本賽牌譜 · '+table.num+' 手','secondary wide')}
+      <small>已存本機 · 固定盲注 0.5 / 1 BB。模擬對手，無獎金。GTO 未評分。匯出只含自己的底牌、已發公牌與公開紀錄。</small></section>`)
+  }
+  function raceCommand(arg) {
+    if (arg==='open') {
+      if (race===undefined) {
+        race = raceSlot.load()
+        if (race) table = sixRestore(race)
+      }
+      return raceView()
+    }
+    if (!modal.open) return
+    if (arg==='export' && race) {
+      const rows = []
+      sixRestore(race,t=>rows.push(JSON.stringify({
+        hand:t.num,button:t.btn,small:t.sb,big:t.bb,stacks:t.p.map(p=>p.initial),
+        hole:t.p[0].hole,board:t.board,actions:t.log,done:t.done,
+        ...(t.done ? {pots:t.pots,balances:t.p.map(p=>p.stack)} : {}),status:'unscored',
+      })))
+      return downloadHands('riverlab-six.json',rows,{model:race.model,depth:race.depth,unit:'BB',hero:0})
+    }
+    const finished = table?.done && (!table.p[0].stack || table.p.filter(p=>p.stack).length===1)
+    if (arg==='new' && finished) return show('另開新賽',`<p>選擇起始籌碼會取代本賽紀錄。可先匯出留存。</p>
+      ${btn('six:export','先匯出本賽','secondary wide')}
+      <div class="sixActions">${[20,50,100].map(n=>btn('six:start-'+n,n+' BB','primary')).join('')}</div>
+      ${btn('six:open','取消','secondary wide')}`)
+    const [move,n] = arg.split('-'), amount = Number(n)
+    if (move==='view' && Number.isInteger(amount) && amount>=1 && amount<table?.num)
+      return raceView('',sixRestore({...race,hands:race.hands.slice(0,amount)}))
+    if (move==='custom' && table && !table.done) {
+      const field = $('#sixAmount')
+      if (!field?.value || !field.reportValidity()) return
+      return raceCommand('raise-'+Number(field.value))
+    }
+    let data = race, t
+    if (move==='start' && [20,50,100].includes(amount) && (!table || finished)) {
+      const seed = Math.floor(Math.random()*2**32)
+      data = {seed,model:'six-1',depth:amount,hands:[]}
+      t = sixHand(seed,1,Array(6).fill(amount),5)
+    } else if (move==='next' && table?.done && !finished) {
+      t = sixNext(table)
+    } else if (table && !table.done && table.turn===0 && ['fold','call','raise'].includes(move)) {
+      t = structuredClone(table)
+      try { act(t,move,amount) } catch { return }
+    } else return
+    sixBots(t)
+    const hands = data.hands.slice()
+    hands[t.num-1] = t.log.map(a=>[a.i,a.action,a.amount])
+    const next = {...data,hands}
+    if (!raceSlot.write(next)) return raceView(raceSlot.isCurrent() ?
+      '儲存失敗，這次操作未生效。請釋放空間再試。' : '存檔無法寫入或已由其他分頁變更。請重開後繼續，原檔保留。')
+    race = next
+    table = t
+    raceView()
+  }
   function icmPage() {
     const { stacks, prizes } = state,
       a = S.icm(stacks, prizes),
       b = S.bubble(stacks, prizes),
       sum = prizes.reduce((a, b) => a + b, 0)
     return `<div class="studyGrid"><div class="panel box">
+ ${btn('six:open','六人單桌賽 · 開始或續打 →','primary wide')}
  <div class="studyHeading">決賽桌 · 獎金權益<small>${stacks.length} 人剩餘</small></div>
  <form id="icmForm"><label>每人籌碼<input name="stacks" required value="${stacks.join(', ')}"></label>
  <label>各名次獎金<input name="prizes" required value="${prizes.join(', ')}"></label>
@@ -374,5 +495,5 @@ const Academy = (() => {
       toast(err.message)
     }
   })
-  return { renderPage, handle, ranges: state.ranges }
+  return { renderPage, handle, raceCommand, ranges: state.ranges }
 })()

@@ -225,11 +225,12 @@ const WeightLesson = (() => {
     return { kind:'weight-quiz', id:uid(), basis:pick.day, started:localDay(new Date(Date.now())),
       questions, answers:[] }
   }
-  function rangeQuizInfo(raw,ratio) {
+  function rangeQuizInfo(raw,ratio,repeat) {
     const plan = rangePlan(raw)
     const active = plan.sessions.find(s=>sizeOf(s.questions[0])===ratio)
     if (active) return active
-    const root = plan.topics.find(t=>t.size===ratio)?.miss[0]
+    const root = repeat ? raw.find(r=>isRange(r) && r.quiz===repeat.quiz && r.step===0) :
+      plan.topics.find(t=>t.size===ratio)?.miss[0]
     if (!root) throw Error('Missing first miss')
     const seen = new Set(raw.filter(r=>usable(r)||RangeLesson.usable(r)).map(boardKey))
     for (const s of raw.filter(inFlight)) for (const q of s.questions) seen.add(boardKey(q))
@@ -240,7 +241,7 @@ const WeightLesson = (() => {
       seen.add(boardKey(q.hand))
       questions.push({...q.hand,a:q.a,b:q.b})
     }
-    return {kind:'range-quiz',id:uid(),basis:root.day,started:localDay(new Date(Date.now())),questions,answers:[]}
+    return {kind:'range-quiz',id:uid(),basis:root.basis || root.day,started:localDay(new Date(Date.now())),questions,answers:[]}
   }
   function rangeQuestion({hole,board,before,call,a,b}) {
     return {...RangeLesson.make({hole,board,before,call},{a,b}),retry:false}
@@ -258,6 +259,8 @@ const WeightLesson = (() => {
     $('#weightRound').innerHTML = `<section class="riverWorkshop weightClass">
       <b>範圍盲測 · 吻合 ${rows.filter(matches).length} / 5</b>
       <p>${sizeLabel(sizeOf(first))} · 依 ${esc(first.basis)} 的錯題選題。這五手是新牌，與同題複習分開。單組結果不能推論進步。</p>
+      ${RangeLesson.miniLesson(rows)}
+      ${btn('weight:repeatQuiz','同尺度再練 5 手 →','primary wide')}
       ${rows.map((r,i)=>btn('weight:open-'+i,'第 '+(i+1)+' 手 · '+RangeLesson.labels[r.choice]+'　'+(matches(r)?'吻合':'看解析')+' ›','weightEntry')).join('')}
       <small>river-compare-1 · 無抽水，只比較跟注 EV。出題偏重 EV 有差異的牌面，不代表實際頻率。GTO 未評分。</small>
       ${btn('weight:ranges','回範圍紀錄','secondary wide')}</section>`
@@ -282,7 +285,7 @@ const WeightLesson = (() => {
       ${btn('close','稍後繼續','secondary wide')}</section>`
     modal.scrollTop = 0
   }
-  async function openQuiz(ratio, range = false) {
+  async function openQuiz(ratio, range = false, repeat) {
     if (busy || writing || queue.length) return toast('請先等候作答儲存或補存。')
     busy = true
     try {
@@ -291,7 +294,7 @@ const WeightLesson = (() => {
       const active = (range ? raw.filter(rangeActive) : info.sessions).find(q => !ratio || sizeOf(q.questions[0]) === ratio)
       const pick = info.picks.find(p => !ratio || p.ratio === ratio)
       if (!range && !active && !pick) return toast('目前沒有需要驗收的尺度。')
-      const session = active || (range ? rangeQuizInfo(raw,ratio) : startQuiz({ ...info, pick }))
+      const session = active || (range ? rangeQuizInfo(raw,ratio,repeat) : startQuiz({ ...info, pick }))
       if (!active) await changeAnswers(dbName, (rows,keys,store) => {
         if (JSON.stringify(rows) !== JSON.stringify(raw)) throw Error('Stale')
         store.add(session)
@@ -376,7 +379,7 @@ const WeightLesson = (() => {
     Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0,10) === s
   function verify(r) {
     const range = isRange(r)
-    if ((!range && !usable(r)) || r.status !== 'unscored' || !['1.3.10','1.3.11','1.3.12','1.3.13','1.3.14'].includes(r.version) ||
+    if ((!range && !usable(r)) || r.status !== 'unscored' || !['1.3.10','1.3.11','1.3.12','1.3.13','1.3.14','1.3.15'].includes(r.version) ||
         (!range && !['practice','table','target','blind'].includes(r.source)) || typeof r.retry !== 'boolean' ||
         r.at < 0 || r.at > Date.now() || Object.keys(r).some(k => !fieldsFor(r).includes(k)) ||
         !Number.isSafeInteger(2*r.before) || !Number.isSafeInteger(2*r.call)) return null
@@ -386,15 +389,15 @@ const WeightLesson = (() => {
       if (typeof r.id !== 'string' || !/^[a-z0-9-]{3,80}$/.test(r.id) ||
           !blindDateValid(r) || (r.retry ? typeof r.parent !== 'string' : 'parent' in r)) return null
       if (!r.retry && (r.source === 'blind' || (range && 'quiz' in r))) {
-        if (range && r.version !== '1.3.14') return null
+        if (range && !['1.3.14','1.3.15'].includes(r.version)) return null
         if (!Number.isInteger(r.step) || r.step < 0 || r.step > 4 || typeof r.quiz !== 'string' ||
             r.id !== r.quiz + '-' + r.step || !validDay(r.basis) || !validDay(r.started) ||
             r.started < r.basis) return null
       } else if (['quiz','step','basis','started'].some(k => k in r)) return null
     }
-    if ('interval' in r && (!range || !r.retry || !['1.3.13','1.3.14'].includes(r.version) || !intervals.includes(r.interval))) return null
+    if ('interval' in r && (!range || !r.retry || !['1.3.13','1.3.14','1.3.15'].includes(r.version) || !intervals.includes(r.interval))) return null
     if (['tableNo','heroPos','decision'].some(k=>k in r) &&
-        (!range || r.version!=='1.3.14' || r.quiz || r.retry || !validOrigin(r))) return null
+        (!range || !['1.3.14','1.3.15'].includes(r.version) || r.quiz || r.retry || !validOrigin(r))) return null
     if (range) return RangeLesson.verify(r)
     const { equity, ev, threshold, crossing } = question(r, r.source, r.retry, r.weight).result
     const same = (x,y) => x === y || (Number.isFinite(x) && Number.isFinite(y) && Math.abs(x-y) <= 1e-7)
@@ -943,6 +946,8 @@ const WeightLesson = (() => {
       return
     }
     if (action === 'trace') return traceRange()
+    if (action==='repeatQuiz' && modal.open && journal[0]?.quiz && isRange(journal[0]))
+      return openQuiz(sizeOf(journal[0]),true,journal[0])
     if (action.startsWith('rangeQuiz-')) return openQuiz(Number(action.slice(10)),true)
     if (action === 'rangeDue') return openDue()
     if (action.startsWith('focus-')) return focusRange(Number(action.slice(6)))

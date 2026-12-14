@@ -163,3 +163,45 @@ test('river comparison excludes blocked hands and splits ties', () => {
   const empty = S.compareRiver({...spot,hole:['Ac','Ah'],board:['As','Ad','Qs','Ks','2c']},a,b,E.evaluate)
   assert.equal(empty.right,null)
 })
+
+test('six-1 ICM compares settled balances only and splits equal-stack busts for second', () => {
+  const hand = (before,after) => ({tournament:true,done:true,p:before.map((initial,i)=>({initial,stack:after[i]}))})
+  const t = hand([10,10,10],[15,10,5])
+  const r = S.sixLesson(t)
+  close(r.before.value,100/3)
+  close(r.after.first,0.5)
+  close(r.after.second,(10/30)*(15/20)+(5/30)*(15/25))
+  close(r.delta,r.after.value-r.before.value)
+  assert.equal(S.sixLesson({...t,done:false}),null)
+  for (const [initial,stacks,value] of [
+    [[10,10,10],[0,0,30],17.5], [[10,10,10],[0,15,15],0],
+    [[8,10,12],[0,0,30],0], [[10,8,12],[0,0,30],35],
+    [[10,0,20],[0,0,30],35], [[10,20],[30,0],65],
+  ]) close(S.sixLesson(hand(initial,stacks)).after.value,value)
+})
+
+test('six-1 stress: 500 seeded push/call simulations end with one stack and conserve hypothetical awards', () => {
+  for (let seed=1;seed<=500;seed++) {
+    const depth=[20,50,100][seed%3]
+    let balances=Array(6).fill(depth), btn=5, bb
+    for (let n=1;balances.filter(Boolean).length>1;n++) {
+      assert.ok(n<=100,'non-terminating seed '+seed)
+      const t = E.sixHand(seed,n,balances,btn,bb)
+      btn=t.btn
+      bb=t.bb
+      while (!t.done) {
+        const l=E.limits(t)
+        E.act(t,l.raise?'raise':'call',l.max)
+      }
+      balances=t.p.map(p=>p.stack)
+      assert.equal(balances.reduce((a,b)=>a+b),depth*6)
+      let value=0
+      for (const p of t.p.filter(p=>p.initial)) {
+        const view={...t,p:[p,...t.p.filter(q=>q!==p)]}
+        value+=S.sixLesson(view).after.value
+      }
+      close(value,100)
+    }
+    assert.equal(balances.filter(Boolean).length,1)
+  }
+})

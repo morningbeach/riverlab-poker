@@ -3252,3 +3252,24 @@ nav button[data-do='nav:drill']:not(.selected) {
 }
 .rangeGrid small { border-radius: 10px; color: #a6bab5; background: #121a1a; }
 .rangeClass .lessonCards > :first-child { padding-right: 6px; border-right: 1px solid #92b2a6; }
+.rangeExample summary { padding: 12px 0; color: var(--green); cursor: pointer; }
+.rangeExample .lessonCards { padding-block: 6px; }
+.rangeExample button { margin-top: 8px; }
+.routeReport { padding: 16px; margin-block: 12px; overflow-wrap: anywhere; }
+.routeReport p { margin: 5px 0; font-size: 14px; line-height: 1.6; }
+.routeItem { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--edge); }
+.routeCounts { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 0; color: var(--green); font-size: 14px; font-variant-numeric: tabular-nums; }
+.routeReport summary { padding: 14px 0; cursor: pointer; }
+.routeReport button { white-space: normal; height: auto; min-height: 44px; }
+.routeReport p { padding: 0; }
+.sixGame { display: grid; gap: 12px; font-variant-numeric: tabular-nums; }
+.sixHead { text-align: center; color: var(--green); font-weight: 700; }
+.sixFelt { text-align: center; background: #0e4339; padding: 12px 4px; border: 1px solid #30725f; border-radius: 20px; }
+.sixFelt > div { display: flex; justify-content: center; gap: 4px; margin-block: 8px; }
+.sixGame .card { width: clamp(30px,10vw,45px); height: clamp(41px,13vw,60px); font-size: 17px; }
+.sixActions, .sixSeats { display: grid; grid-template-columns: repeat(auto-fit,minmax(100px,1fr)); gap: 6px; }
+.sixActions button { min-height: 46px; padding-inline: 6px; }
+.sixSeats > div { padding: 8px; background: #101b1b; font-size: 13px; border-radius: 10px; }
+.sixSeats b { display: block; color: var(--green); }
+.sixGame summary { cursor: pointer; padding: 10px 0; }
+.sixGame small { line-height: 1.6; color: #b2c3c1; }

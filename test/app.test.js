@@ -116,6 +116,7 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
     undoBlind: async () => context.document.querySelector('#modal').blindUndo,
     auditBlind: (...args) => context.auditBlind(...args),
     weight: vm.runInContext('WeightLesson', context),
+    range: vm.runInContext('RangeLesson', context),
     round: () => select('#weightRound').innerHTML,
     blindCard: async () => context.blindHomeCard(await context.readBlind()),
     dialog: () => select('#modal').innerHTML,
@@ -3941,4 +3942,246 @@ test('range sample captures the selected scope across pages with choice counts a
   assert.equal(file.betToPot,0.5)
   assert.ok(file.rows.every(r=>!r.retry && !r.private && r.status==='unscored'))
   await assert.rejects(ui.weight.inspect(file))
+})
+
+test('range debrief handles ties, perfect groups and missing evidence without counting retries',()=>{
+  const {debrief}=app(new Map(),drillDB()).range
+  const rows=Array.from({length:5},(_,step)=>({quiz:'set',step,choice:'a',expected:'a'}))
+  assert.match(debrief(rows.slice(1)).message,/未滿/)
+  assert.match(debrief(rows).message,/全對/)
+  rows[2].choice='b'
+  assert.match(debrief(rows).message,/先練方向/)
+  rows[1].expected='tie'
+  const tied=debrief([...rows,{...rows[2],retry:true}])
+  assert.match(tied.message,/並列/)
+  assert.equal(tied.tie,1)
+  assert.equal(tied.direction,1)
+  assert.equal(tied.examples.length,2)
+  rows[4].choice='tie'
+  assert.match(debrief(rows).message,/先練等值/)
+})
+
+test('range lesson uses public arithmetic, preserves the first five and starts a fresh same-size group',async()=>{
+  const db=drillDB(),ui=app(new Map(),db)
+  await ui.send('weight:starter')
+  await ui.send('weight:pick-a')
+  await ui.send('weight:rangeQuiz-0.5')
+  for(let i=0;i<5;i++)await ui.send('weight:q-'+i+'-a')
+  assert.match(ui.round(),/等值誤判.*方向相反[\s\S]*加權勝數[\s\S]*反例/)
+  const old=structuredClone(db.weights)
+  await ui.send('weight:repeatQuiz')
+  assert.match(ui.round(),/範圍盲測 · 1 \/ 5/)
+  const session=db.weights.at(-1)
+  assert.equal(session.questions.length,5)
+  assert.ok(session.questions.every(q=>q.before===6&&q.call===2&&!old.some(r=>r.board.join()===q.board.join())))
+  assert.deepEqual(db.weights.slice(0,-1),old)
+  assert.equal((await ui.weight.inspect(await ui.download('weight:transfer'))).issue,'')
+})
+
+test('river routes count all pages by public action order without disclosing a response in blind mode', async () => {
+  const db = journalDB(), ui = app(new Map(), db)
+  seedBlind(db)
+  const scan = async () => structuredClone((await ui.queryArchive({street:'blind',routes:true,depth:100})).routes)
+  const routes = await scan()
+  assert.equal(routes.length,1)
+  const [row] = routes
+  assert.deepEqual([row.hero,row.opponent,row.n,row.call,row.fold,row.raise],['BTN','BB',53,53,0,0])
+  assert.deepEqual(row.line.slice(1),['BB過 → BTN過','BB過 → BTN過','BB下注'])
+  for (const {hand} of db.replays.values()) {
+    ;[hand.p[1].hole,hand.p[2].hole] = [hand.p[2].hole,hand.p[1].hole]
+    hand.net = 999
+    hand.winners = []
+  }
+  assert.deepEqual(await scan(), routes)
+  await openBlind(ui)
+  assert.doesNotMatch(ui.html(), /routeCounts/)
+  await ui.send('riverRoutes')
+  assert.match(ui.html(), /跟注 53 手（100/)
+  assert.match(ui.html(), /GTO 未評分/)
+  await ui.send('riverLine:0')
+  assert.doesNotMatch(ui.html(), /routeCounts|原牌動作/)
+  await ui.send('handPage:25')
+  assert.match(ui.html(), /26–50 \/ 53 手/)
+  assert.equal((await ui.download('exportArchive')).length,53)
+  await ui.send('blindStart:24')
+  assert.doesNotMatch(ui.dialog(), /原牌動作|跟注門檻/)
+  await ui.send('workshop:11-0-fold')
+  assert.match(ui.dialog(), /原牌動作 · 跟注/)
+})
+
+test('river routes split positions and earlier bets, exclude replay prefixes, corrupted amounts and multiway flops', async () => {
+  const db = journalDB(), ui = app(new Map(), db)
+  const { act,handFrame,deal } = require('../engine')
+  let n=0
+  function add(hand) {
+    const id = [1000,123,5,++n]
+    db.replays.set(JSON.stringify(id), { id,hand,source:'random',position:hand.btn===0?'BTN':'BB' })
+  }
+  add(headsUpRiver())
+  add(buttonRiver(2))
+  add(buttonRiver(4))
+  for (const choice of ['raise','fold']) {
+    const t = handFrame(headsUpRiver(),11)
+    delete t.replay
+    act(t,choice,4)
+    if (!t.done) act(t,'call')
+    add(t)
+  }
+  const prefix = headsUpRiver()
+  add({...prefix,replay:true,sourceStep:12})
+  const bad = headsUpRiver()
+  bad.log[11].amount++
+  add(bad)
+  for (const multi of [true,false]) {
+    const t = deal(4,42,100,0)
+    for (const a of ['fold','fold','fold','call',multi?'call':'fold','call']) act(t,a)
+    if (multi) act(t,'fold')
+    if (multi) act(t,'call')
+    else act(t,'raise',2)
+    for (let i=0;i<3;i++) act(t,'call')
+    act(t,'raise',2)
+    act(t,'call')
+    add(t)
+  }
+  const result = await ui.queryArchive({street:'blind',routes:true})
+  assert.equal(result.total,7)
+  assert.equal(result.routes.length,3)
+  const common = result.routes.find(r=>r.n===3)
+  assert.deepEqual([common.call,common.fold,common.raise],[1,1,1])
+  assert.equal(result.routes.find(r=>r.hero==='BB').n,2)
+  assert.equal((await ui.queryArchive({street:'blind',line:common.key})).total,3)
+})
+
+test('six-1 skips empty seats, caps short blinds, rotates heads-up blinds and switches postflop order', () => {
+  const {sixHand,sixNext,act,limits} = require('../engine')
+  const t = sixHand(42,1,[10,0,0,5,0,0.5],5)
+  assert.deepEqual([t.btn,t.sb,t.bb,t.turn,t.p[5].bet,limits(t).call],[0,3,5,0,0.5,1])
+  assert.deepEqual(t.p.map(p=>p.role),['BTN','','','SB','','BB'])
+  assert.equal(new Set([...t.p.flatMap(p=>p.hole),...t.deck]).size,52)
+  act(t,'fold')
+  act(t,'call')
+  assert.ok(t.done)
+  assert.equal(t.p.reduce((v,p)=>v+p.stack,0),15.5)
+  const hu = sixHand(42,3,[10,0,0,0,5,0],3,0)
+  assert.deepEqual([hu.btn,hu.sb,hu.bb,hu.turn],[0,0,4,0])
+  act(hu,'call')
+  act(hu,'call')
+  assert.equal(hu.street,1)
+  assert.equal(hu.turn,4)
+  act(hu,'fold')
+  const next = sixNext(hu)
+  assert.deepEqual([next.btn,next.sb,next.bb,next.turn],[4,4,0,4])
+  for (const stacks of [[10,0,0,0,0.5,0],[0.5,0,0,0,10,0]]) {
+    const short = sixHand(123,2,stacks,5)
+    assert.ok(short.done)
+    assert.equal(short.log.length,0)
+    assert.equal(short.p.reduce((v,p)=>v+p.stack,0),10.5)
+  }
+})
+
+test('six-1 reconstructs deterministic hands and decisions, conserving chips through eliminations', () => {
+  const {sixHand,sixNext,sixRestore,sixBots,act,limits} = require('../engine')
+  let eliminations = 0, played = 0
+  for (const depth of [20,50,100]) {
+    const data = {model:'six-1',seed:12345,depth,hands:[]}
+    let t = sixHand(data.seed,1,Array(6).fill(depth),5)
+    for (let n=1;n<=30;n++) {
+      played++
+      sixBots(t)
+      while (!t.done) {
+        assert.equal(t.turn,0)
+        data.hands[n-1]=t.log.map(a=>[a.i,a.action,a.amount])
+        const copy = sixRestore(structuredClone(data))
+        assert.deepEqual(copy,t)
+        const {call,raise,max} = limits(t)
+        const move = n>12 && raise ? 'raise' : n<=12 && call ? 'fold' : 'call'
+        act(copy,move,max)
+        act(t,move,max)
+        assert.deepEqual(sixBots(t),sixBots(copy))
+      }
+      data.hands[n-1]=t.log.map(a=>[a.i,a.action,a.amount])
+      assert.equal(t.p.reduce((v,p)=>v+p.stack,0),6*depth)
+      assert.deepEqual(sixRestore(data),t)
+      eliminations += t.p.filter(p=>p.initial && !p.stack).length
+      if (!t.p[0].stack || t.p[0].stack===6*depth) break
+      const next = sixNext(t)
+      assert.deepEqual(next,sixNext(sixRestore(data)))
+      assert.deepEqual(next.p.map(p=>p.initial),t.p.map(p=>p.stack))
+      t=next
+    }
+    const invalid=structuredClone(data)
+    invalid.hands[0][0][2]++
+    assert.throws(()=>sixRestore(invalid))
+  }
+  assert.ok(played>=30 && eliminations>=3)
+})
+
+test('six-1 autosaves apart from five tables, resumes exactly, redacts export and refuses stale writes', async () => {
+  const store = new Map(), ui = app(store)
+  await ui.send('nav:lab')
+  await ui.send('lab.tab:icm')
+  assert.match(ui.html(),/six:open/)
+  const original=ui.game()
+  await ui.send('six:open')
+  await ui.send('six:start-50')
+  const one = ui.dialog(), key = 'riverlab-six-1'
+  assert.match(one,/第 1 手/)
+  assert.match(one,/GTO 未評分/)
+  const other=app(store)
+  await other.send('six:open')
+  assert.equal(other.dialog(),one)
+  const step = one.includes('six:next')?'six:next':'six:call'
+  await ui.send(step)
+  const saved = store.get(key)
+  await other.send(step)
+  assert.match(other.dialog(),/其他分頁/)
+  assert.equal(store.get(key),saved)
+  const fresh=app(store)
+  await fresh.send('six:open')
+  assert.equal(fresh.dialog(),ui.dialog())
+  const file=await fresh.download('six:export')
+  assert.equal(file.model,'six-1')
+  assert.equal(file.rows.length,JSON.parse(saved).hands.length)
+  assert.equal(file.rows[0].hole.length,2)
+  assert.doesNotMatch(JSON.stringify(file),/"seed"|"deck"|"p":|"at":/)
+  assert.deepEqual(ui.game(),original)
+})
+
+test('six-1 quota failure does not advance and corrupt saves are never overwritten', async () => {
+  const store=new Map(), key='riverlab-six-1', ui=app(store)
+  const write=store.set.bind(store)
+  store.set=(k,v)=>{ if(k===key) throw Error('quota'); return write(k,v) }
+  await ui.send('six:open')
+  await ui.send('six:start-100')
+  assert.match(ui.dialog(),/未生效/)
+  assert.equal(store.has(key),false)
+  store.set=write
+  await ui.send('six:start-100')
+  assert.match(ui.dialog(),/第 1 手/)
+  store.set(key,'{}')
+  const fresh=app(store)
+  await fresh.send('six:open')
+  await fresh.send('six:start-20')
+  assert.equal(store.get(key),'{}')
+  assert.match(fresh.dialog(),/原檔保留/)
+})
+
+test('six-1 previous hand is read-only and returns to the same live decision', async () => {
+  const {sixHand,sixBots,act} = require('../engine')
+  const t = sixBots(sixHand(12345,1,Array(6).fill(50),5))
+  if (!t.done) { act(t,'fold'); sixBots(t) }
+  const key='riverlab-six-1'
+  const store = new Map([[key,JSON.stringify({model:'six-1',depth:50,seed:t.seed,
+    hands:[t.log.map(a=>[a.i,a.action,a.amount])]})]])
+  const ui=app(store)
+  await ui.send('six:open')
+  await ui.send('six:next')
+  const live=ui.dialog(), saved=store.get(key)
+  assert.match(live,/第 2 手/)
+  await ui.send('six:view-1')
+  assert.match(ui.dialog(),/賽內回看/)
+  assert.doesNotMatch(ui.dialog(),/six:call|six:fold|six:next|six:raise/)
+  await ui.send('six:open')
+  assert.equal(ui.dialog(),live)
+  assert.equal(store.get(key),saved)
 })

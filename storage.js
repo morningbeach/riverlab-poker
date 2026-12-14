@@ -265,7 +265,10 @@ function riverSpot(hand, index) {
     if (t.done || t.turn !== 0 || t.street !== 3 || live(t).length !== 2 ||
         last?.action !== 'raise' || last.s !== 3 || last.i === 0 ||
         !Number.isInteger(t.btn) || t.btn < 0 || t.btn > 5) return null
-    const { call } = limits(t), before = pot(t)
+    const { call, raise, min, max } = limits(t), before = pot(t)
+    if (!(a.action==='fold' && a.amount===0 ||
+          a.action==='call' && a.amount===call ||
+          a.action==='raise' && raise && a.amount>=min && a.amount<=max && Number.isInteger(2*a.amount))) return null
     if (call !== a.call || before !== a.before || t.price !== call ||
         t.p[0].bet || t.p[last.i].total !== t.p[0].total + call ||
         t.log.some((step, j) => ['amount', 'before', 'call'].some(k => step[k] !== hand.log[j][k])))
@@ -287,6 +290,23 @@ const archiveSize = 25
 function archiveActionIndex(a) {
   if (a.action === 'call' && a.amount === 0) return 1
   return ['fold', 'check', 'call', 'raise'].indexOf(a.action)
+}
+
+// riverIndex has checked replay order, amounts and a full call. Group by
+// public positions and action order only, never by the response or runout.
+function riverLine(hand,index) {
+  const prior = hand.log.slice(0,index)
+  if (prior.filter(a=>a.s===0 && a.action==='fold').length!==4) return null
+  const answer = hand.log[index]
+  const action = archiveActionIndex(answer)
+  const steps = streets.map(()=>[])
+  for (const a of prior) {
+    const moves = ['棄','過','跟',steps[a.s].some(x=>x.endsWith('注')) || a.s===0 ? '加注' : '下注']
+    steps[a.s].push(pos(hand,a.i)+moves[archiveActionIndex(a)])
+  }
+  const hero = pos(hand,0), opponent = pos(hand,prior.at(-1).i)
+  const line = steps.map(list=>list.join(' → '))
+  return {key:JSON.stringify([hero,opponent,...line]),line,hero,opponent,action}
 }
 
 // Local calendar boundaries, even on days with a daylight saving transition.
@@ -337,6 +357,25 @@ async function queryArchive(criteria = {}, offset = 0, serialize, analyze = fals
       ? Object.fromEntries(positions.map(p => [p, { hands: 0, counts: [0, 0, 0, 0] }]))
       : null
     const result = { total: 0, rows: [], stats, ids: [], previous: null }
+    const groups = blind && (criteria.routes || criteria.line) ? new Map() : null
+    if (groups) result.routes = []
+    function includeRiver(hand) {
+      const index = riverIndex(hand)
+      if (index<0 || !groups) return index>=0
+      const route = riverLine(hand,index)
+      if (!route) return !criteria.line
+      const {key,line,hero,opponent,action} = route
+      if (criteria.line && key!==criteria.line) return false
+      if (!groups.has(key)) {
+        const entry = {key,line,hero,opponent,n:0,call:0,fold:0,raise:0}
+        groups.set(key,entry)
+        result.routes.push(entry)
+      }
+      const group = groups.get(key)
+      group.n++
+      group[action===0?'fold':action===2?'call':'raise']++
+      return true
+    }
     if (fast) {
       const count = index.count(key)
       count.onsuccess = () => { result.total = count.result }
@@ -374,7 +413,7 @@ async function queryArchive(criteria = {}, offset = 0, serialize, analyze = fals
           (depth == null || hand.depth === depth) &&
           (!(from || to) || (Number.isFinite(hand.completedAt) &&
             hand.completedAt >= start && hand.completedAt < end)) &&
-          (!blind || riverIndex(hand) >= 0) &&
+          (!blind || includeRiver(hand)) &&
           ((street == null && !stats) || archiveDecisions(hand, street, stats?.[row.position]))
         ) {
           if (blind && !serialize) {

@@ -447,6 +447,32 @@ function archiveControls({ criteria: c, total, analyze }) {
     ${btn('exportArchive', '匯出 ' + total + ' 手', 'secondary', '', total ? '' : 'disabled')}
   </div>`
 }
+function routeReport(view) {
+  const { criteria, routes, total } = view
+  if (criteria.street!=='blind') return ''
+  if (criteria.line) {
+    const row = routes?.[0]
+    return `<div class="panel routeReport"><b>${row ? esc(row.hero)+' 對 '+esc(row.opponent) : '原路線已變更'} · ${total} 手</b>
+      <p>下方只列這條路線，可選原局盲練。作答後再看原牌覆盤。</p>
+      ${btn('riverRoutes','回全部路線','secondary wide')}</div>`
+  }
+  if (!routes) return total ? btn('riverRoutes','分析河牌路線 · 顯示原動作統計','secondary wide') : ''
+  const item = (r,i)=>{
+    const count = (name,n)=>name+' '+n+' 手（'+Study.pct(n/r.n)+'）'
+    return `<div class="routeItem">
+      <b>${esc(r.hero)} 對 ${esc(r.opponent)} · ${r.n} 手</b>
+      ${r.line.map((s,j)=>'<p>'+streets[j]+'　'+esc(s)+'</p>').join('')}
+      <div class="routeCounts">${[count('跟注',r.call),count('棄牌',r.fold),count('加注',r.raise)].map(v=>'<span>'+v+'</span>').join('')}</div>
+      ${btn('riverLine:'+i,'看這條路線 · '+r.n+' 手','secondary wide')}</div>`
+  }
+  const samples = routes.reduce((n,r)=>n+r.n,0)
+  return `<section class="panel routeReport">
+    <div class="handTools"><b>河牌路線 · ${routes.length} 類</b>${btn('hideRoutes','收起統計','secondary')}</div>
+    <p>符合篩選的 ${total} 手中，${samples} 手從翻牌起單挑。按位置與決策前的行動順序分組，不分下注大小。每組以該組親自作答手數為分母。GTO 未評分。</p>
+    ${routes.slice(0,4).map(item).join('') || '<p>目前沒有符合的路線。可放寬日期或位置。</p>'}
+    ${routes.length>4?'<details><summary>其他路線 · '+(routes.length-4)+'</summary>'+routes.slice(4).map((r,i)=>item(r,i+4)).join('')+'</details>':''}
+  </section>`
+}
 function archiveReport({ stats, criteria, total }) {
   if (!stats || !total) return ''
   const street = streets[criteria.street] || '全部街次'
@@ -489,6 +515,7 @@ function archiveSelection(days) {
     source, position, depth: depth ? Number(depth) : null,
     street: street === 'blind' ? street : street === '' || street == null ? null : Number(street),
     from: from.value || '', to: to.value || '',
+    ...(street==='blind' && archiveView?.criteria?.routes ? {routes:true} : {}),
   }, 0, archiveView?.analyze)
 }
 function archiveMessage(message) {
@@ -496,7 +523,7 @@ function archiveMessage(message) {
   if (!status) return
   status.textContent = message
   status.hidden = false
-  document.querySelectorAll('.handLibrary [data-do^="blindStart:"], .handLibrary [data-do="exportArchive"], .handLibrary [data-do="archiveAnalyze"], .handLibrary [data-do^="handPage:"]').forEach(b => { b.disabled = true })
+  document.querySelectorAll('.handLibrary .routeReport button, .handLibrary [data-do="riverRoutes"], .handLibrary [data-do^="blindStart:"], .handLibrary [data-do="exportArchive"], .handLibrary [data-do="archiveAnalyze"], .handLibrary [data-do^="handPage:"]').forEach(b => { b.disabled = true })
 }
 async function openArchive(criteria, offset = 0, analyze = false) {
   if (criteria.street === 'blind') analyze = false
@@ -509,6 +536,7 @@ async function openArchive(criteria, offset = 0, analyze = false) {
     if (request !== archiveRequest || page !== 'history') return
     const data = await queryArchive(criteria, offset, undefined, analyze)
     if (request !== archiveRequest || page !== 'history') return
+    if (data.routes) data.routes.sort((a,b)=>b.n-a.n || a.key.localeCompare(b.key))
     archiveView = { criteria, offset, analyze, ...data }
   } catch {
     if (request !== archiveRequest || page !== 'history') return
@@ -539,7 +567,7 @@ function historyPage() {
     <span aria-live="polite">${total ? offset + 1 : 0}–${offset + rows.length} / ${total} 手</span>
     ${move(Math.min(last, offset + archiveSize), '下一頁')}</div>`
   const tools = full
-    ? archiveControls(full) + archiveReport(full)
+    ? archiveControls(full) + archiveReport(full) + routeReport(full)
     : `<div class="handTools">${btn('filter', onlyStar ? '顯示全部' : '只看標記', 'secondary')}${btn('export', '匯出近期 JSON', 'secondary')}</div>`
   const empty = blind ? '<p>這些條件下還沒有可盲練的河牌。可放寬篩選，或先用教練的新題練習底池賠率。</p>' +
     btn('riverCourse', '先練半池全下 · 5 手', 'secondary wide') : '<p>尚無符合的紀錄。</p>'
@@ -722,7 +750,7 @@ function displayFrame(i) {
 const blindFields = ['model', 'version', 'day', 'offset', 'id', 'index', 'at', 'hole', 'board', 'hero', 'opponent',
   'call', 'before', 'range', 'assumption', 'choice', 'retry', 'wins', 'ties', 'n', 'callEV', 'status', 'delayed', 'reviewOf', 'stage']
 function blindDateValid(r) {
-  if (!['1.3.10','1.3.11','1.3.12','1.3.13','1.3.14'].includes(r.version)) return r.day === undefined && r.offset === undefined
+  if (!['1.3.10','1.3.11','1.3.12','1.3.13','1.3.14','1.3.15'].includes(r.version)) return r.day === undefined && r.offset === undefined
   if (!Number.isInteger(r.offset) || r.offset < -840 || r.offset > 720) return false
   return new Date(r.at - r.offset * 60000).toISOString().slice(0, 10) === r.day
 }
@@ -760,7 +788,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -1285,6 +1313,7 @@ async function dispatch(cmd, element) {
   let [key, arg] = cmd.split(':'),
     i = Number(arg),
     t = current()
+  if (key === 'six') return Academy.raceCommand(arg)
   if (key === 'weight') return WeightLesson.command(arg)
   if (key.startsWith('coach.')) return Coach.command(key.slice(6), arg)
   if (key.startsWith('dr.')) return Trainer.command(key.slice(3), arg)
@@ -1497,6 +1526,18 @@ async function dispatch(cmd, element) {
         history.replaceState(null, '', location.pathname + (location.search || '') + '#river-practice')
       page = 'history'
       return openArchive({ ...archiveView?.criteria, street: 'blind' })
+    case 'riverRoutes':
+    case 'hideRoutes':
+    case 'riverLine': {
+      if (archiveView?.criteria?.street!=='blind' || !archiveView.rows) return
+      const {line,routes,...filters} = archiveView.criteria
+      if (key==='riverLine') {
+        const item = archiveView.routes?.[i]
+        if (!item) return
+        return openArchive({...filters,line:item.key})
+      }
+      return openArchive(key==='hideRoutes'?filters:{...filters,routes:true})
+    }
     case 'blindStart':
       if (archiveView?.criteria?.street !== 'blind' || !archiveView.rows?.[i]) return
       blindRun = { origin: archiveView, batch: archiveView, range: 0, answered: false }

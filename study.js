@@ -315,6 +315,29 @@ const Study = (() => {
     }
     return { place, ev }
   }
+  // Only for settled hands. The two-place exercise is independent of the
+  // user's ICM calculator, and never uses unawarded chips mid-hand.
+  function sixLesson(t) {
+    if (!t.tournament || !t.done || !t.p[0].initial) return null
+    const active = t.p.filter(p=>p.stack>0)
+    function estimate(stacks) {
+      const {place,ev} = icm(stacks,[65,35])
+      return {stacks,first:place[0][0],second:place[0][1],value:ev[0]}
+    }
+    const before = estimate(t.p.filter(p=>p.initial).map(p=>p.initial))
+    let after
+    if (active.length===1) {
+      // Equal starting stacks split the second-place award on a joint bust.
+      const out = t.p.filter(p=>!p.stack && p.initial)
+      const max = Math.max(...out.map(p=>p.initial))
+      const tied = out.filter(p=>p.initial===max)
+      const first = t.p[0].stack ? 1 : 0
+      const second = tied.includes(t.p[0]) ? 1/tied.length : 0
+      after = {first,second,value:65*first+35*second}
+    } else if (!t.p[0].stack) after = {first:0,second:0,value:0}
+    else after = estimate(active.map(p=>p.stack))
+    return {before,after,delta:after.value-before.value}
+  }
   function bubble(stacks, prizes) {
     let risk = Math.min(stacks[0], stacks[1]),
       base = icm(stacks, prizes).ev[0]
@@ -348,6 +371,7 @@ const Study = (() => {
     riverWeight,
     compareRiver,
     icm,
+    sixLesson,
     bubble,
     pct,
   }

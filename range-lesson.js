@@ -33,7 +33,7 @@ const RangeLesson = (() => {
       Object.hasOwn(labels,r.choice) && typeof r.expected === 'string' && Object.hasOwn(labels,r.expected)
   }
   function verify(r) {
-    if (!usable(r) || !['1.3.12','1.3.13','1.3.14'].includes(r.version)) return null
+    if (!usable(r) || !['1.3.12','1.3.13','1.3.14','1.3.15'].includes(r.version)) return null
     const { left, right, delta } = calculate(r)
     return left && right && r.evA === left.ev && r.evB === right.ev &&
       r.delta === delta && r.expected === choice(delta) ? r : null
@@ -47,6 +47,49 @@ const RangeLesson = (() => {
       '反例檢查 · 所有有效類別的跟注 EV 相同，單改權重也不會改變結果。' :
       '反例檢查 · A 已在有效類別的極值，B 改成與 A 相同時兩邊等值。'
     return `反例 · A 不變，若 B 只剩 ${candidate.k}，跟注 EV 為 ${candidate.net} ÷ ${candidate.n} ≈ ${ev(candidate).toFixed(3)} BB，變成${labels[choice(ev(candidate)-left.ev)]}。`
+  }
+  function debrief(rows) {
+    const original = rows.filter(r=>!r.retry && r.quiz).sort((a,b)=>a.step-b.step)
+    if (original.length!==5 || original.some((r,i)=>r.quiz!==original[0].quiz || r.step!==i))
+      return { message:'未滿同一組五手，暫不判讀錯因。', examples:[] }
+    const missed = original.filter(r=>r.choice!==r.expected)
+    const tie = missed.filter(r=>r.choice==='tie'||r.expected==='tie')
+    const direction = missed.filter(r=>r.choice!=='tie' && r.expected!=='tie')
+    const examples = []
+    let message
+    if (!missed.length) {
+      message = '五手全對。試著說明下方例題的權重改變後，原判斷還能成立嗎？'
+      examples.push(original.find(r=>r.expected!=='tie') || original[0])
+    } else if (tie.length===direction.length) {
+      message = '兩類錯因並列，各看一手。先核對權益是否相同，再看哪一側較高。'
+      examples.push(tie[0],direction[0])
+    } else if (tie.length>direction.length) {
+      message = '先練等值判斷。分別算出加權勝數與總組數，用完整分數比較，別只看四捨五入的百分比。'
+      examples.push(tie[0])
+    } else {
+      message = '先練方向判斷。扣除被擋住的牌，再比較你能贏的組合在兩邊各佔多少。'
+      examples.push(direction[0])
+    }
+    return {message, examples, tie:tie.length, direction:direction.length}
+  }
+  function miniLesson(rows) {
+    const {message,examples,tie,direction} = debrief(rows)
+    if (!examples.length) return '<p>'+message+'</p>'
+    const example = row=>{
+      const result = calculate(row), {left,right,rows:groups} = result
+      function side(name,weights,side) {
+        const wins = groups.reduce((v,g,i)=>v+(2*g.win+g.tie)*weights[i],0)/200
+        return `<p>${name} · ${wins} ÷ ${side.units/100} × ${row.before+row.call} − ${row.call} ≈ ${side.ev.toFixed(3)} BB</p>`
+      }
+      return `<details class="rangeExample"><summary>第 ${row.step+1} 手 · 你選${labels[row.choice]}，結果${labels[row.expected]}</summary>
+        <div class="lessonCards"><div class="cards mini">${cards(row.hole)}</div><div class="cards mini">${cards(row.board)}</div></div>
+        <p>跟注 EV = 加權勝數（平手算半勝）÷ 加權組數 × 跟注後底池 − 跟注額。</p>
+        ${side('A',row.a,left)}${side('B',row.b,right)}
+        <p>${counter(result)}</p>
+        ${btn('weight:open-'+row.step,'看每類權重與阻擋牌','secondary wide')}</details>`
+    }
+    return `<div class="rangeReason"><b>等值誤判 ${tie} 手 · 方向相反 ${direction} 手</b>
+      <p>${message}</p>${examples.map(example).join('')}</div>`
   }
   function explain({row, a, b, result:{rows,left,right}, hand:{before,call}}) {
     if (row.choice === row.expected) return ''
@@ -136,5 +179,5 @@ const RangeLesson = (() => {
         btn('weight:ranges','範圍紀錄與重練','secondary wide')+back}</section>`
     modal.scrollTop = 0
   }
-  return { model, make, record, render, usable, verify, labels }
+  return { model, make, record, render, usable, verify, labels, debrief, miniLesson }
 })()

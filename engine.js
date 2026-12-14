@@ -73,13 +73,13 @@ function evaluate(cards) {
   return score(0, ...values)
 }
 const category = (cards) => Math.floor(evaluate(cards) / 15 ** 5)
-function equity(hole, board, opponents = 1, trials = 700) {
+function equity(hole, board, opponents = 1, trials = 700, random = Math.random) {
   const deck = DECK.filter((c) => !hole.includes(c) && !board.includes(c))
   let wins = 0
   for (let n = 0; n < trials; n++) {
     let count = 5 - board.length
     for (let i = 0; i < count + opponents * 2; i++) {
-      const j = i + Math.floor(Math.random() * (deck.length - i))
+      const j = i + Math.floor(random() * (deck.length - i))
       ;[deck[i], deck[j]] = [deck[j], deck[i]]
     }
     const run = board.concat(deck.slice(0, count)),
@@ -284,12 +284,12 @@ function exercise(id) {
   t.exercise = true
   return t
 }
-function bot(t) {
+function bot(t, random = Math.random) {
   let p = t.p[t.turn],
     { call, odds, raise, min, max } = limits(t),
     [a, b] = p.hole.map(rank).sort((a, b) => b - a)
   let style = [0, -0.05, 0.06, 0.01, -0.09, 0.09][p.id]
-  const noise = Math.random(),
+  const noise = random(),
     potSize = pot(t)
   let attack = false,
     defend = true,
@@ -300,15 +300,15 @@ function bot(t) {
         ? 0.58 + a * 0.03
         : (a + b) / 32 + (p.hole[0][1] === p.hole[1][1] ? 0.075 : 0) + (a - b <= 2 ? 0.05 : 0)
     let threshold = (t.price === 1 ? 0.57 : t.price <= 4 ? 0.63 : t.price <= 12 ? 0.77 : 0.89) + style
-    if (['BTN', 'CO', 'BB'].includes(pos(t, p.id))) threshold -= 0.07
+    if (['BTN', 'CO', 'BB', 'BTN/SB'].includes(t.tournament ? p.role : pos(t, p.id))) threshold -= 0.07
     defend = value + noise * 0.16 > threshold
     attack = value + noise * 0.14 > threshold + (t.price === 1 ? 0.09 : 0.18) && noise < 0.94
     target = t.price === 1 ? 2.5 + Math.max(0, potSize - 1.5) : t.price * 3
   } else {
-    let e = equity(p.hole, t.board, live(t).length - 1, 96) - style
+    let e = equity(p.hole, t.board, live(t).length - 1, 96, random) - style
     defend = e > odds + 0.07 + Math.min(0.2, (call / potSize) * 0.26) || noise < 0.045
     attack = (e > (call ? 0.81 : 0.58) && noise < 0.73) || (noise < 0.085 && e < 0.38)
-    target = t.price + (potSize + call) * [0.33, 0.55, 0.75, 1][Math.floor(Math.random() * 4)]
+    target = t.price + (potSize + call) * [0.33, 0.55, 0.75, 1][Math.floor(random() * 4)]
   }
   if (raise && attack) act(t, 'raise', Math.max(min, Math.min(max, half(target))))
   else act(t, call && !defend ? 'fold' : 'call')
@@ -391,3 +391,82 @@ function replayDecision(source, index, num) {
   return t
 }
 if (typeof module !== 'undefined') Object.assign(module.exports, { handFrame, replayDecision, showdownAudit })
+
+// Six-seat simulation v1. A hand and each bot decision have independent
+// streams so restoring public actions never consumes the next deal's RNG.
+function sixRandom(seed) {
+  return () => {
+    seed = (Math.imul(seed,1664525) + 1013904223) >>> 0
+    return seed / 4294967296
+  }
+}
+function sixHand(seed,num,stacks,previousButton,previousBig) {
+  const occupied = stacks.filter(x=>x>0).length
+  if (stacks.length!==6 || stacks.some(x=>x<0 || !Number.isSafeInteger(2*x)) || occupied<2)
+    throw Error('Invalid stacks')
+  function next(i) {
+    do { i = (i+1)%6 } while (!stacks[i])
+    return i
+  }
+  // When going heads-up the previous big blind must not post twice.
+  let btn = next(previousButton)
+  if (occupied===2 && next(btn)===previousBig) btn=previousBig
+  const sb = occupied===2 ? btn : next(btn), bb = next(sb)
+  const random = sixRandom(seed ^ Math.imul(num,0x9e3779b9))
+  const deck = [...DECK]
+  for (let i=deck.length-1;i>0;i--) {
+    const j = Math.floor(random()*(i+1))
+    ;[deck[i],deck[j]]=[deck[j],deck[i]]
+  }
+  const t = {tournament:true,seed,num,btn,sb,bb,deck,board:[],street:0,turn:bb,
+    price:1,increment:1,log:[],done:false,p:stacks.map((stack,id)=>({
+      id,stack,initial:stack,hole:stack ? deck.splice(0,2) : [],fold:!stack,
+      bet:0,total:0,at:null,action:'',role:'',
+    }))}
+  let seat = btn
+  for (const role of occupied===2 ? ['BTN/SB','BB'] : ['BTN','SB','BB',...['UTG','HJ','CO'].slice(6-occupied)]) {
+    t.p[seat].role=role
+    seat=next(seat)
+  }
+  for (const i of [sb,bb]) {
+    const p = t.p[i]
+    pay(p,Math.min(p.stack,i===sb ? 0.5 : 1))
+    p.action=i===sb ? '小盲' : '大盲'
+  }
+  if (occupied===2 && t.p[bb].bet<1) t.price=t.p[bb].bet
+  advance(t)
+  return t
+}
+function sixNext(t) {
+  if (!t.done || !t.tournament || !t.p[0].stack) throw Error('Cannot continue')
+  return sixHand(t.seed,t.num+1,t.p.map(p=>p.stack),t.btn,t.bb)
+}
+function sixBots(t) {
+  while (!t.done && t.turn!==0) {
+    const rng = sixRandom(t.seed ^ Math.imul(t.num,0x85ebca6b) ^ Math.imul(t.log.length+1,0xc2b2ae35))
+    bot(t,rng)
+    delete t.log.at(-1).at
+  }
+  return t
+}
+// Rebuild only from the seed and legal moves. Do not accept saved balances,
+// hole cards, winner names or positions as inputs.
+function sixRestore(data,visit) {
+  const {model,seed,depth,hands} = data
+  if (model!=='six-1' || ![20,50,100].includes(depth) || seed!==(seed>>>0) ||
+      !Array.isArray(hands) || !hands.length) throw Error('Invalid competition')
+  let t
+  for (const log of hands) {
+    t = t ? sixNext(t) : sixHand(seed,1,Array(6).fill(depth),5)
+    if (!Array.isArray(log)) throw Error('Invalid log')
+    for (const [seat,action,amount] of log) {
+      if (t.turn!==seat) throw Error('Wrong seat')
+      act(t,action,amount)
+      if (t.log.at(-1).amount!==amount) throw Error('Wrong amount')
+    }
+    if (visit) visit(t)
+  }
+  if (!t.done && t.turn!==0) throw Error('Incomplete decision')
+  return t
+}
+if (typeof module!=='undefined') Object.assign(module.exports,{sixHand,sixNext,sixBots,sixRestore})
