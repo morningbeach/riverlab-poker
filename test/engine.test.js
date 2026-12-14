@@ -290,13 +290,13 @@ test('six standings share only occupied prize slots on same-hand busts',()=>{
   assert.equal(different[1].points,35)
 })
 
-test('500 seeded six-seat tournaments: complete placements, unique champion, conserved prizes and exact recovery',()=>{
+for (const capacity of [6,9]) test('500 seeded '+capacity+'-seat tournaments: complete placements, unique champion, conserved prizes and exact recovery',()=>{
   const {sixHand,sixNext,sixRestore,sixStandings,limits,act}=require('../engine')
   for(let seed=1;seed<=500;seed++) {
     const settings={every:[0,6,12][seed%3],ante:seed%2?0.5:0}
     const depth=[20,50,100][seed%3]
-    const data={seed,depth,model:'six-2',settings,hands:[]}
-    let t=sixHand(seed,1,Array(6).fill(depth),5,undefined,settings)
+    const data={seed,depth,model:capacity===6?'six-2':'nine-1',settings,hands:[]}
+    let t=sixHand(seed,1,Array(capacity).fill(depth),capacity-1,undefined,settings)
     for(;;) {
       assert.ok(t.num<120,'seed '+seed)
       while (!t.done) {
@@ -305,18 +305,18 @@ test('500 seeded six-seat tournaments: complete placements, unique champion, con
         act(t,move,l.max)
       }
       data.hands.push(t.log.map(a=>[a.i,a.action,a.amount]))
-      assert.equal(t.p.reduce((n,p)=>n+p.stack,0),depth*6)
+      assert.equal(t.p.reduce((n,p)=>n+p.stack,0),depth*capacity)
       if(t.p.filter(p=>p.stack).length===1) break
       const next=sixNext(t)
       if (t.num===6) assert.deepEqual(sixNext(sixRestore(data)),next)
       t=next
     }
     const result=sixStandings(t)
-    assert.equal(new Set(result.map(r=>r.seat)).size,6)
-    assert.equal(result.length,6)
-    assert.deepEqual(result.map(r=>r.slot),[1,2,3,4,5,6])
+    assert.equal(new Set(result.map(r=>r.seat)).size,capacity)
+    assert.equal(result.length,capacity)
+    assert.deepEqual(result.map(r=>r.slot),Array.from({length:capacity},(_,i)=>i+1))
     assert.equal(result.filter(r=>r.place===1).length,1)
-    assert.equal(t.p[result[0].seat].stack,depth*6)
+    assert.equal(t.p[result[0].seat].stack,depth*capacity)
     assert.ok(Math.abs(result.reduce((n,r)=>n+r.points,0)-100)<1e-9)
     assert.deepEqual(sixStandings(sixRestore(data)),result)
   }
@@ -334,4 +334,46 @@ test('tournament lesson logs only the eligible amount at the instant of a short 
   assert.equal(r.odds,4/9.5)
   E.act(t,'raise',60)
   assert.equal(r.eligible,5.5)
+})
+
+test('nine seats rotate past empty chairs, short blinds and antes through heads-up',()=>{
+  const {sixHand}=require('../engine')
+  const schedule={every:6,ante:0.5}
+  const t=sixHand(11,1,Array(9).fill(20),8,undefined,schedule)
+  assert.deepEqual(t.p.map(p=>p.role),['BTN','SB','BB','UTG','UTG+1','UTG+2','LJ','HJ','CO'])
+  assert.equal(new Set(t.p.flatMap(p=>p.hole)).size,18)
+  for(const seat of [3,4,5,6,7,8,0,1,2]) {
+    assert.equal(t.turn,seat)
+    act(t,'call')
+  }
+  assert.equal(t.street,1)
+  assert.equal(t.turn,1)
+  assert.equal(pot(t),13.5)
+  for(let players=3;players<=9;players++) {
+    const stacks=Array.from({length:9},(_,i)=>i<players?20:0)
+    const hand=sixHand(7,1,stacks,players-1,undefined,schedule)
+    assert.equal(new Set(hand.p.filter(p=>p.initial).map(p=>p.role)).size,players)
+    assert.equal(hand.turn,3%players)
+  }
+  const short=sixHand(11,7,[0,1,0,0,1.5,0.5,0,20,30],7,undefined,schedule)
+  assert.deepEqual([short.btn,short.sb,short.bb,short.turn],[8,1,4,7])
+  assert.equal(short.p[1].bet,0.5)
+  assert.equal(short.p[4].bet,1)
+  assert.equal(short.p[5].bet,0)
+  assert.equal(limits(short).call,2)
+  assert.deepEqual(short.p[6].hole,[])
+  const hu=sixHand(11,13,[0,0,0,20,0,0,0,0,30],7,3,schedule)
+  assert.deepEqual([hu.btn,hu.sb,hu.bb,hu.turn],[3,3,8,3])
+  act(hu,'call')
+  act(hu,'call')
+  assert.equal(hu.turn,8)
+})
+
+test('nine-seat side pot odd chip starts left of button even past seat six',()=>{
+  const t={btn:6,board:split('As Ks Qs Js Ts'),p:[0,0.5,0,0,0,1,0,1,1].map((total,id)=>({
+    id,total,stack:0,hole:[],initial:total,fold:!total || id===8
+  }))}
+  settle(t)
+  assert.deepEqual(t.pots.map(p=>p.winners),[[7,1,5],[7,5]])
+  assert.deepEqual([t.p[7].win,t.p[1].win,t.p[5].win],[2,0.5,1])
 })

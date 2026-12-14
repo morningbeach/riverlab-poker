@@ -135,6 +135,7 @@ function settle(t) {
     last = 0
   t.p.forEach((p) => (p.win = 0))
   t.pots = []
+  const order = p => (p.id - t.btn + t.p.length - 1) % t.p.length
   for (let level of levels) {
     let contributors = t.p.filter((p) => p.total >= level),
       chips = (level - last) * contributors.length
@@ -145,7 +146,7 @@ function settle(t) {
     let best = Math.max(...eligible.map((p) => evaluate([...p.hole, ...t.board])))
     let winners = eligible
       .filter((p) => evaluate([...p.hole, ...t.board]) === best)
-      .sort((a, b) => ((a.id - t.btn + 5) % 6) - ((b.id - t.btn + 5) % 6))
+      .sort((a, b) => order(a) - order(b))
     let units = chips * 2
     winners.forEach(
       (w, i) =>
@@ -167,8 +168,8 @@ function advance(t) {
     if (active.length === 1) return settle(t)
     // Once no further betting is possible, only a live wager can be called.
     if (t.level && !t.street && able.length===1) t.price=Math.max(...active.map(p=>p.bet))
-    for (let n = 0; n < 6; n++) {
-      t.turn = (t.turn + 1) % 6
+    for (let n = 0; n < t.p.length; n++) {
+      t.turn = (t.turn + 1) % t.p.length
       let p = t.p[t.turn]
       if (!p.fold && p.stack && (p.bet < t.price || (p.at == null && able.length > 1))) return
     }
@@ -292,7 +293,7 @@ function bot(t, random = Math.random) {
   let p = t.p[t.turn],
     { call, odds, raise, min, max } = limits(t),
     [a, b] = p.hole.map(rank).sort((a, b) => b - a)
-  let style = [0, -0.05, 0.06, 0.01, -0.09, 0.09][p.id]
+  let style = [0, -0.05, 0.06, 0.01, -0.09, 0.09, -0.03, 0.04, -0.07][p.id]
   const noise = random(),
     potSize = pot(t)
   let attack = false,
@@ -398,7 +399,7 @@ function replayDecision(source, index, num) {
 }
 if (typeof module !== 'undefined') Object.assign(module.exports, { handFrame, replayDecision, showdownAudit })
 
-// Six-seat simulation v1. A hand and each bot decision have independent
+// Six- and nine-seat simulation. A hand and each bot decision have independent
 // streams so restoring public actions never consumes the next deal's RNG.
 function sixRandom(seed) {
   return () => {
@@ -416,10 +417,10 @@ function sixLevel(num,settings) {
 }
 function sixHand(seed,num,stacks,previousButton,previousBig,settings) {
   const occupied = stacks.filter(x=>x>0).length
-  if (stacks.length!==6 || stacks.some(x=>x<0 || !Number.isSafeInteger(2*x)) || occupied<2)
+  if (![6,9].includes(stacks.length) || stacks.some(x=>x<0 || !Number.isSafeInteger(2*x)) || occupied<2)
     throw Error('Invalid stacks')
   function next(i) {
-    do { i = (i+1)%6 } while (!stacks[i])
+    do { i = (i+1)%stacks.length } while (!stacks[i])
     return i
   }
   // When going heads-up the previous big blind must not post twice.
@@ -450,7 +451,9 @@ function sixHand(seed,num,stacks,previousButton,previousBig,settings) {
     }
   }
   let seat = btn
-  for (const role of occupied===2 ? ['BTN/SB','BB'] : ['BTN','SB','BB',...['UTG','HJ','CO'].slice(6-occupied)]) {
+  const positions = occupied<=6 ? ['UTG','HJ','CO'].slice(6-occupied) :
+    ['UTG',...['UTG+1','UTG+2'].slice(0,occupied-7),'LJ','HJ','CO']
+  for (const role of occupied===2 ? ['BTN/SB','BB'] : ['BTN','SB','BB',...positions]) {
     t.p[seat].role=role
     seat=next(seat)
   }
@@ -502,11 +505,12 @@ function sixBots(t) {
 // hole cards, winner names or positions as inputs.
 function sixRestore(data,visit) {
   const {model,seed,depth,hands} = data
-  if ((model==='six-2' ? !data.settings : model!=='six-1' || data.settings!==undefined) || ![20,50,100].includes(depth) || seed!==(seed>>>0) ||
+  const capacity=model==='nine-1'?9:6
+  if ((model==='six-2' || model==='nine-1' ? !data.settings : model!=='six-1' || data.settings!==undefined) || ![20,50,100].includes(depth) || seed!==(seed>>>0) ||
       !Array.isArray(hands) || !hands.length) throw Error('Invalid competition')
   let t
   for (const log of hands) {
-    t = t ? sixNext(t) : sixHand(seed,1,Array(6).fill(depth),5,undefined,data.settings)
+    t = t ? sixNext(t) : sixHand(seed,1,Array(capacity).fill(depth),capacity-1,undefined,data.settings)
     if (!Array.isArray(log)) throw Error('Invalid log')
     for (const [seat,action,amount] of log) {
       if (t.turn!==seat) throw Error('Wrong seat')

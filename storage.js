@@ -703,3 +703,23 @@ function changeAnswers(name, update) {
     }
   })
 }
+
+// The question and its attempts share one atomic record. The caller advances
+// only after commit. Another tab can never silently replace a newer answer.
+async function writePractice(name,prior,next) {
+  let stale=false
+  try {
+    await changeAnswers(name,(rows,keys,store)=>{
+      const i=rows.findIndex(row=>row.id===next.id)
+      if (JSON.stringify(rows[i])!==JSON.stringify(prior)) {
+        stale=true
+        throw Error('Changed')
+      }
+      if (i>=0) store.delete(keys[i])
+      store.add(next)
+    })
+  } catch {
+    throw Error(stale?'其他分頁已更新進度。請重開練習。':'寫入失敗，進度未變。請檢查空間後重試。')
+  }
+  return next
+}

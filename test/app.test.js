@@ -108,6 +108,9 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
       }
     },
     queryArchive: (...args) => context.queryArchive(...args),
+    extraStatus: () => select('#extraNotice').textContent,
+    priceValue: v=>{select('#priceValue').value=v},
+    priceStatus: ()=>select('#priceStatus').textContent,
     routeStatus: () => select('#routePending').textContent,
     warning: () => select('#storageWarning').textContent,
     preview: file => context.previewDrills(file),
@@ -677,10 +680,10 @@ function drillDB(abort = false) {
   const compare = (a, b) => typeof a !== typeof b ? (typeof a === 'number' ? -1 : 1)
     : a === b ? 0 : a < b ? -1 : 1
   let failPut = false
-  const imports = [], weights = []
-  const journals = { 'riverlab-weight': weights, 'riverlab-imports': imports, 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops, 'riverlab-blind': blind }
+  const imports = [], weights = [], extras=[], prices=[]
+  const journals = { 'riverlab-route-practice':extras, 'riverlab-prices':prices, 'riverlab-weight': weights, 'riverlab-imports': imports, 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops, 'riverlab-blind': blind }
   return {
-    entries: river, pushes, turns, flops, blind, imports, weights, replays: general.replays,
+    entries: river, pushes, turns, flops, blind, imports, weights, extras, prices, replays: general.replays,
     failImport(value) { failPut = value },
     setAbort(value) { abort = value },
     open(name, version) {
@@ -4428,4 +4431,191 @@ test('eliminated player can finish, reload standings, export and review the exit
   assert.match(resume.dialog(),/你已出局/)
   assert.doesNotMatch(resume.dialog(),/最終名次/)
   assert.equal(done,store.get(key))
+})
+
+test('route extras train only a lower-EV first choice, resume, guard stale tabs and export separately',async()=>{
+  const db=drillDB()
+  seedBlind(db,1)
+  async function open() {
+    const ui=app(new Map(),db)
+    ui.setTime(+new Date(2026,11,14,12))
+    await ui.send('nav:coach')
+    await ui.send('popularRiver')
+    return ui
+  }
+  const ui=await open()
+  await ui.send('workshop:11-0-call')
+  assert.match(ui.dialog(),/同尺度加練 5 手/)
+  const before=structuredClone(db.blind)
+  await ui.send('extra:start')
+  assert.match(ui.dialog(),/路線加練 · 1 \/ 5/)
+  assert.doesNotMatch(ui.dialog(),/跟注 EV|打平門檻/)
+  const row=db.extras[0]
+  assert.deepEqual([row.before,row.call,row.range,row.size],[4.5,2,0,1])
+  const boards=[...row.questions,db.blind.find(r=>r.model)].map(q=>q.hole.slice().sort()+'-'+q.board.slice().sort())
+  assert.equal(new Set(boards).size,6)
+  const stale=await open()
+  await stale.send('extra:start')
+  db.failImport(true)
+  await ui.send('extra:fold')
+  assert.match(ui.extraStatus(),/未跳題/)
+  assert.equal(db.extras[0].questions[0].attempts.length,0)
+  db.failImport(false)
+  await ui.send('extra:fold')
+  assert.match(ui.dialog(),/打平門檻 2 ÷ 6.5/)
+  await stale.send('extra:call')
+  assert.match(stale.extraStatus(),/其他分頁/)
+  await ui.send('extra:retry')
+  await ui.send('extra:call')
+  const next=await open()
+  await next.send('extra:start')
+  assert.match(next.dialog(),/路線加練 · 2 \/ 5/)
+  for(let i=1;i<5;i++){
+    await next.send('extra:call')
+    if(i<4) await next.send('extra:next')
+  }
+  assert.match(next.dialog(),/本組完成/)
+  const file=await next.download('extra:export')
+  assert.equal(file.rows.length,5)
+  assert.deepEqual(file.rows[0].attempts.map(a=>a.retry),[false,true])
+  assert.equal(file.status,'unscored')
+  assert.doesNotMatch(JSON.stringify(file),/token|seed|deck/)
+  await next.send('extra:back')
+  assert.match(next.dialog(),/常見路線 · 首答回看/)
+  assert.deepEqual(db.blind,before)
+})
+
+test('route extras show sample size without inventing mistakes',async()=>{
+  const db=drillDB(),ui=app(new Map(),db)
+  seedBlind(db,1)
+  ui.setTime(+new Date(2026,11,14,12))
+  await ui.send('nav:coach')
+  await ui.send('popularRiver')
+  await ui.send('workshop:11-0-fold')
+  assert.match(ui.dialog(),/本組 1 手首答未選到較低 EV/)
+  assert.doesNotMatch(ui.dialog(),/extra:start/)
+})
+
+test('price blind hides the action, validates percentages and resumes pending hands independently of race and five tables',async()=>{
+  const E=require('../engine'),db=drillDB(),store=new Map()
+  const data={model:'six-1',seed:17,depth:20,hands:[]}
+  let t=E.sixHand(17,1,Array(6).fill(20),5)
+  for(let i=0;i<3;i++){
+    while (!t.done) E.act(t,'fold')
+    data.hands.push(t.log.map(a=>[a.i,a.action,a.amount]))
+    t=E.sixNext(t)
+  }
+  const raw=JSON.stringify(data)
+  store.set('riverlab-six-1',raw)
+  async function open(){
+    const ui=app(store,db)
+    await ui.send('six:open')
+    await ui.send('six:priceTest')
+    return ui
+  }
+  const ui=await open(), stale=await open(), game=ui.game()
+  assert.match(ui.dialog(),/門檻盲測 · 1 \/ 3/)
+  assert.doesNotMatch(ui.dialog(),/40\.0%|棄牌|1 ÷|原動作/)
+  for(const v of ['','-2','NaN','101','0.1111']) {
+    ui.priceValue(v)
+    await ui.send('six:priceSubmit')
+    assert.match(ui.priceStatus(),/請輸入/)
+  }
+  ui.priceValue('39,95')
+  db.failImport(true)
+  await ui.send('six:priceSubmit')
+  assert.equal(db.prices.length,0)
+  db.failImport(false)
+  await ui.send('six:priceSubmit')
+  assert.match(ui.dialog(),/首答 39.95% · 在容差內/)
+  stale.priceValue(0)
+  await stale.send('six:priceSubmit')
+  assert.match(stale.priceStatus(),/其他分頁/)
+  await ui.send('six:priceRetry')
+  ui.priceValue('40.051')
+  await ui.send('six:priceSubmit')
+  assert.match(ui.dialog(),/重試 40.051% · 估得偏高/)
+  const fresh=await open()
+  assert.match(fresh.dialog(),/門檻盲測 · 2 \/ 3/)
+  fresh.priceValue('40')
+  await fresh.send('six:priceSubmit')
+  await fresh.send('six:priceNext')
+  fresh.priceValue('20')
+  await fresh.send('six:priceSubmit')
+  assert.match(fresh.dialog(),/首答吻合 2 \/ 3 · 重試吻合 0 \/ 1/)
+  const file=await fresh.download('six:priceExport')
+  assert.equal(file.rows.length,4)
+  assert.doesNotMatch(JSON.stringify(file),/seed|deck|hole/)
+  assert.equal(store.get('riverlab-six-1'),raw)
+  assert.deepEqual(ui.game(),game)
+})
+
+test('nine-player event saves separately, restores after switching and exports only public actions plus hero',async()=>{
+  const store=new Map(), ui=app(store)
+  await ui.send('nav:lab')
+  await ui.send('lab.tab:icm')
+  assert.match(ui.html(),/six:open9/)
+  await ui.send('six:open')
+  await ui.send('six:start-50')
+  const six=ui.dialog(), old=store.get('riverlab-six-1')
+  await ui.send('close')
+  await ui.send('six:open9')
+  assert.match(ui.dialog(),/九人單桌賽/)
+  await ui.send('six:start-20')
+  assert.match(ui.dialog(),/UTG\+2/)
+  assert.match(ui.dialog(),/Luna/)
+  const nine=ui.dialog(), saved=store.get('riverlab-nine-1')
+  await ui.send('close')
+  await ui.send('six:open')
+  assert.equal(ui.dialog(),six)
+  assert.equal(store.get('riverlab-six-1'),old)
+  const fresh=app(store)
+  await fresh.send('six:open9')
+  assert.equal(fresh.dialog(),nine)
+  const file=await fresh.download('six:export')
+  assert.equal(file.model,'nine-1')
+  assert.deepEqual(file.rows[0].stacks,Array(9).fill(20))
+  assert.equal(file.rows[0].hole.length,2)
+  assert.doesNotMatch(JSON.stringify(file),/"seed"|"deck"|"p":|"at":/)
+  assert.equal(store.get('riverlab-nine-1'),saved)
+  const bad=app(new Map([['riverlab-nine-1',old]]))
+  await bad.send('six:open9')
+  assert.match(bad.dialog(),/進度無法讀取/)
+})
+
+test('route practice history outlives route replacement and schedules missed hands by local calendar, not immediate retries',async()=>{
+  const db=drillDB()
+  const hand={hole:['2s','3c'],board:['4h','6h','8s','9s','Td'],attempts:[]}
+  db.extras.push({id:'old',started:'2026-12-14',model:'river-range-1',status:'unscored',
+    range:0,step:0,size:2,choice:'fold',before:4.5,call:2,
+    questions:Array.from({length:5},()=>structuredClone(hand))})
+  const ui=app(new Map(),db)
+  const day=(n,h=0)=>ui.setTime(+new Date(2026,11,n,h))
+  day(14,23)
+  await ui.send('blindHistory')
+  await ui.send('extra:list-0')
+  assert.match(ui.dialog(),/續練 0 \/ 5/)
+  await ui.send('extra:resume-0')
+  await ui.send('extra:call')
+  await ui.send('extra:retry')
+  await ui.send('extra:fold')
+  await ui.send('extra:list-0')
+  assert.match(ui.dialog(),/續練 1 \/ 5/)
+  assert.match(ui.dialog(),/下次複習 2026-12-15/)
+  assert.doesNotMatch(ui.dialog(),/extra:due/)
+  for (const [n,choice,expected] of [[15,'call','2026-12-16'],[16,'fold','2026-12-19'],[19,'fold','2026-12-26'],[26,'fold',null]]) {
+    day(n)
+    await ui.send('extra:list-0')
+    assert.match(ui.dialog(),/到期 1 手/)
+    await ui.send('extra:due')
+    assert.doesNotMatch(ui.dialog(),/跟注 EV|打平門檻|棄牌較高|重試這手/)
+    await ui.send('extra:'+choice)
+    assert.match(ui.dialog(),/到期盲測選/)
+    await ui.send('extra:list-0')
+    assert.match(ui.dialog(),expected?new RegExp('下次複習 '+expected):/排程中 0 手/)
+  }
+  await ui.send('extra:resume-0')
+  assert.match(ui.dialog(),/路線加練 · 2 \/ 5/)
+  assert.match(ui.dialog(),/首答 0 \/ 1 · 重試 1 \/ 1 · 到期 3 \/ 4/)
+  assert.equal(db.blind.length,0)
 })

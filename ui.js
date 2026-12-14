@@ -750,7 +750,7 @@ function displayFrame(i) {
 const blindFields = ['model', 'version', 'day', 'offset', 'id', 'index', 'at', 'hole', 'board', 'hero', 'opponent',
   'call', 'before', 'range', 'assumption', 'choice', 'retry', 'wins', 'ties', 'n', 'callEV', 'status', 'delayed', 'reviewOf', 'stage']
 function blindDateValid(r) {
-  if (!['1.3.10','1.3.11','1.3.12','1.3.13','1.3.14','1.3.15','1.3.16','1.3.17'].includes(r.version)) return r.day === undefined && r.offset === undefined
+  if (!['1.3.10','1.3.11','1.3.12','1.3.13','1.3.14','1.3.15','1.3.16','1.3.17','1.3.18'].includes(r.version)) return r.day === undefined && r.offset === undefined
   if (!Number.isInteger(r.offset) || r.offset < -840 || r.offset > 720) return false
   return new Date(r.at - r.offset * 60000).toISOString().slice(0, 10) === r.day
 }
@@ -788,7 +788,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -911,6 +911,7 @@ async function blindHistory(download = false) {
   show('河牌盲練紀錄', `<div class="riverWorkshop">
     ${complete ? '' : '<b role="alert">讀取失敗，僅列本頁待存作答。</b>'}
     <p>共 ${rows.length} 次作答，含待存 ${pending} 次。以下取最近 ${groups[0].n + groups[1].n} 手不同原牌的首次盲練（最多 100 手），換範圍重試和重複作答不計。</p>
+    ${btn('extra:list-0','路線加練紀錄與到期題','secondary wide')}
     ${reviewBox}
     ${followUp}
     ${groups.map(({ n, calls, costlyCalls, costlyFolds }, i) => {
@@ -948,6 +949,182 @@ function savedRouteAnswers(marker,records) {
     return {hole,board,choice,range,call,total,wins,ties,n,ev,edge,lower:choice==='call'?edge<0:edge>0}
   })
 }
+const RoutePractice=(()=>{
+  const db='riverlab-route-practice'
+  let session,source,index,retrying,invited,busy=false
+  const key=q=>[...q.hole].sort().join('')+'/'+[...q.board].sort().join('')
+  function focus(rows) {
+    return rows.filter(r=>r.lower).sort((a,b)=>Math.abs(b.ev)-Math.abs(a.ev))[0]
+  }
+  // Store the local calendar day with each attempt. Manual retries never
+  // advance the 1/3/7-day schedule or enter a fresh sample.
+  let catalog,delayed=false
+  function schedule(q) {
+    const first=q.attempts[0]
+    if (!first || first.match) return
+    let stage=0, due=Date.parse(first.day)+86400000
+    for (const a of q.attempts) {
+      if (!a.delayed || Date.parse(a.day)<due) continue
+      stage=a.match?stage+1:0
+      if (stage===3) return
+      due=Date.parse(a.day)+[1,3,7][stage]*86400000
+    }
+    return due
+  }
+  const today=()=>Date.parse(localDay(new Date(Date.now())))
+  async function list(offset=0) {
+    const target=$('#modal .content')
+    const rows=(await answerJournal(db)).reverse()
+    if (!modal.open || target!==$('#modal .content')) return
+    const queue=[]
+    rows.forEach((r,i)=>r.questions.forEach((q,j)=>{
+      const due=schedule(q)
+      if (due) queue.push({due,i,j})
+    }))
+    queue.sort((a,b)=>a.due-b.due)
+    const ready=queue.filter(x=>x.due<=today())
+    catalog={rows,next:ready[0]}
+    show('路線加練紀錄',`<section class="riverWorkshop">
+      <b>共 ${rows.length} 組 · 排程中 ${queue.length} 手 · 到期 ${ready.length} 手</b>
+      ${ready.length?btn('extra:due','盲測最早到期的一手','primary wide'):queue.length?'<p>下次複習 '+new Date(queue[0].due).toISOString().slice(0,10)+'</p>':''}
+      <p>首答選到較低 EV，隔天再測。答對後隔 3、7 天再測，失誤回到隔天。當場重試不推進。GTO 未評分。</p>
+      ${rows.length?'':'<p>從常見路線的首答回看開始同尺度加練。</p>'}
+      ${rows.slice(offset,offset+10).map((r,i)=>{
+        const n=r.questions.filter(q=>q.attempts.length).length
+        return btn('extra:resume-'+(offset+i),esc(r.started)+' · '+Study.pct(r.call/(r.before-r.call))+' 底池 · '+(n===5?'回看 5 手':'續練 '+n+' / 5'),'secondary wide')
+      }).join('')}
+      ${offset?btn('extra:list-'+(offset-10),'上一頁','secondary wide'):''}
+      ${offset+10<rows.length?btn('extra:list-'+(offset+10),'下一頁','secondary wide'):''}
+      ${btn('blindHistory','返回盲練紀錄','secondary wide')}</section>`)
+  }
+  function resume(row,origin,reviewIndex) {
+    session=row
+    source=origin
+    delayed=reviewIndex!==undefined
+    index=delayed?reviewIndex:session.questions.findIndex(q=>!q.attempts.length)
+    if (index<0) index=4
+    draw(delayed)
+  }
+  function invitation(rows,marker) {
+    invited=marker.token
+    const pick=focus(rows)
+    if (!pick) return '<p>本組 '+rows.length+' 手首答未選到較低 EV，暫無錯因加練。小樣本不能判斷整體表現。</p>'
+    return btn('extra:start','第 '+(rows.indexOf(pick)+1)+' 手 · 同尺度加練 5 手','primary wide')
+  }
+  function make(marker,rows,history,blind,lessons) {
+    const pick=focus(rows)
+    const seen=new Set()
+    for (const r of [...blind,...lessons,...history]) {
+      if (r.hole && r.board) seen.add(key(r))
+      for (const q of r.questions||[]) seen.add(key(q))
+    }
+    const questions=[]
+    for (let i=0;i<100 && questions.length<5;i++) {
+      const deck=shuffle([...DECK])
+      const q={hole:deck.slice(0,2),board:deck.slice(2,7),attempts:[]}
+      if (seen.has(key(q))) continue
+      seen.add(key(q))
+      questions.push(q)
+    }
+    if (questions.length!==5) throw Error('No unique deals')
+    return {id:marker.token,started:localDay(new Date(Date.now())),model:'river-range-1',version:riverlabVersion,status:'unscored',
+      step:rows.indexOf(pick),size:rows.length,choice:pick.choice,range:pick.range,
+      call:pick.call,before:pick.total-pick.call,questions}
+  }
+  function compute(q) {
+    const {before,call,range}=session
+    const {n,wins,ties,equity}=Study.river(q.hole,q.board,riverRanges[range],evaluate)
+    const edge=(2*wins+ties)*(before+call)-2*n*call
+    return {n,wins,ties,ev:equity*(before+call)-call,expected:edge===0?'tie':edge>0?'call':'fold'}
+  }
+  const answerLabel=c=>c==='call'?'跟注':'棄牌'
+  function draw(retry=false) {
+    const {call,before,questions,range,step,size,choice}=session
+    const q=questions[index],last=!retry && q.attempts.at(-1)
+    const actions=questions.flatMap(r=>r.attempts)
+    const score=list=>list.filter(a=>a.match).length+' / '+list.length
+    const first=actions.filter(a=>!a.retry),again=actions.filter(a=>a.retry && !a.delayed),reviews=actions.filter(a=>a.delayed)
+    const done=first.length===5
+    let body=''
+    if (!last) body=`<div class="coachActions">${btn('extra:fold','棄牌','secondary')}${btn('extra:call','跟注 '+call+' BB','primary')}</div>`
+    else {
+      const {n,wins,ties,ev,expected}=compute(q)
+      const alt=Study.river(q.hole,q.board,riverRanges[1-range],evaluate).equity*(before+call)-call
+      body=`<b>${last.delayed?'到期盲測':last.retry?'重試':'首答'}選${answerLabel(last.choice)} · ${expected==='tie'?'跟棄等值':answerLabel(expected)+'較高'}</b>
+        ${delayed ? '' : !done ? btn('extra:next','下一手 →','primary wide') : '<p>本組完成 · 逐手回看</p><div class="coachActions">'+questions.map((x,i)=>btn('extra:view-'+i,(i+1)+' · '+(x.attempts[0].match?'吻合':'再看'),'secondary')).join('')+'</div>'}
+        ${last.retry?'<p>本手首答選'+answerLabel(q.attempts[0].choice)+'，重練不改首答。</p>':''}
+        <p>打平門檻 ${call} ÷ ${before+call} ≈ ${Study.pct(call/(before+call))}。跟注 EV = (${wins} + ${ties} ÷ 2) ÷ ${n} × ${before+call} − ${call} ≈ ${ev.toFixed(3)} BB。棄牌 EV = 0。</p>
+        <p>若對手改用 ${riverRanges[1-range].join('、')}，跟注 EV ≈ ${alt.toFixed(3)} BB。</p>
+        ${delayed?'':btn('extra:retry','重試這手','secondary wide')}`
+    }
+    show(delayed?'路線加練 · 到期盲測':'路線加練 · '+(index+1)+' / 5',`<section class="riverWorkshop">
+      <small>${delayed?'首答曾選到較低 EV。請依相同金額與假設範圍重新判斷。':
+        '原組 '+size+' 手中，第 '+(step+1)+' 手選了較低 EV 的'+answerLabel(choice)+'，跟棄差額最大。換新牌，保留金額與範圍。'}</small>
+      <div class="cards mini">${cards(q.hole)}</div><div class="cards mini">${cards(q.board)}</div>
+      <b>下注前 ${before-call} BB · 對手下注 ${call} BB</b>
+      <p>假設 ${riverRanges[range].join('、')} · ${Study.pct(call/(before-call))} 底池</p>${body}
+      <small>新牌吻合 · 首答 ${score(first)} · 重試 ${score(again)} · 到期 ${score(reviews)}。river-range-1 等權枚舉，無抽水，只比較跟棄。GTO 未評分，與原局分開。</small>
+      <p id="extraNotice" role="alert"></p>
+      ${actions.length && (!delayed || last)?btn('extra:export','匯出新牌作答','secondary wide'):''}${source?btn('extra:back','返回原組首答','secondary wide'):btn('extra:list-0','返回加練紀錄','secondary wide')}</section>`)
+    retrying=retry
+  }
+  async function command(arg) {
+    if (busy || !modal.open) return
+    busy=true
+    try {
+      if (/^list-\d+$/.test(arg)) return await list(Number(arg.slice(5)))
+      if (arg==='due' && catalog?.next) {
+        const {i,j,due}=catalog.next
+        if (due<=today()) return resume(catalog.rows[i],null,j)
+        return await list()
+      }
+      if (/^resume-\d+$/.test(arg)) {
+        const row=catalog?.rows[Number(arg.slice(7))]
+        if (row) resume(row,null)
+        return
+      }
+      if (arg==='start') {
+        const target=$('#modal .riverWorkshop')
+        const [data,history,lessons]=await Promise.all([readBlind(),answerJournal(db),answerJournal('riverlab-weight')])
+        if (!modal.open || target!==$('#modal .riverWorkshop')) return
+        const marker=data.route
+        if (!data.complete || !marker || marker.token!==invited || marker.times.length!==marker.ids.length)
+          return toast('原組已變更，請重開常見路線。')
+        const rows=savedRouteAnswers(marker,data.rows)
+        if (!rows.every(Boolean) || !focus(rows)) return toast('缺少完整的首答錯題。')
+        const row=history.find(r=>r.id===marker.token) || await writePractice(db,undefined,make(marker,rows,history,data.rows,lessons))
+        if (!modal.open || target!==$('#modal .riverWorkshop')) return
+        return resume(row,{marker,rows})
+      }
+      if (!session) return
+      if (arg==='back' && source) return routeReportCard(source.marker,source.rows)
+      const q=session.questions[index]
+      if (arg==='export') {
+        const {id,questions,...meta}=session
+        return downloadHands('riverlab-route-extra.json',questions.filter(x=>x.attempts.length).map(x=>JSON.stringify(x)),meta)
+      }
+      if (arg==='retry' && !delayed && q.attempts.length) return draw(true)
+      if (arg==='next' && q.attempts.length && index<4) {index++;return draw()}
+      if (/^view-[0-4]$/.test(arg) && session.questions.every(x=>x.attempts.length)) {
+        index=Number(arg.at(-1))
+        return draw()
+      }
+      if (!['call','fold'].includes(arg) || (q.attempts.length && !retrying)) return
+      const result=compute(q), next=structuredClone(session), target=$('#extraNotice')
+      const at=Date.now()
+      if (delayed && !(schedule(q)<=today())) return await list()
+      next.questions[index].attempts.push({choice:arg,at,day:localDay(new Date(at)),delayed,retry:!!q.attempts.length,
+        ...result,match:result.expected==='tie'||arg===result.expected})
+      session=await writePractice(db,session,next)
+      if (modal.open && target===$('#extraNotice')) draw()
+    } catch (err) {
+      const msg=err.message.startsWith('其他分頁')?err.message:'讀寫失敗，未跳題。請檢查本機空間後重試。'
+      if (arg==='start' || arg.startsWith('list-')) toast(msg)
+      else if ($('#extraNotice')) $('#extraNotice').textContent=msg
+    } finally { busy=false }
+  }
+  return {command,invitation}
+})()
 function routeReportCard(marker,answers) {
   routeReset=marker
   const details=answers.map((r,i)=>{
@@ -957,7 +1134,7 @@ function routeReportCard(marker,answers) {
       <p>假設 ${riverRanges[range].join('、')}。門檻 ${call} ÷ ${total} ≈ ${Study.pct(call/total)}。</p>
       <p>跟注 EV = (${wins} + ${ties} ÷ 2) ÷ ${n} × ${total} − ${call} ≈ ${ev.toFixed(3)} BB。棄牌 EV = 0。</p></details>`
   }).join('')
-  show('常見路線 · 首答回看',`<div class="riverWorkshop">${routeLesson({answers})}${details}
+  show('常見路線 · 首答回看',`<div class="riverWorkshop">${RoutePractice.invitation(answers,marker)}${routeLesson({answers})}${details}
     <small>假設範圍等權枚舉，無抽水。原局 GTO 未評分。重新選題會取代本組連結，逐手答案仍在盲練紀錄。</small>
     ${btn('routeRestart','重新選題','primary wide')}${btn('close','返回','secondary wide')}</div>`)
 }
@@ -1356,7 +1533,7 @@ function riverWorkshop(index, range, choice, committed=false) {
     <p>下注前 ${before - call} BB，現在 ${before} BB。${run && !answer ? '先估算打平需要的權益。' : threshold}</p>
     ${run && answer ? `<b class="green">${feedback}</b><span>${original ? '首答 · ' + (original.choice === 'call' ? '跟注' : '棄牌') : '原牌動作 · ' + esc(reviewing.log[index].label)}　GTO 未評分</span>${next}<small id="blindSaved" role="status">儲存中…</small>` : ''}
     ${run?.marker && !answer ? '<small id="routePending" role="status">首答存入本機後可中斷續練。</small>' : ''}
-    ${last && answer && run.answers ? routeLesson(run)+btn('routeReview','逐手回看首答','secondary wide') : ''}
+    ${last && answer && run.answers ? routeLesson(run)+RoutePractice.invitation(run.answers,run.marker)+btn('routeReview','逐手回看首答','secondary wide') : ''}
     ${answer ? results + (original ? '' : btn(run ? cmd + '-' + (1 - range) : cmd, '換範圍再試', 'secondary wide')) : options + moves}
     <p>原牌 GTO 未評分。這裡只比較跟注與棄牌，不考慮加注。對手範圍是假設，扣除可見牌後逐組等權枚舉，EV 用完整權益計算。試算不計入成績。</p>
     ${answer ? weightLab(spot, range, original ? original.id?.[2] : reviewing?.id+1) + rangeCompare(spot) : ''}
@@ -1667,6 +1844,7 @@ async function dispatch(cmd, element) {
         history.replaceState(null, '', location.pathname + (location.search || '') + '#river-practice')
       page = 'history'
       return openArchive({ ...archiveView?.criteria, street: 'blind' })
+    case 'extra': return RoutePractice.command(arg)
     case 'routeReview':
       if (modal.open && blindRun?.marker && blindRun.answers.length===blindRun.batch.rows.length)
         return routeReportCard(blindRun.marker,blindRun.answers)

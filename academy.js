@@ -191,8 +191,14 @@ const Academy = (() => {
   }
   // A single, independent save. Do not touch the five table journal or
   // accept a change if the browser could not persist that decision.
-  const raceSlot = progressSlot('riverlab-six-1','六人賽',data=>!!sixRestore(data))
-  let race, table
+  const raceSlots = {
+    6:progressSlot('riverlab-six-1','六人賽',data=>data.model!=='nine-1' && !!sixRestore(data)),
+    9:progressSlot('riverlab-nine-1','九人賽',data=>data.model==='nine-1' && !!sixRestore(data))
+  }
+  const raceNames = [...seats,'Iris','Theo','Luna']
+  let capacity, raceSlot, race, table
+  const raceHome = ()=>capacity===9?'six:open9':'six:open'
+  const raceSize = ()=>capacity===9?'九人':'六人'
   function prizeLesson(t) {
     const {before,after,delta} = S.sixLesson(t)
     const line = (label,r)=>`<p>${label} · ${r.stacks ? r.stacks.join(' / ')+' BB' : '名次已定'}<br>
@@ -224,20 +230,22 @@ const Academy = (() => {
   }
   function standingsPanel(t) {
     const rows=sixStandings(t)
-    const final=rows.length===6
+    const final=rows.length===capacity
     const entrants=t.p.filter(p=>t.done?p.stack:p.initial).length
     const mine=rows.find(r=>!r.seat)
     const title=final?'最終名次':entrants>2?'距獎金圈還差 '+(entrants-2)+' 人出局':'剩餘玩家已進獎金圈'
     const rank=r=>(r.tied>1?'並列':'')+'第 '+r.place+' 名'
     return `<details class="sixRanks" ${final?'open':''}><summary>${title}${mine?' · 你'+rank(mine):''}</summary>
-      ${rows.map(r=>`<div class="${r.seat?'':'green'}"><span>${rank(r)} · ${seats[r.seat]}</span>
+      ${rows.map(r=>`<div class="${r.seat?'':'green'}"><span>${rank(r)} · ${raceNames[r.seat]}</span>
         <b>${+r.points.toFixed(3)} 點</b></div>`).join('')}
       <small>冠軍 65、亞軍 35 虛擬點。先按出局手次，再比手前籌碼，同手同碼平分所占名次的點數。顯示至小數三位。ICM 權益另計。</small>
       ${mine && mine.hand<t.num ? btn('six:view-'+mine.hand,'回看我的出局手','secondary wide'):''}</details>`
   }
   // Select one decision per completed hand. No future cards, opponent holes,
   // showdown results or subsequent bets enter the price calculation.
-  function priceReview() {
+  // The training journal stores answers independently of tournament progress.
+  // Rebuild visible cards and the eligible pot from the original actions.
+  function priceQuestions() {
     const picks=[]
     let decisions=0
     sixRestore(race,t=>{
@@ -246,10 +254,96 @@ const Academy = (() => {
       decisions+=calls.length
       if (!calls.length) return
       const a=calls.sort((x,y)=>y.call-x.call)[0]
-      picks.push({num:t.num,hole:t.p[0].hole,board:t.board.slice(0,[0,3,4,5][a.s]),role:t.p[0].role,a})
+      picks.push({num:t.num,hole:t.p[0].hole,board:t.board.slice(0,[0,3,4,5][a.s]),role:t.p[0].role,a,step:t.log.indexOf(a)})
     })
+    return {picks,decisions}
+  }
+  const priceId=()=>[race.model,race.seed,race.depth,race.settings?.every,race.settings?.ante].join('/')
+  const priceDb='riverlab-prices'
+  let priceRecord,priceList,priceIndex,priceBusy=false,priceRetry=false
+  function priceDraw(retry=false) {
+    priceRetry=retry
+    const q=priceList[priceIndex], {a,num,role,hole,board}=q
+    const attempts=priceRecord?.answers||[]
+    const last=!retry && attempts.filter(r=>r.num===num).at(-1)
+    const count=list=>list.filter(r=>r.match).length+' / '+list.length
+    const first=attempts.filter(r=>!r.retry), again=attempts.filter(r=>r.retry)
+    const done=first.length===priceList.length
+    const result=last ? `<b>${last.retry?'重試':'首答'} ${last.value}% · ${last.match?'在容差內':last.value>100*a.odds?'估得偏高':'估得偏低'}</b>
+      ${last.retry?'<p>本題首答 '+first.find(r=>r.num===num).value+'%，重試不改首答。</p>':''}
+      <p>${a.call} ÷ (${a.eligible} ＋ ${a.call}) × 100% ≈ ${S.pct(a.odds)}。</p>
+      <p>${a.before>a.eligible?'超出你可爭取的 '+(a.before-a.eligible)+' BB 不列入分母。':''}若只拿回所需份額的一半，平均淨值為 −${a.call/2} BB。</p>
+      ${!done?btn('six:priceNext','下一題 →','primary wide'):'<b>本賽已結算題目全部完成</b>'}
+      ${btn('six:priceRetry','重試本題','secondary wide')}
+      ${done?'<details><summary>逐題回看 · '+first.length+' 手</summary>'+priceList.map((p,i)=>
+        btn('six:priceView-'+i,'第 '+p.num+' 手 · '+(first.find(r=>r.num===p.num)?.match?'吻合':'再練'),'secondary wide')).join('')+'</details>':''}`
+      : `<label>打平需要拿回幾 %？
+        <input id="priceValue" inputmode="decimal" autocomplete="off" placeholder="輸入 0 到 100"></label>
+        <small>四捨五入到小數一位，與精確值相差不超過 0.05 個百分點即算吻合。</small>
+        ${btn('six:priceSubmit',retry?'提交重試':'提交答案','primary wide')}`
+    show('門檻盲測 · '+(priceIndex+1)+' / '+priceList.length,`<section class="riverWorkshop priceTest">
+      <b>第 ${num} 手 · ${role} · ${streets[a.s]}</b>
+      <div class="lessonCards"><div class="cards mini">${cards(hole)}</div><div class="cards mini">${cards(board)}</div></div>
+      <p>底池 ${a.before}，你能爭取 ${a.eligible}，跟注需 ${a.call} 起始 BB。</p>
+      ${result}<p id="priceStatus" role="alert"></p>
+      <small>首答吻合 ${count(first)} · 重試吻合 ${count(again)}。每手取最高跟注額，僅計已結算手牌。假設無抽水、無後續下注，僅核對算術。GTO 未評分。</small>
+      ${attempts.length?btn('six:priceExport','匯出本賽盲測','secondary wide'):''}
+      ${btn(raceHome(),'返回賽事','secondary wide')}</section>`)
+  }
+  async function priceCommand(arg) {
+    if (!modal.open || priceBusy || !table?.done) return
+    priceBusy=true
+    const target=$('#priceStatus')
+    try {
+      if (arg==='priceTest') {
+        const {picks}=priceQuestions()
+        if (!picks.length) return show('門檻盲測','<p>已結算手牌中有 0 次需要跟注的決策。請繼續比賽。</p>'+btn(raceHome(),'返回賽事','secondary wide'))
+        const id=priceId()
+        const anchor=$('#modal .content')
+        const rows=await answerJournal(priceDb)
+        if (!modal.open || anchor!==$('#modal .content')) return
+        priceRecord=rows.find(r=>r.id===id)
+        if (priceRecord && priceRecord.answers.some(r=>!picks.some(p=>p.num===r.num && p.step===r.step && p.a.call===r.call && p.a.eligible===r.eligible)))
+          return toast('賽事紀錄不一致，請重開最新存檔。')
+        priceList=picks
+        priceIndex=picks.findIndex(p=>!priceRecord?.answers.some(r=>r.num===p.num))
+        if (priceIndex<0) priceIndex=picks.length-1
+        return priceDraw()
+      }
+      if (!priceList || !target) return
+      const q=priceList[priceIndex], {a,num,step}=q
+      const rows=priceRecord?.answers||[]
+      const answered=rows.some(r=>r.num===num)
+      if (arg==='priceExport' && rows.length)
+        return downloadHands('riverlab-price-quiz.json',rows.map(r=>JSON.stringify(r)),
+          {model:'price-1',unit:'opening BB',status:'unscored',tolerancePoints:0.05})
+      if (arg==='priceRetry' && answered) return priceDraw(true)
+      if (arg==='priceNext' && answered && priceIndex+1<priceList.length) {priceIndex++;return priceDraw()}
+      if (/^priceView-\d+$/.test(arg)) {
+        const i=Number(arg.split('-')[1])
+        if (priceList[i] && rows.some(r=>r.num===priceList[i].num)) {priceIndex=i;return priceDraw()}
+        return
+      }
+      if (arg!=='priceSubmit' || answered!==priceRetry) return
+      const input=String($('#priceValue').value).trim().replace(',','.')
+      if (!/^\d{1,3}(\.\d{1,3})?$/.test(input) || Number(input)>100)
+        return target.textContent='請輸入 0 到 100 的百分比，最多三位小數。'
+      const value=Number(input)
+      const answer={num,step,call:a.call,eligible:a.eligible,before:a.before,value,exact:a.odds*100,
+        match:Math.abs(value-a.odds*100)<=0.05+1e-10,retry:answered,at:Date.now(),version:riverlabVersion}
+      const next={id:priceId(),answers:[...rows,answer]}
+      priceRecord=await writePractice(priceDb,priceRecord,next)
+      if (modal.open && target===$('#priceStatus')) priceDraw()
+    } catch (err) {
+      const text=err.message.startsWith('其他分頁')?err.message:'無法讀寫盲測紀錄，請檢查空間後重試。'
+      if (target) target.textContent=text
+      else toast(text)
+    } finally { priceBusy=false }
+  }
+  function priceReview() {
+    const {picks,decisions}=priceQuestions()
     const examples=picks.sort((a,b)=>b.a.call-a.a.call || b.num-a.num).slice(0,3)
-    show('六人賽 · 跟注門檻',`<section class="riverWorkshop">
+    show(raceSize()+'賽 · 跟注門檻',`<section class="riverWorkshop">
       <b>${picks.length} 手 · ${decisions} 次面對下注或盲注</b>
       <p>已結算的手牌各取一次最高跟注額，再取金額最大的三手。單位為起始 BB。金額只用來選題。</p>
       ${examples.map(({num,hole,board,role,a})=>`<section>
@@ -260,10 +354,10 @@ const Academy = (() => {
         <p>${a.call} ÷ (${a.eligible} ＋ ${a.call}) ≈ ${S.pct(a.odds)}。</p>
         <p>${a.before>a.eligible?'有 '+(a.before-a.eligible)+' 超出你能爭取的部分。若用整池計算，會低估門檻。':'你可爭取目前全部底池。'}當時動作為${esc(a.label)}${a.amount?' '+a.amount:''}。</p>
         <p>假設只拿回 ${S.pct(a.odds/2)}，平均淨值為 −${a.call/2} BB。</p>
-        ${btn(num===table.num?'six:open':'six:view-'+num,'回看本手','secondary wide')}</details>
+        ${btn(num===table.num?raceHome():'six:view-'+num,'回看本手','secondary wide')}</details>
       </section>`).join('') || '<p>目前還沒有符合的決策。完成一手再回來。</p>'}
       <small>只計算無抽水、跟注後不再下注或追加籌碼的打平門檻。多池用可爭取各池的合計期望份額。未估勝率、ICM 或 GTO 損失。</small>
-      ${btn('six:open','回到賽事','primary wide')}</section>`)
+      ${btn(raceHome(),'回到賽事','primary wide')}</section>`)
   }
   function persistRace(data,t) {
     const hands = data.hands.slice()
@@ -292,7 +386,7 @@ const Academy = (() => {
     if (active()) raceView()
   }
   function raceView(note='',past=null) {
-    const title = past ? '賽內回看' : '六人單桌賽'
+    const title = past ? '賽內回看' : raceSize()+'單桌賽'
     const warning = note || raceSlot.warning
     const notice = warning ? '<p role="alert">'+esc(warning)+'</p>' : ''
     if (!table) return show(title,notice+`
@@ -304,8 +398,8 @@ const Academy = (() => {
     let actions
     if (t.done) {
       actions = `<p><b>${!hero.initial?'觀戰結算':(!hero.stack?'你已出局':count===1?'你獲得冠軍':'本手結束')+' · '+signed(t.net)+' BB'}</b><br>
-        ${t.pots.filter(p=>!p.refund).map(p=>p.winners.map(i=>seats[i]).join('、')+' 分得底池 '+p.chips+' BB').join('<br>')}</p>
-        ${past ? btn('six:open','回目前第 '+table.num+' 手','primary wide') :
+        ${t.pots.filter(p=>!p.refund).map(p=>p.winners.map(i=>raceNames[i]).join('、')+' 分得底池 '+p.chips+' BB').join('<br>')}</p>
+        ${past ? btn(raceHome(),'回目前第 '+table.num+' 手','primary wide') :
           (!hero.stack && count>1 ? btn('six:finish','模擬至賽事結束','primary wide') : '')+
           btn(last?'six:new':'six:next',last?'另開新賽…':'下一手 →',last && count>1?'secondary wide':'primary wide')}`
     } else {
@@ -333,13 +427,13 @@ const Academy = (() => {
         <div>${cards(hero.hole)}</div>${hero.initial?'你 · '+hero.stack+' BB':'你已出局'}</div>
       ${actions}
       ${standingsPanel(t)}
-      ${t.done && !past ? btn('six:prices','本賽短課 · 跟注門檻','secondary wide') : ''}
+      ${t.done && !past ? btn('six:priceTest','本賽盲測 · 跟注門檻','secondary wide')+btn('six:prices','本賽短課 · 看算式','secondary wide') : ''}
       ${t.done && hero.initial ? prizeLesson(t) : ''}
       <div class="sixSeats">${t.p.filter(p=>p.initial).map(p=>`<div>
-        <b>${seats[p.id]} · ${p.role}</b> ${p.stack} BB<br>
+        <b>${raceNames[p.id]} · ${p.role}</b> ${p.stack} BB<br>
         ${t.done && t.show && !p.fold && p.id ? cards(p.hole) : esc(p.action)||'—'}</div>`).join('')}</div>
       <details ${past?'open':''}><summary>本手行動 · ${t.log.length} 次</summary>
-      ${t.log.map(a=>streets[a.s]+'　'+seats[a.i]+' '+a.label+(a.amount?' '+a.amount:'')).join('<br>')}</details>
+      ${t.log.map(a=>streets[a.s]+'　'+raceNames[a.i]+' '+a.label+(a.amount?' '+a.amount:'')).join('<br>')}</details>
       <div class="sixActions">
         ${t.num>1 ? btn('six:view-'+(t.num-1),'回看上一手','secondary') : ''}
         ${past && t.num+1<table.num ? btn('six:view-'+(t.num+1),'回看下一手','secondary') : ''}
@@ -349,15 +443,20 @@ const Academy = (() => {
       <small>已存本機 · ${t.level ? '金額以起始 BB 計。' : '固定盲注 0.5 / 1 BB。'}模擬對手，僅用虛擬點。GTO 未評分。匯出只含自己的底牌、已發公牌與公開紀錄。</small></section>`)
   }
   function raceCommand(arg) {
-    if (arg==='open') {
-      if (race===undefined) {
-        race = raceSlot.load()
-        if (race) table = sixRestore(race)
+    if (arg==='open' || arg==='open9') {
+      const size=arg==='open9'?9:6
+      if (size!==capacity) {
+        capacity=size
+        raceSlot=raceSlots[size]
+        race=raceSlot.load()
+        table=race ? sixRestore(race) : undefined
+        priceList=priceRecord=undefined
       }
       return raceView()
     }
     if (!modal.open) return
     if (arg==='prices' && race && table.done) return priceReview()
+    if (arg.startsWith('price')) return priceCommand(arg)
     if (arg==='export' && race) {
       const rows = []
       sixRestore(race,t=>rows.push(JSON.stringify({
@@ -367,14 +466,14 @@ const Academy = (() => {
         hole:t.p[0].hole,board:t.board,actions:t.log,done:t.done,
         ...(t.done ? {pots:t.pots,balances:t.p.map(p=>p.stack)} : {}),status:'unscored',
       })))
-      return downloadHands('riverlab-six.json',rows,{model:race.model,depth:race.depth,unit:race.settings?'opening BB':'BB',hero:0,settings:race.settings,standings:sixStandings(table),complete:sixStandings(table).length===6})
+      return downloadHands(capacity===9?'riverlab-nine.json':'riverlab-six.json',rows,{model:race.model,depth:race.depth,unit:race.settings?'opening BB':'BB',hero:0,settings:race.settings,standings:sixStandings(table),complete:sixStandings(table).length===capacity})
     }
     const finished = table?.done && (!table.p[0].stack || table.p.filter(p=>p.stack).length===1)
     if (arg==='finish' && finished && !table.p[0].stack) return finishRace()
     if (arg==='new' && finished) return show('另開新賽',`<p>選擇起始籌碼會取代本賽紀錄。可先匯出留存。</p>
       ${btn('six:export','先匯出本賽','secondary wide')}
       ${sixOptions()}
-      ${btn('six:open','取消','secondary wide')}`)
+      ${btn(raceHome(),'取消','secondary wide')}`)
     const [move,n] = arg.split('-'), amount = Number(n)
     if (move==='view' && Number.isInteger(amount) && amount>=1 && amount<table?.num)
       return raceView('',sixRestore({...race,hands:race.hands.slice(0,amount)}))
@@ -388,8 +487,8 @@ const Academy = (() => {
       const seed = Math.floor(Math.random()*2**32)
       const every=Number($('#sixEvery')?.value||0), ante=Number($('#sixAnte')?.value||0)
       data = {seed,model:'six-1',depth:amount,hands:[]}
-      if (every || ante) Object.assign(data,{model:'six-2',settings:{every,ante}})
-      t = sixHand(seed,1,Array(6).fill(amount),5,undefined,data.settings)
+      if (capacity===9 || every || ante) Object.assign(data,{model:capacity===9?'nine-1':'six-2',settings:{every,ante}})
+      t = sixHand(seed,1,Array(capacity).fill(amount),capacity-1,undefined,data.settings)
     } else if (move==='next' && table?.done && !finished) {
       t = sixNext(table)
     } else if (table && !table.done && table.turn===0 && ['fold','call','raise'].includes(move)) {
@@ -406,6 +505,7 @@ const Academy = (() => {
       sum = prizes.reduce((a, b) => a + b, 0)
     return `<div class="studyGrid"><div class="panel box">
  ${btn('six:open','六人單桌賽 · 開始或續打 →','primary wide')}
+ ${btn('six:open9','九人單桌賽 · 開始或續打 →','secondary wide')}
  <div class="studyHeading">決賽桌 · 獎金權益<small>${stacks.length} 人剩餘</small></div>
  <form id="icmForm"><label>每人籌碼<input name="stacks" required value="${stacks.join(', ')}"></label>
  <label>各名次獎金<input name="prizes" required value="${prizes.join(', ')}"></label>
