@@ -13,7 +13,7 @@ const RangeLesson = (() => {
     const a = prior?.a || weights(), b = prior?.b || weights()
     if (!prior && a.every((n,i)=>n===b[i])) b[0] = a[0] === 100 ? 50 : 100
     const result = calculate({...hand,a,b})
-    return { hand, a, b, result, retry:!!prior, parent:prior && (prior.parent || prior.id) }
+    return { hand, a, b, result, retry:!!prior, parent:prior && (prior.interval ? prior.id : prior.parent || prior.id) }
   }
   function record(q, answer) {
     const { hand, a, b, retry, parent, result:{left,right,delta} } = q
@@ -33,7 +33,7 @@ const RangeLesson = (() => {
       Object.hasOwn(labels,r.choice) && typeof r.expected === 'string' && Object.hasOwn(labels,r.expected)
   }
   function verify(r) {
-    if (!usable(r) || r.version !== '1.3.12') return null
+    if (!usable(r) || !['1.3.12','1.3.13'].includes(r.version)) return null
     const { left, right, delta } = calculate(r)
     return left && right && r.evA === left.ev && r.evB === right.ev &&
       r.delta === delta && r.expected === choice(delta) ? r : null
@@ -48,6 +48,37 @@ const RangeLesson = (() => {
       '反例檢查 · A 已在有效類別的極值，B 改成與 A 相同時兩邊等值。'
     return `反例 · A 不變，若 B 只剩 ${candidate.k}，跟注 EV 為 ${candidate.net} ÷ ${candidate.n} ≈ ${ev(candidate).toFixed(3)} BB，變成${labels[choice(ev(candidate)-left.ev)]}。`
   }
+  function explain({row, a, b, result:{rows,left,right}, hand:{before,call}}) {
+    if (row.choice === row.expected) return ''
+    // Twice the weighted win count keeps split pots exact. Use the integer
+    // fractions for the comparison even if the displayed percentages round alike.
+    const fraction = (weights,side) => {
+      const wins = rows.reduce((n,g,i)=>n+(2*g.win+g.tie)*weights[i],0)
+      return (wins/200)+' ÷ '+(side.units/100)
+    }
+    const relation = row.expected === 'tie' ? '=' : row.expected === 'a' ? '>' : '<'
+    const reason = row.expected === 'tie' ? '兩邊權益相等。即使組合數不同，跟注 EV 仍相同。' :
+      row.choice === 'tie' ? '兩邊權益不同。請用完整分數比較，避免被四捨五入誤導。' :
+        '方向相反。先把每組的勝平負乘上權重，再除以各自的加權總組數。'
+    return `<div class="rangeReason"><b>為什麼是${labels[row.expected]}？</b>
+      <p>${reason}</p>
+      <p>權益（平手算半勝）<br>A　${fraction(a,left)}<br>${relation === '<' ? '&lt;' : relation} B　${fraction(b,right)}</p>
+      <p>兩邊都用權益 × ${before+call} − ${call} BB。權益越高，跟注 EV 越高。</p></div>`
+  }
+  function compareAttempts({row,state}) {
+    if (!row.interval || !state) return ''
+    const {root,last} = state
+    const attempt = (label,r) => '<p>'+label+' · '+esc(r.day)+' · '+labels[r.choice]+'</p>'
+    return `<div class="rangeReason">
+      <b>同題對照 · ${row.interval} 天間隔</b>
+      ${attempt('首次',root)}
+      ${last.id===root.id ? '' : attempt('上次複習',last)}
+      ${attempt('這次複習',row)}
+      <details><summary>核對原牌與花色</summary>
+        <div class="lessonCards"><div class="cards mini">${cards(root.hole)}</div><div class="cards mini">${cards(root.board)}</div></div>
+        <p>四種花色一對一替換。各類剩餘組數、勝平負和兩側權益相同。這是同一題的記憶測驗，不能據此判斷新題表現。</p>
+      </details></div>`
+  }
   function render(q, back, pending) {
     const { hand:{hole,board,before,call}, a, b, result, row } = q
     const share = (units,n,w) => (100*n*w/units).toFixed(1)+'%'
@@ -59,7 +90,11 @@ const RangeLesson = (() => {
     const table = `<div class="rangePair lessonPair"><b>每組權重${row?'<small>下列為佔比</small>':''}</b><b>A</b><b>B</b>
         ${result.rows.map((g,i)=>'<span>'+g.k+'</span>'+cell('a',g,i)+cell('b',g,i)).join('')}</div>`
     const lesson = row ? `<b>${row.choice===row.expected?'判斷吻合':'再算一次'} · 你選${labels[row.choice]}，結果${labels[row.expected]}</b>
+      ${q.feedback ? '<small>'+esc(q.feedback)+'</small>' : ''}
+      ${q.remaining ? btn('weight:rangeDue','下一題複習 · 還有 '+q.remaining+' 手','primary wide') : ''}
       <div class="coachActions">${btn('weight:rangeNext','同尺度新題 →','primary')}${btn('weight:rangeRetry','原題重試','secondary')}</div>
+      ${compareAttempts(q)}
+      ${explain(q)}
       ${rangeResult(result)}
       <p>${counter(result)}</p>
       ${table}
@@ -73,9 +108,11 @@ const RangeLesson = (() => {
       `<b>哪個範圍讓你的跟注 EV 較高？</b><div class="coachActions">${Object.entries(labels).map(([k,v])=>btn('weight:pick-'+k,v,'secondary')).join('')}</div>`
     const target = $('#weightRound')
     target.innerHTML = `<section class="riverWorkshop weightClass rangeClass">
-      <b>河牌範圍 · A / B${q.retry?' · 重練':''}</b>
+      <b>河牌範圍 · A / B${q.state||row?.interval?' · 間隔複習':q.retry?' · 重練':''}</b>
       <div class="lessonCards"><div aria-label="手牌" class="cards mini">${cards(hole)}</div><div aria-label="公牌" class="cards mini">${cards(board)}</div></div>
       <p>下注前 ${before-call} BB，對手下注 ${call} BB。只看跟棄，無抽水。</p>
+      ${q.error && !row ? '<b role="alert">'+esc(q.error)+'</b>' : ''}
+      ${q.hint ? '<p>'+q.hint+'</p>' : ''}
       ${row ? '' : table}
       ${lesson}
       <small>river-compare-1 · 假設範圍逐組枚舉，EV 顯示至 0.001 BB。只比較跟注，兩者都可能不如棄牌。GTO 未評分。</small>

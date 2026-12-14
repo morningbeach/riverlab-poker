@@ -722,7 +722,7 @@ function displayFrame(i) {
 const blindFields = ['model', 'version', 'day', 'offset', 'id', 'index', 'at', 'hole', 'board', 'hero', 'opponent',
   'call', 'before', 'range', 'assumption', 'choice', 'retry', 'wins', 'ties', 'n', 'callEV', 'status', 'delayed', 'reviewOf', 'stage']
 function blindDateValid(r) {
-  if (!['1.3.10','1.3.11','1.3.12'].includes(r.version)) return r.day === undefined && r.offset === undefined
+  if (!['1.3.10','1.3.11','1.3.12','1.3.13'].includes(r.version)) return r.day === undefined && r.offset === undefined
   if (!Number.isInteger(r.offset) || r.offset < -840 || r.offset > 720) return false
   return new Date(r.at - r.offset * 60000).toISOString().slice(0, 10) === r.day
 }
@@ -760,7 +760,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {

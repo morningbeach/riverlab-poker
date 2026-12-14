@@ -3239,3 +3239,9 @@ nav button[data-do='nav:drill']:not(.selected) {
 .comboList ul { list-style: none; padding: 0; margin: 0; }
 .comboList li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 5px; padding: 7px 0; border-top: 1px solid var(--edge); }
 .comboList li span { color: #c9d7d1; }
+#weightNotice > b { display: block; margin: 8px 0; }
+#weightNotice .lessonSize .coachActions button { flex: 1 1 104px; min-height: 46px; padding-inline: 8px; }
+.weightClass .lessonSize .coachActions button { min-width: 0; padding-inline: 9px; }
+.weightClass .lessonSize .coachActions { margin: 0; }
+.rangeReason { padding: 12px; border-left: 3px solid var(--green); background: #122724; border-radius: 8px; }
+.rangeReason p { margin: 6px 0 0; font-variant-numeric: tabular-nums; }

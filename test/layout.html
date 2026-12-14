@@ -171,6 +171,13 @@
       await dispatch('weight:back')
       requireCount('.weightClass', 0)
       await dispatch('close')
+      await dispatch('weight:starter')
+      await dispatch('weight:pick-a')
+      requireCount('.rangeReason', 1)
+      fits('入門錯題解析')
+      await dispatch('weight:ranges')
+      fits('範圍複習選題')
+      await dispatch('close')
       // Use the isolated memory journal and one synthetic archive row.
       archiveView = { criteria: { street: 'blind' }, ids: [[1000, 10, 5, 42]],
         rows: [hand], total: 1, offset: 0 }
