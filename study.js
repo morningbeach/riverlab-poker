@@ -27,6 +27,22 @@ const Study = (() => {
     BTN: ['2', 'A2 K2 Q3 J5 T6 96 85 75 64 53 43', 'A2 K8 Q9 J9 T9 98'],
     SB: ['2', 'A2 K2 Q5 J7 T7 96 86 75 65 54', 'A2 K9 Q9 J9 T9'],
   }
+  // Missing classes have no assigned strategy. Never treat them as folds.
+  function mixSummary(position,cells) {
+    if (!['BTN','BB','vsOpen','vsThree'].includes(position) || !cells || typeof cells!=='object' || Array.isArray(cells))
+      throw Error('Invalid range')
+    const totals=position==='BTN'?[0,0]:[0,0,0]
+    let covered=0
+    for (const [k,values] of Object.entries(cells)) {
+      if (!grid.includes(k) || !Array.isArray(values) || values.length!==totals.length ||
+          values.some(x=>!Number.isInteger(x) || x<0 || x>100) ||
+          values.reduce((n,x)=>n+x,0)!==100) throw Error('Invalid frequency')
+      const n=combos[k].length
+      covered+=n
+      values.forEach((x,i)=>{ totals[i]+=x*n })
+    }
+    return {covered,frequencies:covered?totals.map(n=>n/covered):[]}
+  }
   function preset(spot) {
     let [pair, s, o] = charts[spot]
     return grid.filter((k) => {
@@ -339,6 +355,24 @@ const Study = (() => {
     return {before,after,delta:after.value-before.value}
   }
   // Synthetic arithmetic, not a replay or a strategy recommendation.
+  // Replay the append-only log. A manual retry never advances a due date.
+  function variantSchedule(rows) {
+    const items=new Map()
+    for (const a of rows) {
+      const key=a.num+'/'+a.i
+      const day=a.day || new Date(a.at).toISOString().slice(0,10)
+      const prev=items.get(key)
+      if (!a.retry) {
+        if (prev || a.delayed) throw Error('Duplicate first answer')
+        if (a.match) continue
+      } else if (!a.delayed) continue
+      else if (!prev?.due || day<prev.due || a.at<prev.last.at) throw Error('Invalid review date')
+      const stage=a.match?prev.stage+1:0
+      const due=stage<3?new Date(Date.parse(day)+[1,3,7][stage]*86400000).toISOString().slice(0,10):null
+      items.set(key,{first:prev?.first||a,last:a,stage,due})
+    }
+    return [...items.values()]
+  }
   function priceVariant(a,i) {
     if (![0,1,2].includes(i)) throw Error('Invalid variant')
     const call=a.call*[2,3,4][i]
@@ -377,6 +411,11 @@ const Study = (() => {
     return {fold,win,lose,cap,seat,dead,call,refund,eligible,pot,stacks:players.map(p=>p.stack),
       chips:call/(eligible+call),need:(fold.points-lose.points)/(win.points-lose.points)}
   }
+  function callDifference(r,p) {
+    if (!Number.isFinite(p) || p<0 || p>1) throw RangeError('Invalid win probability')
+    return {chips:p*r.eligible-(1-p)*r.call,
+      points:p*r.win.points+(1-p)*r.lose.points-r.fold.points}
+  }
   function bubble(stacks, prizes) {
     let risk = Math.min(stacks[0], stacks[1]),
       base = icm(stacks, prizes).ev[0]
@@ -411,7 +450,7 @@ const Study = (() => {
     compareRiver,
     icm,
     sixLesson,
-    priceVariant,
+    priceVariant, variantSchedule, callDifference, mixSummary,
     allInPrice,
     bubble,
     pct,

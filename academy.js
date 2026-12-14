@@ -114,6 +114,125 @@ const Academy = (() => {
   function matrix(range, mark) {
     return `<div class="matrix">${S.grid.map((k) => btn('lab.cell:' + k, k, (range.includes(k) ? 'in ' : '') + (mark === k ? 'pin' : ''), k + ' · ' + S.combos[k].length + ' 組', 'aria-pressed="' + range.includes(k) + '"')).join('')}</div>`
   }
+  // Independent from the binary teaching charts used for drill generation.
+  function validMix(data) {
+    if (!data || Object.keys(data).length!==2 || data.model!=='mix-1' ||
+        !data.charts || typeof data.charts!=='object' || Array.isArray(data.charts)) return false
+    for (const [id,chart] of Object.entries(data.charts)) {
+      if (!/^(BTN|BB|vsOpen|vsThree)-(20|50|100)$/.test(id)) return false
+      S.mixSummary(id.split('-')[0],chart)
+    }
+    return true
+  }
+  const mixSlot=progressSlot('riverlab-mix-1','自訂頻率',validMix)
+  const mixSpots={
+    BTN:['BTN 開池','前面全棄，BTN 開到 2.5 BB'],
+    BB:['BB 防守','BTN 開到 2.5 BB，小盲棄牌，輪到 BB'],
+    vsOpen:['BTN 對開池','CO 開到 2.5 BB，輪到 BTN'],
+    vsThree:['BTN 對再加注','BTN 開到 2.5 BB，小盲棄牌，BB 再加到 9 BB，輪到 BTN'],
+  }
+  async function mixPreview(file) {
+    const out=$('#mixPreview')
+    if (!file || !out) return
+    const ticket={}
+    out.ticket=ticket
+    out.plan=null
+    out.textContent='正在核對頻率…'
+    try {
+      if (file.size>512000) throw Error('Oversized')
+      const data=JSON.parse(await file.text())
+      if (out.ticket!==ticket || out!==$('#mixPreview')) return
+      const row=data.rows?.[0]
+      if (Object.keys(data).length!==3 || data.format!=='riverlab-mix' ||
+          !Array.isArray(data.rows) || data.rows.length!==1 || !validMix(row)) throw Error('Bad range')
+      const next=structuredClone(mixed)
+      let added=0,same=0,conflict=0
+      for (const [id,cells] of Object.entries(row.charts)) {
+        const chart=(next.charts[id] ||= {})
+        for (const [k,values] of Object.entries(cells)) {
+          if (!chart[k]) {chart[k]=values;added++}
+          else if (chart[k].every((v,i)=>v===values[i])) same++
+          else conflict++
+        }
+      }
+      if (!data.total || added+same+conflict!==data.total) throw Error('Incomplete')
+      out.plan=added?{next,prior:mixed}:null
+      out.innerHTML=`新增 ${added} 格 · 相同 ${same} 格 · 衝突 ${conflict} 格。保留本機已設定的格子。${added?btn('lab.mix:merge','確認新增 '+added+' 格','primary wide'):''}`
+    } catch {
+      if (out.ticket===ticket) out.textContent='無法核對備份，請確認格式、格數及頻率。未變更資料。'
+    }
+  }
+  let mixed=mixSlot.load()||{model:'mix-1',charts:{}}, position='BTN', depth=20, hand='AA'
+  const mixId=()=>position+'-'+depth
+  const mixActions=()=>position==='BTN'?['加注','棄牌']:[position==='vsThree'?'4-bet':'再加注','跟注','棄牌']
+  function mixView(message='') {
+    const cells=mixed.charts[mixId()]||{}
+    const {covered,frequencies}=S.mixSummary(position,cells)
+    const actions=mixActions(), values=cells[hand]
+    const options=(list,current)=>'<div class="segments">'+list.map(([key,label])=>
+      btn('lab.mix:'+key,label,selected(key,current))).join('')+'</div>'
+    show('我的混合頻率',`<section class="riverWorkshop mixChart">
+      <div class="mixSpots">${options(Object.entries(mixSpots).map(([k,v])=>[k,v[0]]),position)}</div>
+      ${options([20,50,100].map(x=>[x,x+' BB']),depth)}
+      <small>六人桌 · 有效 ${depth} BB · ${mixSpots[position][1]} · 無前注、無抽水</small>
+      <label>選牌 · ${S.combos[hand].length} 組 · ${values?'已設定':'未設定'}
+        <select id="mixHand">${S.grid.map(k=>'<option '+(k===hand?'selected':'')+'>'+k+'</option>').join('')}</select></label>
+      <div class="mixFields">${actions.map((label,i)=>`<label>${label} %<input id="mix${i}" inputmode="numeric" value="${values?.[i]??''}" placeholder="0–100"></label>`).join('')}</div>
+      <div class="coachActions">${btn('lab.mix:save','儲存 '+hand,'primary')}${btn('lab.mix:fill','補足棄牌','secondary')}</div>
+      <div id="mixNotice" role="status">${mixSlot.warning||message}</div>
+      <div class="matrix">${S.grid.map(k=>btn('lab.mix:'+k,k,(cells[k]?'in ':'')+(hand===k?'pin':''),
+        k+' · '+(cells[k]?cells[k].join(' / ')+' %':'未設定'))).join('')}</div>
+      <small>綠色為已設定。選格編輯，切換前請先儲存。每格各動作合計 100%。</small>
+      <b>涵蓋 ${covered} / 1,326 組 · 未設定 ${1326-covered} 組</b>
+      ${covered?'<p>已設定組合的加權頻率<br>'+frequencies.map((f,i)=>actions[i]+' '+f.toFixed(2)+'%').join(' · ')+'</p>':''}
+      <small>各格百分比乘花色組合數，加總後除以已設定組合數。對子 6 組、同花 4 組、非同花 12 組。mix-1 只存本機，不變更開池示範表或出題評分。GTO 未評分。</small>
+      <details><summary>移轉全部自訂頻率</summary>
+        ${Object.keys(mixed.charts).length?btn('lab.mix:export','下載頻率備份','secondary wide'):''}
+        <label>預覽備份<input type="file" accept=".json,application/json" id="mixFile"></label>
+        <div id="mixPreview" role="status"></div></details>
+    </section>`)
+  }
+  function mixCommand(arg) {
+    if (arg==='open') return mixView()
+    if (!modal.open) return
+    if (arg==='export') {
+      const total=Object.values(mixed.charts).reduce((n,c)=>n+Object.keys(c).length,0)
+      if (total) downloadHands('riverlab-mix.json',[JSON.stringify(mixed)],{format:'riverlab-mix',total})
+      return
+    }
+    if (arg==='merge') {
+      const out=$('#mixPreview'), plan=out?.plan
+      if (!plan || plan.prior!==mixed) return
+      out.plan=null
+      if (!mixSlot.write(plan.next)) return out.textContent='未合併。'+mixSlot.warning
+      mixed=plan.next
+      return mixView('已新增空白格的設定，原有頻率保留。')
+    }
+    if (Object.hasOwn(mixSpots,arg)) position=arg
+    else if (['20','50','100'].includes(arg)) depth=+arg
+    else if (S.grid.includes(arg)) hand=arg
+    else if (arg==='save'||arg==='fill') {
+      const out=$('#mixNotice')
+      if (!out) return
+      const fields=mixActions().map((_,i)=>$('#mix'+i))
+      const values=fields.slice(0,arg==='fill'?-1:fields.length).map(x=>
+        /^\d{1,3}$/.test(x.value.trim())?Number(x.value):NaN)
+      const total=values.reduce((n,x)=>n+x,0)
+      if (!(total<=100) || (arg==='save' && total!==100))
+        return out.textContent='請填 0 到 100 的整數，所有動作須合計 100%。'
+      if (arg==='fill') {
+        fields.at(-1).value=String(100-total)
+        return out.textContent='已補足，請確認後儲存。'
+      }
+      const id=mixId()
+      const next={...mixed,charts:{...mixed.charts,[id]:{...mixed.charts[id],[hand]:values}}}
+      if (!mixSlot.write(next)) return out.textContent=mixSlot.isCurrent()?
+        '儲存失敗，請釋放空間後重試，切換前請保留輸入。':mixSlot.warning
+      mixed=next
+      return mixView(hand+' 已存到本機。')
+    }
+    mixView()
+  }
   function rangesPage() {
     let p = state.spot,
       r = state.ranges[p],
@@ -127,6 +246,7 @@ const Academy = (() => {
       })
       .join('')
     return `<div class="studyGrid"><div class="panel box">
+ ${btn('lab.mix:open','我的混合頻率 · BTN／BB','secondary wide')}
  <div class="studyHeading">率先加注 · 100 BB<small>${custom ? '自訂表' : '示範表'}</small></div>
  <div class="segments">${S.spots.map((s) => btn('lab.chart:' + s, s, selected(p, s))).join('')}</div>
  ${matrix(r, linked)}
@@ -386,6 +506,79 @@ const Academy = (() => {
         '本手整池都可爭取，兩種分母相同。若另有 '+call+' BB 屬於你無權爭取的邊池，算入會得到 '+call+' ÷ '+(before+2*call)+' ≈ '+S.pct(call/(before+2*call))+'，正確門檻仍是 '+S.pct(exact/100)+'。'}</p>
       <small>差額按未取整數值計算。反例不代表你採用了該算法。</small></details>`
   }
+  async function reviewQueue() {
+    const records=await answerJournal(priceDb)
+    const queue=records.flatMap(record=>S.variantSchedule(record.variants||[])
+      .filter(x=>x.due).map(x=>({...x,record})))
+      .sort((a,b)=>a.due.localeCompare(b.due)||a.first.at-b.first.at)
+    const today=localDay(new Date(Date.now()))
+    return {queue,ready:queue.filter(x=>x.due<=today),rows:records.flatMap(r=>r.variants||[])}
+  }
+  async function reviewHome() {
+    try {
+      const {queue,ready,rows}=await reviewQueue()
+      if (!rows.length) return ''
+      const first=rows.filter(x=>!x.retry)
+      const misses=first.filter(x=>!x.match)
+      const high=misses.filter(x=>x.value>x.exact).length
+      const score=list=>list.filter(x=>x.match).length+' / '+list.length
+      return `<div class="riverTransfer"><b>換金額複習 · 到期 ${ready.length} 題</b>
+        <p>首答 ${first.length} 題 · 高估 ${high} · 低估 ${misses.length-high}</p>
+        <p>吻合次數　首答 ${score(first)} · 重試 ${score(rows.filter(x=>x.retry&&!x.delayed))} · 異日 ${score(rows.filter(x=>x.delayed))}</p>
+        ${ready.length?'<p>先練最早到期的首答錯題，同日到期先練較早作答的題目。</p>'+btn('six:due','複習到期門檻','primary wide'):
+          queue.length?'<p>下次複習 '+queue[0].due+'</p>':''}
+        <small>隔 1、3、7 日再測，答錯回到隔日。只核對算式，重看題目可能影響結果。${rows.some(x=>!x.day)?'舊題缺時區，首答日按 UTC 換算。':''}</small></div>`
+    } catch {return '<p role="alert">無法讀取換金額複習，請檢查本機紀錄。</p>'}
+  }
+  let reviewItem
+  async function reviewCommand(arg) {
+    if (priceBusy) return
+    priceBusy=true
+    try {
+      if (arg==='due') {
+        show('換金額複習','正在讀取到期題…')
+        const anchor=$('#modal .content')
+        const {ready}=await reviewQueue()
+        if (!modal.open || anchor!==$('#modal .content')) return
+        reviewItem=ready.length?{...ready[0],remaining:ready.length-1}:null
+        if (!reviewItem) return show('換金額複習','今天沒有到期題。')
+        const {first:a,due}=reviewItem
+        return show('換金額複習 · 尚有 '+ready.length+' 題',`<section class="riverWorkshop priceTest">
+          <small>${due} 到期 · 第 ${a.num} 手的換金額題 · 無抽水、無後續下注</small>
+          <b>底池 ${a.before} BB · 跟注 ${a.call} BB</b>
+          <p>其中 ${a.before-a.eligible} BB 無權爭取。打平要拿回幾 %？</p>
+          <label>百分比<input id="priceValue" inputmode="decimal" autocomplete="off"></label>
+          ${btn('six:dueSubmit','提交答案','primary wide')}<p role="alert" id="priceStatus"></p></section>`)
+      }
+      const target=$('#priceStatus')
+      if (!modal.open || !reviewItem || !target) return
+      const value=percentInput(target)
+      if (value===undefined) return
+      const {record,first,remaining}=reviewItem
+      const at=Date.now(), date=new Date(at)
+      const answer={...first,value,match:classify(value,first.exact)==='吻合',retry:true,delayed:true,
+        at,day:localDay(date),offset:date.getTimezoneOffset(),version:riverlabVersion}
+      const variants=[...record.variants,answer]
+      const item=S.variantSchedule(variants).find(x=>x.last===answer)
+      await writePractice(priceDb,record,{...record,variants})
+      reviewItem=null
+      refreshBlindHome()
+      if (!modal.open || target!==$('#priceStatus')) return
+      const {call,eligible,exact}=answer
+      show('異日複習 · '+classify(value,exact),`<section class="riverWorkshop">
+        <b>本次 ${value}% · 首答 ${first.value}%</b>
+        <p>打平門檻 ${call} ÷ (${eligible} ＋ ${call}) ≈ ${exact.toFixed(3)}%</p>
+        ${answer.match?'':priceLesson(answer,value)}
+        <b>${item.due?'下次複習 '+item.due:'已完成三次間隔複習'}</b>
+        <small>price-variant-1 · 容差 0.05 個百分點，GTO 未評分。單題不能判定進步。</small>
+        ${remaining?btn('six:due','下一題 · 尚有 '+remaining+' 題','primary wide'):'<p>本輪到期題已完成</p>'}${btn('close','回到教練','secondary wide')}</section>`)
+    } catch (e) {
+      const target=$('#priceStatus')
+      const message=e.message.startsWith('其他分頁')?e.message:'無法讀寫複習，請檢查日期和本機空間後重試。'
+      if (arg==='dueSubmit' && target) target.textContent=message
+      else if (modal.open) show('換金額複習',message)
+    } finally {priceBusy=false}
+  }
   let variantIndex=0,variantRetry=false
   function variantDraw(retry=false) {
     variantRetry=retry
@@ -393,14 +586,14 @@ const Academy = (() => {
     const attempts=(priceRecord.variants||[]).filter(x=>x.num===q.num)
     const last=!retry && attempts.filter(x=>x.i===variantIndex).at(-1)
     const score=flag=>{
-      const rows=attempts.filter(x=>x.retry===flag)
+      const rows=attempts.filter(x=>!x.delayed && x.retry===flag)
       return rows.filter(x=>x.match).length+' / '+rows.length
     }
     show('換金額盲練 · '+(variantIndex+1)+' / 3',`<section class="riverWorkshop priceTest">
       <small>第 ${q.num} 手 · ${streets[q.a.s]} · 原手首答超過容差。保留超出可爭取部分的金額，改用假設數字。</small>
       <b>底池 ${a.before} BB · 跟注 ${a.call} BB</b>
       <p>其中 ${a.before-a.eligible} BB 無權爭取。打平要拿回幾 %？</p>
-      ${last?`<b>${last.retry?'重試':'新題首答'} ${last.value}% · ${classify(last.value,last.exact)}</b>
+      ${last?`<b>${last.delayed?'異日複習':last.retry?'重試':'新題首答'} ${last.value}% · ${classify(last.value,last.exact)}</b>
         <p>${a.before} − ${a.before-a.eligible} ＝ ${a.eligible} BB。門檻 ${a.call} ÷ (${a.eligible} ＋ ${a.call}) ≈ ${S.pct(last.exact/100)}。</p>
         ${!last.match?priceLesson(a,last.value):''}
         ${variantIndex<2?btn('six:priceVariantNext','下一題 →','primary wide'):'<b>三題完成</b>'}
@@ -422,6 +615,7 @@ const Academy = (() => {
     if (archiveMode) {
       for (const item of archiveItems) if (item.record===priceRecord) item.record=saved
     }
+    refreshBlindHome()
     priceRecord=saved
     draw()
   }
@@ -447,8 +641,10 @@ const Academy = (() => {
     const value=percentInput(target)
     if (value===undefined) return
     const example=S.priceVariant(q.a,variantIndex)
+    const at=Date.now()
     const answer={model:'price-variant-1',num:q.num,i:variantIndex,...example,value,
-      retry:variantRetry,match:classify(value,example.exact)==='吻合',at:Date.now(),version:riverlabVersion}
+      day:localDay(new Date(at)),offset:new Date(at).getTimezoneOffset(),delayed:false,
+      retry:variantRetry,match:classify(value,example.exact)==='吻合',at,version:riverlabVersion}
     const spots={...priceRecord.spots,[q.num]:snapshot(q)}
     await savePrice({...priceRecord,spots,variants:[...variants,answer]},target,variantDraw)
   }
@@ -557,6 +753,29 @@ const Academy = (() => {
       <small>只計算無抽水、跟注後不再下注或追加籌碼的打平門檻。多池用可爭取各池的合計期望份額。未估勝率、ICM 或 GTO 損失。</small>
       ${btn(raceHome(),'回到賽事','primary wide')}</section>`)
   }
+  let allInExamples=[]
+  function allInTrial(match) {
+    const [,i,mode]=match
+    const r=allInExamples[i]?.result
+    const input=$('#trialInput'+i), out=$('#trialResult'+i)
+    if (!r || !input || !out) return
+    input.oninput=()=>{out.textContent='勝率已更改，請重新試算。'}
+    const presets={chips:r.chips,points:r.need,mid:(r.chips+r.need)/2}
+    const raw=String(input.value).trim().replace(',','.')
+    if (mode==='custom' && (!/^\d{1,3}(\.\d{1,4})?$/.test(raw) || +raw>100)) {
+      out.textContent='請輸入 0 至 100，最多四位小數。'
+      return
+    }
+    const p=mode==='custom'?Number(raw)/100:presets[mode]
+    const {chips,points}=S.callDifference(r,p)
+    const signed=x=>Math.abs(x)<1e-10?'0':(x>0?'+':'−')+(Math.abs(x)<0.0005?Math.abs(x).toPrecision(3):Math.abs(x).toFixed(3))
+    const percent=+(p*100).toFixed(4)
+    if (mode!=='custom') input.value=percent
+    out.innerHTML=`<p>假設勝率 ${mode==='custom'?'':'約 '}${percent}% · 跟注相對棄牌</p>
+      <b>${signed(chips)} BB　${signed(points)} 點</b>
+      <p>${chips>1e-10 && points< -1e-10?'籌碼期望增加，點數期望卻下降。多贏的籌碼換不到等比例的名次點數。':'正值表示跟注期望較高，負值表示棄牌期望較高，0 表示打平。'}</p>
+      <small>用 p 表示假設勝率。籌碼差 ＝ p × ${r.eligible} − (1 − p) × ${r.call}。點數差 ＝ p × ${r.win.points.toFixed(4)} ＋ (1 − p) × ${r.lose.points.toFixed(4)} − ${r.fold.points.toFixed(4)}。試算使用未取整值，僅供推理，不寫入賽事。</small>`
+  }
   function allInReview() {
     let count=0
     const examples=[]
@@ -568,6 +787,7 @@ const Academy = (() => {
       if (result) examples.push({num:t.num,role:t.p[0].role,street:t.street,
         hole:t.p[0].hole,board:t.board.slice(),result})
     })
+    allInExamples=examples
     examples.sort((a,b)=>b.result.call-a.result.call || b.num-a.num)
     const line=(label,r)=>`<div><span>${label}</span><b>${r.stacks[0]} BB</b><b>${r.points.toFixed(2)} 點</b></div>`
     show('全下決策 · ICM',`<section class="riverWorkshop">
@@ -585,6 +805,13 @@ const Academy = (() => {
           <p>籌碼打平點　${r.call} ÷ (${r.eligible} ＋ ${r.call}) ≈ ${S.pct(r.chips)}</p>
           <p>點數打平點　(${fold.points.toFixed(3)} − ${lose.points.toFixed(3)}) ÷ (${win.points.toFixed(3)} − ${lose.points.toFixed(3)}) ≈ ${S.pct(r.need)}</p>
           <b>${Math.abs(gap)<0.005?'兩個門檻相同':'點數門檻比籌碼門檻'+(gap>0?'高':'低')+' '+Math.abs(gap).toFixed(2)+' 個百分點'}</b>
+          <div class="priceTest trial">
+            <label>假設勝率 %（不估算實際勝率）<input id="trialInput${i}" inputmode="decimal" autocomplete="off" placeholder="0 到 100"></label>
+            ${btn('six:trial-'+i+'-custom','算跟注與棄牌的差額','primary wide')}
+            <div class="coachActions">${btn('six:trial-'+i+'-chips','籌碼打平點','secondary')}${btn('six:trial-'+i+'-points','點數打平點','secondary')}
+              ${gap>0.005?btn('six:trial-'+i+'-mid','試兩者中間值','secondary'):''}</div>
+            <div id="trialResult${i}" aria-live="polite"></div>
+          </div>
           <details><summary>核對各席籌碼 · 起始 BB</summary>
             <p>依座號排列，第一位是你。0 表示該分支結算後沒有籌碼。</p>
             <p>決策前　${r.stacks.join(' / ')}<br>棄牌　${fold.stacks.join(' / ')}<br>跟贏　${win.stacks.join(' / ')}<br>跟輸　${lose.stacks.join(' / ')}</p>
@@ -680,6 +907,7 @@ const Academy = (() => {
       <small>已存本機 · ${t.level ? '金額以起始 BB 計。' : '固定盲注 0.5 / 1 BB。'}模擬對手，僅用虛擬點。GTO 未評分。匯出只含自己的底牌、已發公牌與公開紀錄。</small></section>`)
   }
   function raceCommand(arg) {
+    if (arg==='due' || arg==='dueSubmit') return reviewCommand(arg)
     if (arg.startsWith('archive-')) return priceArchive(arg)
     if (arg==='archiveExport' && modal.open && archiveItems.length)
       return downloadHands('riverlab-price-history.json',archiveItems.map(({seats,r,q,kind,exact})=>
@@ -710,6 +938,8 @@ const Academy = (() => {
       return raceView()
     }
     if (!modal.open) return
+    const trial=/^trial-(\d+)-(custom|chips|points|mid)$/.exec(arg)
+    if (trial) return allInTrial(trial)
     if (arg==='compareICM' && race && table.done) return allInReview()
     if (arg==='prices' && race && table.done) return priceReview()
     if (arg.startsWith('price')) return priceCommand(arg)
@@ -803,6 +1033,7 @@ const Academy = (() => {
   function handle(key, arg) {
     let r = state.river,
       p = state.spot
+    if (key==='mix') return mixCommand(arg)
     switch (key) {
       case 'tab':
         state.tab = arg
@@ -914,6 +1145,8 @@ const Academy = (() => {
   }
   document.addEventListener('change', (e) => {
     let id = e.target.id
+    if (id==='mixHand') return mixCommand(e.target.value)
+    if (id==='mixFile') return mixPreview(e.target.files[0])
     if (id === 'mode') handle('mode', e.target.value)
     if (id === 'target') {
       state.target = +e.target.value
@@ -948,5 +1181,5 @@ const Academy = (() => {
       toast(err.message)
     }
   })
-  return { renderPage, handle, raceCommand, ranges: state.ranges, rebuild, priorSpots, classify }
+  return { mixPreview, reviewHome, renderPage, handle, raceCommand, ranges: state.ranges, rebuild, priorSpots, classify }
 })()

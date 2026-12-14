@@ -788,7 +788,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -1390,9 +1390,9 @@ async function refreshBlindHome() {
   const now=Date.now(), next=new Date(now)
   next.setHours(24,0,0,0)
   midnightTimer=setTimeout(refreshBlindHome,next.getTime()-now+50)
-  const [data,extra]=await Promise.all([readBlind(),RoutePractice.home()])
+  const [data,extra,prices]=await Promise.all([readBlind(),RoutePractice.home(),Academy.reviewHome()])
   if (request === homeRequest && target === $('#blindHome') && page === 'coach') {
-    target.innerHTML = blindHomeCard(data) + extra + '<div id="weightNotice"></div>'
+    target.innerHTML = blindHomeCard(data) + prices + extra + '<div id="weightNotice"></div>'
     await WeightLesson.notice()
   }
 }

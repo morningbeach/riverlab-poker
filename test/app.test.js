@@ -108,10 +108,18 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
       }
     },
     queryArchive: (...args) => context.queryArchive(...args),
+    mixPreview: async data=>{
+      const out=select('#mixPreview')
+      out.innerHTML=''
+      await vm.runInContext('Academy',context).mixPreview({text:async()=>JSON.stringify(data)})
+      return out.innerHTML||out.textContent
+    },
     practicePreview: async data=>{const out=select("#practicePreview");out.innerHTML="";await vm.runInContext("PracticeBackup",context).preview({text:async()=>JSON.stringify(data)});return out.innerHTML||out.textContent},
     practiceResult: ()=>select("#practicePreview").textContent,
     practiceSave: ()=>select("#practiceSave").textContent,
     extraStatus: () => select('#extraNotice').textContent,
+    field:(id,value)=>{select('#'+id).value=value},
+    result:id=>select('#'+id).innerHTML,
     priceValue: v=>{select('#priceValue').value=v},
     priceStatus: ()=>select('#priceStatus').textContent,
     routeStatus: () => select('#routePending').textContent,
@@ -4912,6 +4920,13 @@ test('six and nine seat ICM replays stop before the decision and do not depend o
       assert.match(ui.dialog(),/跟贏　40.5 \/ 19.5 \/ 0/)
       if(prior) assert.equal(prior,ui.dialog())
       prior=ui.dialog()
+      ui.field('trialInput0','0')
+      await ui.send('six:trial-0-custom')
+      assert.match(ui.result('trialResult0'),/−19.000 BB/)
+      await ui.send('six:trial-0-mid')
+      assert.match(ui.result('trialResult0'),/籌碼期望增加，點數期望卻下降/)
+      await ui.send('six:trial-0-points')
+      assert.match(ui.result('trialResult0'),/BB　0 點/)
       assert.equal(store.get(key),raw)
     }
   }
@@ -5041,4 +5056,117 @@ test('four-way bubble, three-way final and heads-up keep independent autosaves a
   assert.deepEqual(ui.game(),game)
   assert.equal(store.has('riverlab-six-1'),false)
   assert.equal(store.has('riverlab-nine-1'),false)
+})
+
+test('price variants replay local calendar intervals and restore due dates without counting retries',async()=>{
+  const db=drillDB(),event={model:'six-2',seed:3,depth:20,settings:{every:6,ante:0.5},
+    hands:[[[3,'fold',0],[4,'fold',0],[5,'fold',0],[0,'raise',19.5],[1,'fold',0],[2,'call',18.5]]]}
+  const ui=app(new Map([['riverlab-six-1',JSON.stringify(event)]]),db)
+  const date=(n,h=0)=>+new Date(2026,11,n,h)
+  ui.setTime(date(14,23))
+  await ui.send('six:open')
+  await ui.send('six:priceTest')
+  ui.priceValue(0)
+  await ui.send('six:priceSubmit')
+  await ui.send('six:priceVariant')
+  for (const cmd of ['','Retry','Next']) {
+    if(cmd) await ui.send('six:priceVariant'+cmd)
+    ui.priceValue(cmd==='Next'?100:cmd?26.667:0)
+    await ui.send('six:priceVariantSubmit')
+  }
+  await ui.send('nav:coach')
+  assert.match(await ui.home(),/到期 0 題.*高估 1 · 低估 1.*重試 1 \/ 1 · 異日 0 \/ 0/s)
+  ui.setTime(date(15))
+  assert.match(await ui.home(),/到期 2 題/)
+  await ui.send('six:due')
+  assert.doesNotMatch(ui.dialog(),/26.6|高估|低估/)
+  ui.priceValue(26.667)
+  db.failImport(true)
+  await ui.send('six:dueSubmit')
+  assert.equal(db.prices[0].variants.length,3)
+  db.failImport(false)
+  await ui.send('six:dueSubmit')
+  assert.match(ui.dialog(),/下次複習 2026-12-18.*下一題/s)
+  await ui.send('six:due')
+  ui.priceValue(0)
+  await ui.send('six:dueSubmit')
+  assert.match(ui.dialog(),/下次複習 2026-12-16.*本輪到期題已完成/s)
+  await ui.send('practice:price')
+  const file=await ui.download('practice:save')
+  const fresh=app(new Map(),drillDB())
+  fresh.setTime(date(16))
+  await fresh.send("six:archive-0-4-0")
+  await fresh.send('practice:price')
+  assert.match(await fresh.practicePreview(file),/新增 1 組/)
+  await fresh.send('practice:apply')
+  assert.match(fresh.practiceResult(),/已合併 1 組/)
+  await fresh.send('nav:coach')
+  assert.match(await fresh.home(),/到期 1 題.*重試 1 \/ 1 · 異日 1 \/ 2/s)
+  file.rows[0].variants[3].day='2026-12-14'
+  await ui.send('practice:price')
+  assert.match(await ui.practicePreview(file),/無法核對/)
+})
+
+test('mixed charts isolate six contexts, survive reload and refuse stale writes or invalid totals',async()=>{
+  const store=new Map(),first=app(store),stale=app(store)
+  const key='riverlab-mix-1'
+  for(const ui of [first,stale]) await ui.send('lab.mix:open')
+  const save=async(ui,list)=>{
+    list.forEach((v,i)=>ui.field('mix'+i,String(v)))
+    await ui.send('lab.mix:save')
+  }
+  await save(first,[80,21])
+  assert.equal(store.has(key),false)
+  for (const pos of ['BTN','BB']) for (const depth of [20,50,100]) {
+    await first.send('lab.mix:'+pos)
+    await first.send('lab.mix:'+depth)
+    assert.match(first.dialog(),/涵蓋 0 \/ 1,326/)
+    await save(first,pos==='BTN'?[depth,100-depth]:[0,depth,100-depth])
+    assert.match(first.dialog(),/涵蓋 6 \/ 1,326/)
+  }
+  assert.equal(Object.keys(JSON.parse(store.get(key)).charts).length,6)
+  const prior=store.get(key)
+  await save(stale,[10,90])
+  assert.equal(store.get(key),prior)
+  const fresh=app(store)
+  await fresh.send('lab.mix:open')
+  assert.match(fresh.dialog(),/加注 20.00% · 棄牌 80.00%/)
+  await fresh.send('lab.mix:BB')
+  await fresh.send('lab.mix:50')
+  assert.match(fresh.dialog(),/再加注 0.00% · 跟注 50.00% · 棄牌 50.00%/)
+  await fresh.send('lab.mix:AKs')
+  fresh.field('mix0','25')
+  fresh.field('mix1','50')
+  await fresh.send('lab.mix:fill')
+  await fresh.send('lab.mix:save')
+  assert.match(fresh.dialog(),/再加注 10.00% · 跟注 50.00% · 棄牌 40.00%/)
+})
+
+test('opening and three-bet responses transfer only new cells after explicit preview',async()=>{
+  const source=app(),store=new Map(),target=app(store)
+  for(const ui of [source,target]) {
+    await ui.send('lab.mix:open')
+    for (const spot of ui===source?['vsOpen','vsThree']:['vsOpen']) {
+      await ui.send('lab.mix:'+spot)
+      const values=ui===source?[20,40,40]:[30,40,30]
+      values.forEach((x,i)=>ui.field('mix'+i,String(x)))
+      await ui.send('lab.mix:save')
+    }
+  }
+  const file=await source.download('lab.mix:export')
+  const key='riverlab-mix-1',original=store.get(key)
+  assert.equal(file.total,2)
+  assert.match(await target.mixPreview(file),/新增 1 格 · 相同 0 格 · 衝突 1 格/)
+  assert.equal(store.get(key),original)
+  for(const bad of [{...file,total:1},{...file,extra:true}]) {
+    assert.match(await target.mixPreview(bad),/無法核對/)
+    await target.send('lab.mix:merge')
+    assert.equal(store.get(key),original)
+  }
+  await target.mixPreview(file)
+  await target.send('lab.mix:merge')
+  assert.deepEqual(JSON.parse(store.get(key)).charts,{'vsOpen-20':{AA:[30,40,30]},'vsThree-20':{AA:[20,40,40]}})
+  assert.match(await target.mixPreview(file),/新增 0 格 · 相同 1 格 · 衝突 1 格/)
+  file.rows[0].charts['vsThree-20'].AA=[80,21,0]
+  assert.match(await target.mixPreview(file),/無法核對/)
 })

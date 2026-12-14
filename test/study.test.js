@@ -233,3 +233,52 @@ test('all-in ICM uses dead chips, refunds excess and preserves second place head
   assert.equal(S.allInPrice([hand[0],hand[1],{total:11,stack:5,fold:true}],5),null)
   assert.equal(S.allInPrice([{total:5,stack:10},{total:10,stack:9}],5),null)
 })
+
+test('spaced price review crosses year boundaries, resets after misses and rejects early or extra reviews',()=>{
+  const rows=[{num:1,i:0,at:Date.parse('2026-12-31T23:30Z'),retry:false,match:false}]
+  const due=()=>S.variantSchedule(rows)[0].due
+  function add(day,match=true) {
+    rows.push({num:1,i:0,day,at:Date.parse(day),retry:true,delayed:true,match})
+    return due()
+  }
+  assert.equal(due(),'2027-01-01')
+  assert.equal(add('2027-01-01'),'2027-01-04')
+  assert.throws(()=>add('2027-01-03'))
+  rows.pop()
+  assert.equal(add('2027-01-04',false),'2027-01-05')
+  assert.equal(add('2027-01-05'),'2027-01-08')
+  assert.equal(add('2027-01-08'),'2027-01-15')
+  assert.equal(add('2027-01-15'),null)
+  assert.throws(()=>add('2027-01-16'))
+})
+
+test('ICM trial reconciles both thresholds, endpoints and opposite chip and prize incentives',()=>{
+  const r=S.allInPrice([{total:5,stack:5},{total:10,stack:0},{total:1,stack:9,fold:true}],5)
+  const delta=p=>S.callDifference(r,p)
+  close(delta(0).chips,-5)
+  close(delta(0).points,r.lose.points-r.fold.points)
+  close(delta(1).chips,16)
+  close(delta(1).points,r.win.points-r.fold.points)
+  close(delta(r.chips).chips,0)
+  close(delta(r.need).points,0)
+  const mid=delta((r.chips+r.need)/2)
+  assert.ok(mid.chips>0 && mid.points<0)
+  for (const p of [-1,1.1,NaN,null]) assert.throws(()=>delta(p))
+})
+
+test('mixed chart weights 6/4/12 suits only over configured classes',()=>{
+  const r=S.mixSummary('BB',{AA:[100,0,0],AKs:[25,75,0],AKo:[0,0,100]})
+  assert.equal(r.covered,22)
+  assert.deepEqual(r.frequencies,[700/22,300/22,1200/22])
+  assert.deepEqual(S.mixSummary('BTN',{}),{covered:0,frequencies:[]})
+  assert.equal(S.mixSummary('BTN',Object.fromEntries(S.grid.map(k=>[k,[40,60]]))).covered,1326)
+  for (const chart of [{AA:[101,-1]},{AA:[50,51]},{AA:[33.5,66.5]},{AX:[0,100]},{AA:[0,100,0]}])
+    assert.throws(()=>S.mixSummary('BTN',chart))
+})
+
+test('spaced price schedule uses recorded civil dates across zones and rejects a fabricated review on a correct answer',()=>{
+  const row={num:1,i:0,at:Date.parse('2026-12-31T20:30Z'),day:'2027-01-01',retry:false,match:false}
+  assert.equal(S.variantSchedule([row])[0].due,'2027-01-02')
+  const fake={...row,retry:true,delayed:true,day:'2027-01-02'}
+  assert.throws(()=>S.variantSchedule([{...row,match:true},fake]))
+})

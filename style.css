@@ -3303,3 +3303,21 @@ nav button[data-do='nav:drill']:not(.selected) {
 .priceLesson[open] { padding-bottom: 12px; }
 .sixActions.finalStarts { margin-block: 8px; grid-template-columns: repeat(3,minmax(0,1fr)); }
 .sixActions.finalStarts button { margin: 0; font-size: 14px; }
+.trial { display: grid; gap: 10px; padding: 12px 0; }
+.trial input, .mixFields input { min-width: 0; width: 100%; }
+.mixChart .matrix { width: 100%; gap: 2px; }
+.mixChart .matrix button { padding: 0; font-size: clamp(9px, 2.6vw, 13px); min-height: 32px; }
+.mixFields { display: flex; gap: 8px; }
+.mixFields label { display: block; flex: 1; min-width: 0; font-size: 14px; }
+.mixFields input { display: block; font-size: 16px; padding: 10px 6px; }
+#mixNotice { color: var(--lime); }
+#mixNotice:empty { display: none; }
+@media (max-width: 400px) {
+  .mixChart .matrix { gap: 1px; }
+  .mixChart .matrix button { font-size: 9px; letter-spacing: -0.4px; }
+}
+.mixSpots .segments { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.mixChart .segments button, #mixHand { min-height: 44px; font-size: 14px; }
+.mixChart summary { cursor: pointer; padding: 12px 0; }
+.mixChart details label { display: block; }
+#mixFile { width: 100%; display: block; margin: 12px 0; }

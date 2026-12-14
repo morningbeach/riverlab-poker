@@ -2,7 +2,7 @@
 // tournament, its seed, the linked table archive or the original route ID.
 const PracticeBackup=(()=>{
   const sources={route:'riverlab-route-practice',price:'riverlab-prices'}
-  const versions=['1.3.18','1.3.19','1.3.20']
+  const versions=['1.3.18','1.3.19','1.3.20','1.3.21']
   const choices=['call','fold']
   const check=ok=>{if (!ok) throw Error('Invalid practice record')}
   function shape(x,fields) {
@@ -67,16 +67,19 @@ const PracticeBackup=(()=>{
     const variants=new Map()
     check(Array.isArray(r.variants??[]))
     for (const a of r.variants||[]) {
-      shape(a,'model num i call eligible before exact value retry match at version')
+      const legacy=a.version==='1.3.20'
+      shape(a,'model num i call eligible before exact value retry match at version'+(legacy?'':' day offset delayed'))
+      check(legacy || (a.version==='1.3.21' && blindDateValid(a) && typeof a.delayed==='boolean'))
       const first=r.answers.find(x=>x.num===a.num && !x.retry)
       const n=variants.get(a.num)||0
-      check(first && !first.match && a.model==='price-variant-1' && a.version==='1.3.20' &&
+      check(first && !first.match && a.model==='price-variant-1' &&
         instant(a.at) && typeof a.value==='number' && a.value>=0 && a.value<=100 &&
         a.i<=n && a.retry===(a.i<n) && a.match===(Academy.classify(a.value,a.exact)==='吻合'))
       const example=Study.priceVariant(first,a.i)
       check(Object.keys(example).every(k=>a[k]===example[k]))
       if (!a.retry) variants.set(a.num,n+1)
     }
+    Study.variantSchedule(r.variants||[])
     return (r.size<=4?'final-'+r.size:r.size===9?'nine-1':'six-2')+'/restored/'+r.answers[0].at
   }
   const validate=(kind,row)=>kind==='route'?route(row):price(row)
