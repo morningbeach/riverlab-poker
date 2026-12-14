@@ -33,7 +33,7 @@ const RangeLesson = (() => {
       Object.hasOwn(labels,r.choice) && typeof r.expected === 'string' && Object.hasOwn(labels,r.expected)
   }
   function verify(r) {
-    if (!usable(r) || !['1.3.12','1.3.13','1.3.14','1.3.15'].includes(r.version)) return null
+    if (!usable(r) || !['1.3.12','1.3.13','1.3.14','1.3.15','1.3.16'].includes(r.version)) return null
     const { left, right, delta } = calculate(r)
     return left && right && r.evA === left.ev && r.evB === right.ev &&
       r.delta === delta && r.expected === choice(delta) ? r : null

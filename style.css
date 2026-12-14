@@ -3273,3 +3273,12 @@ nav button[data-do='nav:drill']:not(.selected) {
 .sixSeats b { display: block; color: var(--green); }
 .sixGame summary { cursor: pointer; padding: 10px 0; }
 .sixGame small { line-height: 1.6; color: #b2c3c1; }
+.routeReason { margin-bottom: 10px; background: #122925; border-radius: 12px; padding: 0 12px; }
+.routeReason summary { padding: 12px 0; cursor: pointer; color: var(--green); font-size: 14px; }
+.routeReason p { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.sixSetup { display: grid; grid-template-columns: repeat(auto-fit,minmax(155px,1fr)); gap: 12px; margin: 12px 0; }
+.sixSetup select { margin-top: 4px; width: 100%; min-height: 44px; }
+.sixLevel { font-size: 14px; line-height: 1.6; text-align: center; color: #c4d8d1; }
+.checkScore { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; font-size: 14px; }
+.checkScore strong { white-space: nowrap; color: var(--green); }
+.routeReason small { display: block; padding-bottom: 12px; }

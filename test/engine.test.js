@@ -201,3 +201,78 @@ test('historical extra-kicker payout is flagged, never rewritten', () => {
   assert.deepEqual(result.winners, [1,0])
   assert.deepEqual(t, before)
 })
+
+test('six-2 levels use opening chips, ante before blinds, live short calls and postflop minimum',()=>{
+  const {sixHand,limits,act,pot}=require('../engine')
+  const start=(stacks,num=7,every=6)=>sixHand(112,num,stacks,5,undefined,{every,ante:0.5})
+  const t=start([20,20,20,0,0,0])
+  assert.deepEqual(t.level,{big:2,small:1,next:13,ante:0.5})
+  assert.equal(pot(t),4.5)
+  assert.equal(limits(t).call,2)
+  assert.equal(limits(t).min,4)
+  act(t,'call')
+  act(t,'call')
+  act(t,'call')
+  assert.equal(t.street,1)
+  assert.equal(limits(t).min,2)
+  assert.throws(()=>act(t,'raise',1))
+  const short=start([20,1,1.5,0,0,0])
+  assert.deepEqual(short.p.slice(0,3).map(p=>p.bet),[0,0.5,1])
+  assert.equal(limits(short).call,1)
+  assert.equal(limits(short).raise,false)
+  act(short,'call')
+  assert.ok(short.done)
+  assert.deepEqual(short.pots.map(p=>p.chips),[3,1])
+  assert.equal(short.p.reduce((n,p)=>n+p.stack,0),22.5)
+  const empty=start([0.5,0.5,0.5,0,0,0])
+  assert.ok(empty.done && !empty.log.length)
+  assert.equal(empty.pots[0].chips,1.5)
+  assert.equal(start([10,10,10,0,0,0],12,12).level.big,1)
+  assert.equal(start([10,10,10,0,0,0],13,12).level.big,2)
+  assert.equal(start([10,10,10,0,0,0],50,0).level.big,1)
+  assert.deepEqual(start([10,10,10,0,0,0],50).level,{small:16,big:32,next:null,ante:0.5})
+})
+
+test('six-2 resume before and after level transitions reproduces all public actions and chip balances',()=>{
+  const {sixHand,sixRestore,sixNext,act}=require('../engine')
+  for (const every of [6,12]) for (const ante of [0,0.5]) {
+    const settings={every,ante}, data={model:'six-2',settings,seed:33,depth:100,hands:[]}
+    let t=sixHand(data.seed,1,Array(6).fill(100),5,undefined,settings)
+    for(let i=1;i<=14;i++) {
+      while(!t.done) act(t,'fold')
+      data.hands.push(t.log.map(a=>[a.i,a.action,a.amount]))
+      assert.deepEqual(sixRestore(data),t)
+      assert.equal(t.p.reduce((n,p)=>n+p.stack,0),600)
+      t=sixNext(t)
+      assert.deepEqual(sixNext(sixRestore(data)),t)
+    }
+    for (const bad of [null,{}, {every:5,ante}, {every,ante:1}])
+      assert.throws(()=>sixRestore({...data,settings:bad}))
+    assert.throws(()=>sixRestore({...data,model:'six-1'}))
+  }
+})
+
+test('six-2 stress: 500 staggered starts with blinds, antes, short stacks and side pots conserve all chips',()=>{
+  const {sixHand,act,limits}=require('../engine')
+  for(let seed=1;seed<=500;seed++) {
+    const settings={every:seed%2?6:12,ante:seed%3?0.5:0}
+    let stacks=Array.from({length:6},(_,j)=>0.5+((seed*(j+3)+j)%59)/2)
+    const total=stacks.reduce((n,v)=>n+v)
+    let btn=5, bb
+    for(let n=1;stacks.filter(Boolean).length>1;n++) {
+      assert.ok(n<100,'seed '+seed)
+      const t=sixHand(seed,n+seed%40,stacks,btn,bb,settings)
+      btn=t.btn
+      bb=t.bb
+      while(!t.done) {
+        const l=limits(t)
+        assert.ok(l.call>=0)
+        assert.ok(t.p[t.turn].stack>0)
+        act(t,l.raise && (seed+n+t.turn)%3 ? 'raise':'call',l.max)
+      }
+      stacks=t.p.map(p=>p.stack)
+      assert.ok(stacks.every(x=>x>=0))
+      assert.equal(stacks.reduce((a,b)=>a+b),total)
+    }
+  }
+})

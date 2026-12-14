@@ -164,6 +164,8 @@ function advance(t) {
     let active = live(t),
       able = active.filter((p) => p.stack > 0)
     if (active.length === 1) return settle(t)
+    // Once no further betting is possible, only a live wager can be called.
+    if (t.level && !t.street && able.length===1) t.price=Math.max(...active.map(p=>p.bet))
     for (let n = 0; n < 6; n++) {
       t.turn = (t.turn + 1) % 6
       let p = t.p[t.turn]
@@ -173,7 +175,7 @@ function advance(t) {
     t.street++
     t.turn = t.btn
     t.price = 0
-    t.increment = 1
+    t.increment = t.level?.big || 1
     t.board.push(...t.deck.splice(0, t.street === 1 ? 3 : 1))
     t.p.forEach((p) => {
       p.bet = 0
@@ -299,11 +301,13 @@ function bot(t, random = Math.random) {
       a === b
         ? 0.58 + a * 0.03
         : (a + b) / 32 + (p.hole[0][1] === p.hole[1][1] ? 0.075 : 0) + (a - b <= 2 ? 0.05 : 0)
-    let threshold = (t.price === 1 ? 0.57 : t.price <= 4 ? 0.63 : t.price <= 12 ? 0.77 : 0.89) + style
+    const big = t.level?.big || 1
+    const price = t.price/big
+    let threshold = (price === 1 ? 0.57 : price <= 4 ? 0.63 : price <= 12 ? 0.77 : 0.89) + style
     if (['BTN', 'CO', 'BB', 'BTN/SB'].includes(t.tournament ? p.role : pos(t, p.id))) threshold -= 0.07
     defend = value + noise * 0.16 > threshold
-    attack = value + noise * 0.14 > threshold + (t.price === 1 ? 0.09 : 0.18) && noise < 0.94
-    target = t.price === 1 ? 2.5 + Math.max(0, potSize - 1.5) : t.price * 3
+    attack = value + noise * 0.14 > threshold + (price === 1 ? 0.09 : 0.18) && noise < 0.94
+    target = price === 1 ? 2.5*big + Math.max(0, potSize - 1.5*big) : t.price * 3
   } else {
     let e = equity(p.hole, t.board, live(t).length - 1, 96, random) - style
     defend = e > odds + 0.07 + Math.min(0.2, (call / potSize) * 0.26) || noise < 0.045
@@ -400,7 +404,15 @@ function sixRandom(seed) {
     return seed / 4294967296
   }
 }
-function sixHand(seed,num,stacks,previousButton,previousBig) {
+// All balances remain in opening BB, including after a level change.
+function sixLevel(num,settings) {
+  const {every,ante} = settings
+  if (![0,6,12].includes(every) || ![0,0.5].includes(ante)) throw Error('Invalid blind schedule')
+  const step = every ? Math.min(5,Math.floor((num-1)/every)) : 0
+  const big = 2**step
+  return {big,small:big/2,ante,next:every && step<5 ? (step+1)*every+1 : null}
+}
+function sixHand(seed,num,stacks,previousButton,previousBig,settings) {
   const occupied = stacks.filter(x=>x>0).length
   if (stacks.length!==6 || stacks.some(x=>x<0 || !Number.isSafeInteger(2*x)) || occupied<2)
     throw Error('Invalid stacks')
@@ -423,6 +435,18 @@ function sixHand(seed,num,stacks,previousButton,previousBig) {
       id,stack,initial:stack,hole:stack ? deck.splice(0,2) : [],fold:!stack,
       bet:0,total:0,at:null,action:'',role:'',
     }))}
+  if (settings) {
+    t.settings = settings
+    t.level = sixLevel(num,settings)
+    t.price = t.increment = t.level.big
+    for (const p of t.p) {
+      // Antes contribute to pots but never reduce a player's live call.
+      p.ante = Math.min(p.stack,t.level.ante)
+      p.stack -= p.ante
+      p.total = p.ante
+      if (p.initial && !p.stack) p.action='前注全下'
+    }
+  }
   let seat = btn
   for (const role of occupied===2 ? ['BTN/SB','BB'] : ['BTN','SB','BB',...['UTG','HJ','CO'].slice(6-occupied)]) {
     t.p[seat].role=role
@@ -430,16 +454,17 @@ function sixHand(seed,num,stacks,previousButton,previousBig) {
   }
   for (const i of [sb,bb]) {
     const p = t.p[i]
-    pay(p,Math.min(p.stack,i===sb ? 0.5 : 1))
-    p.action=i===sb ? '小盲' : '大盲'
+    const owed = i===sb ? t.price/2 : t.price
+    pay(p,Math.min(p.stack,owed))
+    if (p.bet) p.action=(i===sb ? '小盲' : '大盲')+(p.stack?'':'全下')
   }
-  if (occupied===2 && t.p[bb].bet<1) t.price=t.p[bb].bet
+  if (!settings && occupied===2 && t.p[bb].bet<1) t.price=t.p[bb].bet
   advance(t)
   return t
 }
 function sixNext(t) {
   if (!t.done || !t.tournament || !t.p[0].stack) throw Error('Cannot continue')
-  return sixHand(t.seed,t.num+1,t.p.map(p=>p.stack),t.btn,t.bb)
+  return sixHand(t.seed,t.num+1,t.p.map(p=>p.stack),t.btn,t.bb,t.settings)
 }
 function sixBots(t) {
   while (!t.done && t.turn!==0) {
@@ -453,11 +478,11 @@ function sixBots(t) {
 // hole cards, winner names or positions as inputs.
 function sixRestore(data,visit) {
   const {model,seed,depth,hands} = data
-  if (model!=='six-1' || ![20,50,100].includes(depth) || seed!==(seed>>>0) ||
+  if ((model==='six-2' ? !data.settings : model!=='six-1' || data.settings!==undefined) || ![20,50,100].includes(depth) || seed!==(seed>>>0) ||
       !Array.isArray(hands) || !hands.length) throw Error('Invalid competition')
   let t
   for (const log of hands) {
-    t = t ? sixNext(t) : sixHand(seed,1,Array(6).fill(depth),5)
+    t = t ? sixNext(t) : sixHand(seed,1,Array(6).fill(depth),5,undefined,data.settings)
     if (!Array.isArray(log)) throw Error('Invalid log')
     for (const [seat,action,amount] of log) {
       if (t.turn!==seat) throw Error('Wrong seat')

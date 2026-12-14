@@ -295,6 +295,11 @@ function journalDB(abort = false) {
     const select = (value) => [...table.values()].filter(r => !field || r[field] === value)
     return {
       index: (key) => store(table, key),
+      get(id) {
+        const request = {result:structuredClone(table.get(JSON.stringify(id)))}
+        queueMicrotask(()=>request.onsuccess())
+        return request
+      },
       getKey(id) {
         const request = { result: table.get(JSON.stringify(id))?.id }
         if (!abort) queueMicrotask(() => request.onsuccess())
@@ -347,7 +352,7 @@ function journalDB(abort = false) {
       const request = { result: { transaction: () => tx, close() {} } }
       queueMicrotask(() => {
         request.onsuccess()
-        queueMicrotask(() => (abort ? tx.onabort() : tx.oncomplete()))
+        queueMicrotask(() => queueMicrotask(() => (abort ? tx.onabort() : tx.oncomplete())))
       })
       return request
     },
@@ -4184,4 +4189,119 @@ test('six-1 previous hand is read-only and returns to the same live decision', a
   await ui.send('six:open')
   assert.equal(ui.dialog(),live)
   assert.equal(store.get(key),saved)
+})
+
+test('popular route uses local 30 days, distinct visible deals, five latest and restores the archive page', async()=>{
+  const db=drillDB(), ui=app(new Map(),db)
+  const now=+new Date(2026,11,14,12)
+  ui.setTime(now)
+  seedBlind(db)
+  const entries=[...db.replays.values()]
+  const {deal,act}=require('../engine')
+  for (const [i,c] of ['9s','9h','9c','7s','7d','7h'].entries()) {
+    const hand=deal(4,i+1,100,0,['Ts','Th','2h','4d','6c','8s',c])
+    for (const a of ['fold','fold','fold','call','fold','call','call','call','call','call']) act(hand,a)
+    act(hand,'raise',2)
+    act(hand,'call')
+    entries[i].hand={...hand,completedAt:entries[i].id[0]}
+  }
+  for (const date of [new Date(2026,10,15),new Date(2026,10,14,23,59),new Date(2026,11,15)]) {
+    const id=[+date,123,3,7]
+    db.replays.set(JSON.stringify(id),{id,hand:{...buttonRiver(2),completedAt:+date},position:'BB',source:'random'})
+  }
+  await openBlind(ui)
+  await ui.send('handPage:25')
+  const page=ui.html()
+  await ui.send('popularRiver')
+  assert.match(ui.dialog(),/7 \/ 8 手 · 選題理由/)
+  assert.match(ui.dialog(),/2026-11-15 至 2026-12-14/)
+  for(let j=1;j<=5;j++) {
+    assert.match(ui.dialog(),new RegExp('河牌盲練 · '+j+' / 5'))
+    assert.doesNotMatch(ui.dialog(),/原牌動作|跟注門檻|routeCounts|跟注 EV/)
+    await ui.send('workshop:11-0-call')
+    assert.match(ui.dialog(),/GTO 未評分/)
+    await ui.send('blindNext')
+  }
+  await flush()
+  assert.equal(new Set(db.blind.map(r=>r.board.join())).size,5)
+  assert.deepEqual(db.blind.map(r=>r.id[3]),[56,6,5,4,3])
+  assert.equal(ui.html(),page)
+})
+
+test('popular route from coach handles no data, one distinct sample and tied routes', async()=>{
+  const db=drillDB(), ui=app(new Map(),db)
+  ui.setTime(+new Date(2026,11,14,12))
+  await ui.send('nav:coach')
+  await ui.send('popularRiver')
+  assert.match(ui.dialog(),/沒有可重建/)
+  await ui.send('close')
+  seedBlind(db)
+  const id=[+new Date(2026,11,11),1,3,2]
+  db.replays.set(JSON.stringify(id),{id,hand:{...buttonRiver(2),completedAt:id[0]},source:'random',position:'BB'})
+  await ui.send('popularRiver')
+  assert.match(ui.dialog(),/河牌盲練 · 1 \/ 1/)
+  assert.match(ui.dialog(),/2 條路線並列/)
+  assert.match(ui.dialog(),/BB 對 BTN/)
+  await ui.send('workshop:12-0-fold')
+  assert.match(ui.dialog(),/完成 · 回教練/)
+  assert.match(ui.dialog(),/本組首答 · 1 手/)
+  assert.match(ui.dialog(),/你選棄牌。假設 AA、KK、QQ，跟注 EV/)
+  await ui.send('workshop:12-1')
+  assert.doesNotMatch(ui.dialog(),/本組首答/)
+  await ui.send('workshop:12-1-call')
+  assert.match(ui.dialog(),/你選棄牌。假設 AA、KK、QQ，跟注 EV/)
+  await ui.send('blindNext')
+  await flush()
+  assert.deepEqual(db.blind.map(r=>r.retry),[false,true])
+})
+
+test('range recheck is due after completion day, ignores same-day restarts, resumes overnight and compares five to five',async()=>{
+  const db=drillDB(), ui=app(new Map(),db)
+  const day=(n,h=12)=>+new Date(2026,6,n,h)
+  ui.setTime(day(1))
+  await ui.send('weight:starter')
+  await ui.send('weight:pick-a')
+  await ui.send('weight:rangeQuiz-0.5')
+  async function reply(app,i,correct) {
+    const q=db.weights.at(-1).questions[i]
+    const {expected}=app.range.record(app.range.make(q,q),'a')
+    await app.send('weight:q-'+i+'-'+(correct?expected:expected==='a'?'b':'a'))
+  }
+  for(let i=0;i<4;i++) await reply(ui,i,false)
+  ui.setTime(day(2))
+  await reply(ui,4,false)
+  assert.match(ui.round(),/2026-07-03 起/)
+  await ui.send('weight:repeatQuiz')
+  for(let i=0;i<5;i++) await reply(ui,i,true)
+  assert.doesNotMatch(ui.round(),/異日對照/)
+  assert.equal(ui.weight.rangePlan(db.weights).checks.due.length,0)
+  ui.setTime(day(3,0))
+  await ui.send('weight:ranges')
+  assert.match(ui.round(),/weight:recheck-0.5/)
+  await ui.send('weight:recheck-0.5')
+  const session=db.weights.at(-1)
+  assert.equal(session.started,'2026-07-03')
+  const ids=db.weights.slice(0,-1).concat(session.questions).map(r=>[...r.hole].sort()+'-'+[...r.board].sort())
+  assert.equal(new Set(ids).size,16)
+  await reply(ui,0,true)
+  const transfer=await ui.download('weight:transfer')
+  const freshDB=drillDB(), next=app(new Map(),freshDB)
+  next.setTime(day(4))
+  const preview=await next.weight.inspect(transfer)
+  assert.equal(preview.issue,'')
+  await next.weight.commit(preview)
+  await next.send('weight:rangeQuiz-0.5')
+  assert.match(next.round(),/範圍盲測 · 2 \/ 5/)
+  for(let i=1;i<5;i++) await next.send('weight:q-'+i+'-a')
+  assert.match(next.round(),/首測 · 2026-07-01<\/span><strong>0 \/ 5/)
+  assert.match(next.round(),/複測 · 2026-07-03<\/span><strong>\d \/ 5/)
+  assert.match(next.round(),/不能據此認定進步/)
+  const plan=next.weight.rangePlan(freshDB.weights)
+  assert.equal(plan.checks.waiting.length,0)
+  assert.equal(plan.checks.pairs.length,1)
+  const rows=structuredClone(freshDB.weights)
+  rows.at(-1).board=rows[1].board
+  rows.at(-1).hole=rows[1].hole
+  assert.equal(next.weight.rangePlan(rows).checks.pairs.length,0)
+  assert.equal(next.weight.rangePlan(freshDB.weights.slice(0,-1)).checks.pairs.length,0)
 })

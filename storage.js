@@ -359,11 +359,28 @@ async function queryArchive(criteria = {}, offset = 0, serialize, analyze = fals
     const result = { total: 0, rows: [], stats, ids: [], previous: null }
     const groups = blind && (criteria.routes || criteria.line) ? new Map() : null
     if (groups) result.routes = []
-    function includeRiver(hand) {
+    // Only retain keys during the scan. Read the winning route's five hands
+    // in this same readonly transaction, so another tab cannot shift the set.
+    const unique = criteria.popular && groups ? new Set() : null
+    function finishRoutes() {
+      if (!unique || !result.routes.length) return
+      const routes = result.routes.sort((a,b)=>b.n-a.n)
+      const route = routes[0], ids = route.sample
+      const rows = []
+      result.practice = {route, ids, rows, total:unique.size, ties:routes.filter(r=>r.n===route.n).length}
+      ids.forEach((id,i)=>{
+        const read = store.get(id)
+        read.onsuccess = ()=>{
+          if (!read.result) return reject(Error('Missing replay'))
+          rows[i] = read.result.hand
+        }
+      })
+    }
+    function includeRiver(hand,id) {
       const index = riverIndex(hand)
       if (index<0 || !groups) return index>=0
       const route = riverLine(hand,index)
-      if (!route) return !criteria.line
+      if (!route) return !unique && !criteria.line
       const {key,line,hero,opponent,action} = route
       if (criteria.line && key!==criteria.line) return false
       if (!groups.has(key)) {
@@ -372,6 +389,13 @@ async function queryArchive(criteria = {}, offset = 0, serialize, analyze = fals
         result.routes.push(entry)
       }
       const group = groups.get(key)
+      if (unique) {
+        const board = JSON.stringify([key,[...hand.p[0].hole].sort(),[...hand.board].sort()])
+        if (unique.has(board)) return false
+        unique.add(board)
+        group.sample ??= []
+        if (group.sample.length<5) group.sample.push(id)
+      }
       group.n++
       group[action===0?'fold':action===2?'call':'raise']++
       return true
@@ -389,8 +413,8 @@ async function queryArchive(criteria = {}, offset = 0, serialize, analyze = fals
     let skip = fast ? offset : 0
     request.onsuccess = () => {
       const cursor = request.result
-      if (!cursor) return
       try {
+        if (!cursor) return finishRoutes()
         if (skip) {
           const distance = skip
           skip = 0
@@ -404,7 +428,7 @@ async function queryArchive(criteria = {}, offset = 0, serialize, analyze = fals
         const row = cursor.value
         const { id, hand } = row
         // Index ties follow the compound primary key, newest completion first.
-        if (from && id[0] < start) return
+        if (from && id[0] < start) return finishRoutes()
         if (fast) {
           result.rows.push(hand)
           if (result.rows.length === archiveSize) return
@@ -413,7 +437,7 @@ async function queryArchive(criteria = {}, offset = 0, serialize, analyze = fals
           (depth == null || hand.depth === depth) &&
           (!(from || to) || (Number.isFinite(hand.completedAt) &&
             hand.completedAt >= start && hand.completedAt < end)) &&
-          (!blind || includeRiver(hand)) &&
+          (!blind || includeRiver(hand,id)) &&
           ((street == null && !stats) || archiveDecisions(hand, street, stats?.[row.position]))
         ) {
           if (blind && !serialize) {

@@ -202,15 +202,33 @@ const Academy = (() => {
       <p>假設前兩名分得 65、35 點，其餘 0 點。第一個籌碼是你。用冠軍率和亞軍率分別乘上點數，再相加。</p>
       ${line('手前',before)}${line('手後',after)}
       <p>ICM 假設打牌能力相同。冠軍率＝你的籌碼 ÷ 總籌碼。亞軍率要把每位對手的冠軍率乘上移除該對手後你的籌碼占比，再加總。同手出局先比手前籌碼，同碼平分該名次點數。</p>
-      <small>six-1 · 機率顯示至小數四位，點數以未四捨五入的機率計算。只比較手前與結算，無法據此評判動作或推論進步。</small></details>`
+      <small>${race.model} · 機率顯示至小數四位，點數以未四捨五入的機率計算。只比較手前與結算，無法據此評判動作或推論進步。</small></details>`
+  }
+  function sixOptions() {
+    return `<div class="sixSetup">
+      <label>盲注從 0.5 / 1 開始<select id="sixEvery">
+        <option value="0">固定盲注</option><option value="6">每 6 手加倍</option><option value="12">每 12 手加倍</option>
+      </select></label>
+      <label>每人每手前注<select id="sixAnte">
+        <option value="0">無前注</option><option value="0.5">固定 0.5 起始 BB</option>
+      </select></label></div>
+      <p>最高 16 / 32。先付前注，再付盲注。所有金額均以起始大盲為單位。</p>
+      <div class="sixActions">${[20,50,100].map(n=>btn('six:start-'+n,n+' BB','primary')).join('')}</div>`
+  }
+  function sixBanner(t) {
+    if (!t.level) return ''
+    const {small,big,next,ante} = t.level
+    const info = next ? '第 '+next+' 手升至 '+big+' / '+(big*2) : t.settings.every ? '已達最高級' : '固定盲注'
+    return `<div class="sixLevel">盲注 ${small} / ${big} · 前注 ${ante} · ${info}<br>
+      剩 ${+(t.p[0].stack/big).toFixed(2)} 個當前大盲 · 牌桌金額用起始 BB</div>`
   }
   function raceView(note='',past=null) {
     const title = past ? '賽內回看' : '六人單桌賽'
     const warning = note || raceSlot.warning
     const notice = warning ? '<p role="alert">'+esc(warning)+'</p>' : ''
     if (!table) return show(title,notice+`
-      <p>選擇每人起始籌碼。固定盲注 0.5 / 1 BB，無前注，每次決策自動存入本機，可隨時關閉續打。</p>
-      <div class="sixActions">${[20,50,100].map(n=>btn('six:start-'+n,n+' BB','primary')).join('')}</div>
+      <p>選擇每人起始籌碼。每次決策自動存入本機，可隨時關閉續打。</p>
+      ${sixOptions()}
       <p>模擬練習至你出局或奪冠。無獎金，GTO 未評分。</p>`)
     const t = past || table, hero = t.p[0], count = t.p.filter(p=>p.stack).length
     const last = t.done && (!hero.stack || count===1)
@@ -239,6 +257,7 @@ const Academy = (() => {
     show(title,`<section class="sixGame">
       ${notice}
       <div class="sixHead">第 ${t.num} 手 · ${streets[t.street]} · ${t.done?count:t.p.filter(p=>p.initial).length} 人 · ${hero.role}</div>
+      ${sixBanner(t)}
       <div class="sixFelt"><b>底池 ${pot(t)} BB</b>
         <div>${cards(t.board)}${card().repeat(5-t.board.length)}</div>
         <div>${cards(hero.hole)}</div>你 · ${hero.stack} BB</div>
@@ -255,7 +274,7 @@ const Academy = (() => {
       </div>
       ${btn('close','暫停並離開','secondary wide')}
       ${btn('six:export','匯出本賽牌譜 · '+table.num+' 手','secondary wide')}
-      <small>已存本機 · 固定盲注 0.5 / 1 BB。模擬對手，無獎金。GTO 未評分。匯出只含自己的底牌、已發公牌與公開紀錄。</small></section>`)
+      <small>已存本機 · ${t.level ? '金額以起始 BB 計。' : '固定盲注 0.5 / 1 BB。'}模擬對手，無獎金。GTO 未評分。匯出只含自己的底牌、已發公牌與公開紀錄。</small></section>`)
   }
   function raceCommand(arg) {
     if (arg==='open') {
@@ -270,15 +289,17 @@ const Academy = (() => {
       const rows = []
       sixRestore(race,t=>rows.push(JSON.stringify({
         hand:t.num,button:t.btn,small:t.sb,big:t.bb,stacks:t.p.map(p=>p.initial),
+        ...(t.level && {level:t.level,antes:t.p.map(p=>p.ante),blinds:t.p.map(p=>
+          Math.min(p.initial-p.ante,p.id===t.bb?t.level.big:p.id===t.sb?t.level.small:0))}),
         hole:t.p[0].hole,board:t.board,actions:t.log,done:t.done,
         ...(t.done ? {pots:t.pots,balances:t.p.map(p=>p.stack)} : {}),status:'unscored',
       })))
-      return downloadHands('riverlab-six.json',rows,{model:race.model,depth:race.depth,unit:'BB',hero:0})
+      return downloadHands('riverlab-six.json',rows,{model:race.model,depth:race.depth,unit:race.settings?'opening BB':'BB',hero:0,settings:race.settings})
     }
     const finished = table?.done && (!table.p[0].stack || table.p.filter(p=>p.stack).length===1)
     if (arg==='new' && finished) return show('另開新賽',`<p>選擇起始籌碼會取代本賽紀錄。可先匯出留存。</p>
       ${btn('six:export','先匯出本賽','secondary wide')}
-      <div class="sixActions">${[20,50,100].map(n=>btn('six:start-'+n,n+' BB','primary')).join('')}</div>
+      ${sixOptions()}
       ${btn('six:open','取消','secondary wide')}`)
     const [move,n] = arg.split('-'), amount = Number(n)
     if (move==='view' && Number.isInteger(amount) && amount>=1 && amount<table?.num)
@@ -291,8 +312,10 @@ const Academy = (() => {
     let data = race, t
     if (move==='start' && [20,50,100].includes(amount) && (!table || finished)) {
       const seed = Math.floor(Math.random()*2**32)
+      const every=Number($('#sixEvery')?.value||0), ante=Number($('#sixAnte')?.value||0)
       data = {seed,model:'six-1',depth:amount,hands:[]}
-      t = sixHand(seed,1,Array(6).fill(amount),5)
+      if (every || ante) Object.assign(data,{model:'six-2',settings:{every,ante}})
+      t = sixHand(seed,1,Array(6).fill(amount),5,undefined,data.settings)
     } else if (move==='next' && table?.done && !finished) {
       t = sixNext(table)
     } else if (table && !table.done && table.turn===0 && ['fold','call','raise'].includes(move)) {
