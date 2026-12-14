@@ -127,6 +127,9 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
     },
     mixStatus:()=>select('#mixPlan').textContent,
     mixScan:vm.runInContext("MixCoach.scan",context),
+    value:id=>select('#'+id).value,
+    input:target=>listeners.get('input')({target}),
+    statusText:id=>select('#'+id).textContent,
     field:(id,value)=>{select('#'+id).value=value},
     result:id=>select('#'+id).innerHTML,
     priceValue: v=>{select('#priceValue').value=v},
@@ -702,9 +705,10 @@ function drillDB(abort = false) {
     : a === b ? 0 : a < b ? -1 : 1
   let failPut = false
   const imports = [], weights = [], extras=[], prices=[], mixQuiz=[]
-  const journals = { 'riverlab-mix-quiz':mixQuiz, 'riverlab-route-practice':extras, 'riverlab-prices':prices, 'riverlab-weight': weights, 'riverlab-imports': imports, 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops, 'riverlab-blind': blind }
+  const presets=[],counter=[]
+  const journals = { 'riverlab-river-presets':presets, 'riverlab-river-counter':counter, 'riverlab-mix-quiz':mixQuiz, 'riverlab-route-practice':extras, 'riverlab-prices':prices, 'riverlab-weight': weights, 'riverlab-imports': imports, 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops, 'riverlab-blind': blind }
   return {
-    entries: river, mixQuiz, pushes, turns, flops, blind, imports, weights, extras, prices, replays: general.replays,
+    entries: river, presets, counter, mixQuiz, pushes, turns, flops, blind, imports, weights, extras, prices, replays: general.replays,
     failImport(value) { failPut = value },
     setAbort(value) { abort = value },
     open(name, version) {
@@ -2550,9 +2554,9 @@ test('coach: direction-specific reminders require missed EV in two distinct blin
   assert.match(next.html(), /先排除對手不會全下的牌/)
 })
 
-function headsUpRiver() {
+function headsUpRiver(cards='Ts Th 2h 4d 6c 8s 9d') {
   const { deal, act } = require('../engine')
-  const t = deal(4, 42, 100, 0, 'Ts Th 2h 4d 6c 8s 9d'.split(' '))
+  const t = deal(4, 42, 100, 0, cards.split(' '))
   for (const a of ['fold','fold','fold','call','fold','call','call','call','call','call'])
     act(t, a)
   act(t, 'raise', 2)
@@ -5502,4 +5506,86 @@ test('custom river lesson is blind until answer, rejects invalid weights and ign
   await ui.send('customRiver:calc')
   assert.doesNotMatch(ui.result('customResult'),/B · 跟注/)
   assert.equal(db.blind.length,0)
+})
+
+test('river presets keep only named ranges, reject stale deletes and recheck blockers on each hand',async()=>{
+  const db=drillDB()
+  async function open(t) {
+    const ui=app(new Map(),db)
+    ui.inspect(t)
+    await ui.send('workshop:11-0-call')
+    ui.input({id:'presetName',matches:s=>s==='.weightLab input'})
+    ui.field('presetName','<b>一組</b>')
+    ui.field('customA','AA')
+    ui.field('customB','KK AKs:25')
+    return ui
+  }
+  const ui=await open(headsUpRiver())
+  await ui.send('preset:save')
+  assert.deepEqual(db.presets,[{model:'river-custom-1',name:'<b>一組</b>',a:'AA',b:'KK AKs:25'}])
+  assert.match(ui.result('presetList'),/&lt;b&gt;一組/)
+  ui.field('customA','QQ')
+  await ui.send('preset:save')
+  assert.match(ui.statusText('presetStatus'),/同名/)
+  await ui.send('preset:load-0')
+  assert.equal(ui.value('customA'),'AA')
+  const blocked=await open(headsUpRiver('As Ah 2h 4d 6c 8s Ad'))
+  await blocked.send('preset:list')
+  blocked.field('customA','QQ')
+  await blocked.send('preset:load-0')
+  assert.match(blocked.statusText('presetStatus'),/沒有正權重/)
+  assert.equal(blocked.value('customA'),'QQ')
+  db.failImport(true)
+  blocked.field('presetName','未存')
+  await blocked.send('preset:save')
+  assert.match(blocked.statusText('presetStatus'),/原設定保留/)
+  db.failImport(false)
+  await ui.send('preset:remove-0')
+  assert.equal(db.presets.length,1)
+  await blocked.send('preset:remove-0')
+  await blocked.send('preset:confirm-0')
+  assert.equal(db.presets.length,0)
+  await blocked.send('preset:save')
+  await ui.send('preset:confirm-0')
+  assert.equal(db.presets[0].name,'未存')
+  assert.equal(db.presets.length,1)
+})
+
+test('single-class river predictions are concealed, local, atomic and distinct from normal practice',async()=>{
+  const db=drillDB(),t=headsUpRiver()
+  async function open() {
+    const ui=app(new Map(),db)
+    ui.inspect(t)
+    await ui.send('workshop:11-0-call')
+    ui.field('customA','AA')
+    await ui.send('counter:start')
+    return ui
+  }
+  const ui=await open()
+  assert.match(ui.result('customResult'),/AKo　0 → 100/)
+  assert.doesNotMatch(ui.result('customResult'),/翻轉|跟注 EV|組數/)
+  db.failImport(true)
+  await ui.send('counter:0')
+  assert.match(ui.statusText('counterError'),/作答未存/)
+  assert.equal(db.counter.length,0)
+  db.failImport(false)
+  await Promise.all([ui.send('counter:0'),ui.send('counter:2')])
+  assert.match(ui.result('customResult'),/同題首答 0 \/ 1 · 重試 0 \/ 0/)
+  assert.match(ui.result('customResult'),/跟棄選擇翻轉/)
+  assert.equal(db.counter.length,1)
+  assert.deepEqual(Object.keys(db.counter[0].spot).sort(),['before','board','call','hole'])
+  assert.equal(db.counter[0].status,'unscored')
+  await ui.send('counter:retry')
+  assert.doesNotMatch(ui.result('customResult'),/翻轉|再想一次/)
+  await ui.send('counter:2')
+  assert.match(ui.result('customResult'),/首答 0 \/ 1 · 重試 1 \/ 1/)
+  await ui.send('counter:next')
+  await ui.send('counter:0')
+  assert.match(ui.result('customResult'),/判斷吻合/)
+  assert.match(ui.result('customResult'),/首答 1 \/ 1 · 重試 0 \/ 0/)
+  const other=await open()
+  await other.send('counter:2')
+  assert.match(other.result('customResult'),/首答 0 \/ 1 · 重試 2 \/ 2/)
+  assert.equal(db.blind.length,0)
+  assert.equal(db.counter.length,4)
 })

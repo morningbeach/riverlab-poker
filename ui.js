@@ -788,7 +788,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -1496,24 +1496,192 @@ function updateRangeCompare(select) {
   lab.querySelector('.rangeResult').innerHTML =
     rangeResult(Study.compareRiver(JSON.parse(lab.dataset.spot),weights('A'),weights('B'),evaluate))
 }
+// A saved assumption contains no hand or result. Validate both sides again
+// on the next board before replacing either text area.
+const RiverPresets = (() => {
+  const db='riverlab-river-presets'
+  let list=[],confirming=null
+  function validate(row) {
+    if (row?.model!=='river-custom-1' || typeof row.name!=='string' ||
+        !row.name.trim() || row.name.length>36 || typeof row.b!=='string') throw Error('無法辨識這組設定。')
+    Study.customRiver(customSpot,row.a,evaluate)
+    if (row.b) Study.customRiver(customSpot,row.b,evaluate)
+  }
+  function render(out,rows) {
+    list=rows
+    confirming=null
+    out.innerHTML=rows.length?rows.map((r,i)=>{
+      return `<details><summary>${esc(r?.name||'未命名')}</summary>
+        <p>A　${esc(r?.a||'—')}<br>B　${esc(r?.b||'—')}</p>
+        <div class="coachActions">${btn('preset:load-'+i,'載入','secondary')}${btn('preset:remove-'+i,'刪除','secondary')}</div></details>`
+    }).join(''):'尚未保存範圍。'
+  }
+  async function command(arg) {
+    const out=$('#presetList'),status=$('#presetStatus'),spot=customSpot
+    if (!out || !status || !spot || !modal.open) return
+    const active=()=>spot===customSpot && out===$('#presetList') && modal.open
+    const [op,i]=arg.split('-'),selected=list[i]
+    const a=$('#customA'),b=$('#customB'),name=$('#presetName')
+    status.textContent=''
+    try {
+      if (op==='load') {
+        validate(selected)
+        a.value=selected.a
+        b.value=selected.b
+        name.value=selected.name
+        clearCustomResult()
+        status.textContent='已載入並重新檢查阻擋牌。請先預測或核對算式。'
+        return
+      }
+      if (op==='remove' && selected) {
+        confirming=selected
+        status.innerHTML=`刪除「${esc(selected.name)}」？ ${btn('preset:confirm-'+i,'確認刪除','secondary')} ${btn('preset:list','取消','secondary')}`
+        return
+      }
+      let message=''
+      if (op==='save') {
+        const row={model:'river-custom-1',name:name.value.trim(),a:a.value.trim(),b:b.value.trim()}
+        if (!row.name || row.name.length>36) throw Error('請輸入 1 至 36 字的名稱。')
+        validate(row)
+        await answerJournal(db)
+        let duplicate=false
+        try {
+          await changeAnswers(db,(rows,keys,store)=>{
+            if (rows.some(x=>x?.name===row.name)) {duplicate=true;throw Error()}
+            store.add(row)
+          })
+        } catch {throw Error(duplicate?'已有同名設定，請另取名稱。':'儲存失敗，原設定保留。')}
+        message='已儲存範圍。'
+      } else if (op==='confirm' && selected && selected===confirming) {
+        confirming=null
+        await changeAnswers(db,(rows,keys,store)=>{
+          const index=rows.findIndex(x=>JSON.stringify(x)===JSON.stringify(selected))
+          if (index<0) throw Error()
+          store.delete(keys[index])
+        })
+        message='已刪除設定，輸入內容仍保留。'
+      }
+      const rows=await answerJournal(db)
+      if (active()) {render(out,rows);status.textContent=message}
+    } catch(e) {
+      if (active()) status.textContent=e.message && /[一-龥]/.test(e.message)?e.message:'無法讀寫，請重新查看本機設定。'
+    }
+  }
+  return {command}
+})()
+// The question freezes A and the public decision state. Editing a preset
+// cannot silently change a submitted answer or the denominator of a retry.
+const RiverCounter=(()=>{
+  const db='riverlab-river-counter',labels=['棄牌','等值','跟注']
+  let quiz
+  function reset() { quiz=null }
+  function ask(q) {
+    quiz=q
+    const {spot,changes,index}=q
+    const {a,k,from,to}=changes[index]
+    $('#customResult').innerHTML=`<section class="riverGuess">
+      <b>只改一類 · ${k}　${from} → ${to}</b>
+      <p>以 A 為起點。假設 B 只改這個權重，其他牌不變。底池 ${spot.before} BB，跟注 ${spot.call} BB。你選哪個？</p>
+      <details><summary>核對起點 A</summary>${esc(a)}</details>
+      <div class="coachActions">${labels.map((x,i)=>btn('counter:'+i,x,'secondary')).join('')}</div>
+      <small>提交後在本機記錄自己的牌、公牌、金額、範圍與答案，不含對手暗牌。只驗算假設，GTO 未評分。</small>
+      <div id="counterError" role="status"></div></section>`
+    $('#customResult').scrollIntoView?.({block:'start'})
+  }
+  async function command(arg) {
+    const out=$('#customResult'),input=$('#customA')
+    if (!customSpot || !out || !input || !modal.open) return
+    if (arg==='start') {
+      reset()
+      try {
+        const changes=Study.riverChanges(customSpot,input.value,evaluate)
+        input.oninput=$('#customB').oninput=()=>{reset();out.textContent='已修改範圍，請重新出題。'}
+        ask({spot:customSpot,changes,index:0})
+      } catch(e) {out.textContent=e.message}
+      return
+    }
+    const q=quiz
+    if (!q || q.spot!==customSpot || q.busy) return
+    const {spot,changes,index}=q
+    if (q.done) {
+      if (arg==='retry'||arg==='next') ask({spot,changes,index:arg==='next'?(index+1)%changes.length:index})
+      return
+    }
+    if (!/^[012]$/.test(arg)) return
+    q.busy=true
+    const {a,b,k,from,to}=changes[index]
+    const left=Study.customRiver(spot,a,evaluate),right=Study.customRiver(spot,b,evaluate)
+    const correct=1+Math.sign(right.ev)
+    const model='river-custom-1'
+    const id=JSON.stringify([model,[...spot.hole].sort(),spot.board,spot.before,spot.call,a,b])
+    const row={model,id,spot,a,b,k,from,to,at:Date.now(),choice:+arg,correct,status:'unscored'}
+    let first,retries
+    try {
+      await answerJournal(db)
+      await changeAnswers(db,(rows,keys,store)=>{
+        const prior=rows.filter(r=>r?.id===id)
+        row.retry=prior.length>0
+        store.add(row)
+        first=prior[0]||row
+        retries=prior.concat(row).slice(1)
+      })
+    } catch {
+      q.busy=false
+      if (q===quiz && out===$('#customResult')) $('#counterError').textContent='作答未存，請檢查儲存空間再試。'
+      return
+    }
+    if (quiz!==q || out!==$('#customResult') || !modal.open) return
+    q.done=true
+    q.busy=false
+    const missed=+arg!==correct
+    out.innerHTML=`<b>${missed?'再想一次':'判斷吻合'} · 你選${labels[+arg]}，B 為${labels[correct]}</b>
+      <p>${k}　${from} → ${to}。本題選擇${index?'接近跟棄門檻的變化':'讓跟注 EV 變動最大的調整'}，候選權重為 0、25、50、100。</p>
+      <p>同題首答 ${Number(first.choice===correct)} / 1 · 重試 ${retries.filter(x=>x.choice===correct).length} / ${retries.length}。同手重練不增加牌局樣本。</p>
+      <div class="coachActions">${btn('counter:retry','重試這題','secondary')}${changes.length>1?btn('counter:next','換個權重','secondary'):''}</div>
+      ${customProof(spot,left,right,'calc')}`
+    out.scrollIntoView?.({block:'start'})
+  }
+  return {command,reset}
+})()
+function clearCustomResult() {
+  RiverCounter.reset()
+  $('#customResult').innerHTML=''
+}
 let customSpot
 function customLesson({hole,board,before,call}) {
+  RiverCounter.reset()
   customSpot={hole:[...hole],board:[...board],before,call}
   return `<details class="weightLab customLesson"><summary>自訂河牌範圍 · 哪組更值得跟？</summary>
     <p>只用這手的底牌、公牌和金額。先假設對手用哪些牌下注。每個花色組合可給 0 至 100 的相對權重，省略為 100。0 不計入，總和不用等於 100。</p>
     <label>範圍 A<textarea id="customA" rows="2" spellcheck="false" maxlength="3000">AA KK QQ</textarea></label>
     <label>範圍 B（選填）<textarea id="customB" rows="2" spellcheck="false" maxlength="3000">AA KK QQ AKs AKo:50</textarea></label>
     <small>例如 AKo:50，每個非同花 AK 組合的比重是 AA 的一半（AA 為 100 時）。預填是算術範例，不引用翻前表。</small>
+    <details class="presets"><summary>保存或載入範圍</summary>
+      <label>設定名稱<input id="presetName" maxlength="36" autocomplete="off" placeholder="例　價值牌與錯過的聽牌"></label>
+      <small>只在本機存名稱和 A、B 範圍，不含手牌。載入會替換這兩個輸入欄。</small>
+      <div class="coachActions">${btn('preset:save','另存設定','secondary')}${btn('preset:list','查看已存','secondary')}</div>
+      <div id="presetStatus" role="status"></div><div id="presetList"></div>
+    </details>
     <div class="coachActions">${['A 較高','相同','B 較高'].map((name,i)=>btn('customRiver:'+i,name,'secondary')).join('')}</div>
     ${btn('customRiver:calc','直接核對算式','secondary wide')}
+    ${btn('counter:start','從 A 盲測跟棄 · 只改一類','primary wide')}
     <div id="customResult" aria-live="polite"></div>
-    <small>river-custom-1 · 單挑可完整跟注，無抽水、不考慮加注。逐組列舉，按未取整數值比較。只試算，不存檔，GTO 未評分。</small></details>`
+    <small>river-custom-1 · 單挑可完整跟注，無抽水、不考慮加注。逐組列舉，按未取整數值比較。直接試算不存檔，盲測另記作答。GTO 未評分。</small></details>`
 }
 function runCustomRiver(choice) {
   const out=$('#customResult'),a=$('#customA'),b=$('#customB')
   if (!out||!a||!b||!customSpot||!modal.open) return
   a.oninput=b.oninput=()=>{out.textContent='已修改範圍，請重新核對。'}
-  const {before,call}=customSpot
+  RiverCounter.reset()
+  try {
+    const left=Study.customRiver(customSpot,a.value,evaluate)
+    const right=b.value.trim()?Study.customRiver(customSpot,b.value,evaluate):null
+    if (!right && choice!=='calc') return out.textContent='請填入 B 再預測，或直接核對 A。'
+    out.innerHTML=customProof(customSpot,left,right,choice)
+    out.scrollIntoView?.({block:'start'})
+  } catch (error) {out.textContent=error.message}
+}
+function customProof({before,call},left,right,choice) {
   const fmt=x=>Math.abs(x)>0 && Math.abs(x)<0.0005?x.toPrecision(3):String(+x.toFixed(3))
   const units=n=>fmt(n/100)
   const describe=(name,r)=>`<section><b>${name} · 跟注 EV ${fmt(r.ev)} BB · ${r.ev>0?'跟注較高':r.ev<0?'棄牌較高':'跟棄等值'}</b>
@@ -1524,21 +1692,17 @@ function runCustomRiver(choice) {
       <small>各類貢獻 ＝ 該類加權組數占比 × 該類跟注 EV。加總為整體跟注 EV。勝平負列原始合法組數。</small>
       ${r.classes.map(x=>`<p>${x.k} · 權重 ${x.weight} · ${x.initial} → ${x.n} 組<br>贏 ${x.win}、平 ${x.tie}、輸 ${x.loss} · 貢獻 ${fmt(x.contribution)} BB</p>`).join('')}</details>
     </section>`
-  try {
-    const left=Study.customRiver(customSpot,a.value,evaluate)
-    const right=b.value.trim()?Study.customRiver(customSpot,b.value,evaluate):null
-    let feedback=''
-    if (right) {
-      const result=1+Math.sign(right.ev-left.ev)
-      const differences=new Map(left.classes.map(x=>[x.k,-x.contribution]))
-      for (const x of right.classes) differences.set(x.k,(differences.get(x.k)||0)+x.contribution)
-      const [k,d]=[...differences].sort((x,y)=>Math.abs(y[1])-Math.abs(x[1]))[0]
-      feedback=`<b>${choice==='calc'?'':+choice===result?'預測吻合 · ':'再核對 · '}${['A 較高','相同','B 較高'][result]}</b>
-        <p>B − A ≈ ${fmt(right.ev-left.ev)} BB。${d?'貢獻變化最大的是 '+k+'（'+fmt(d)+' BB）。':'各類貢獻相同。'}${left.ev*right.ev<0?'換範圍後跟棄選擇翻轉。':''}</p>`
-    } else if (choice!=='calc') return out.textContent='請填入 B 再預測，或直接核對 A。'
-    out.innerHTML=feedback+'<p>棄牌 EV ＝ 0。打平門檻 '+call+' ÷ '+(before+call)+' ≈ '+fmt(100*call/(before+call))+'%。</p>'+
-      describe('A',left)+(right?describe('B',right):'')
-  } catch (error) {out.textContent=error.message}
+  let feedback=''
+  if (right) {
+    const result=1+Math.sign(right.ev-left.ev)
+    const differences=new Map(left.classes.map(x=>[x.k,-x.contribution]))
+    for (const x of right.classes) differences.set(x.k,(differences.get(x.k)||0)+x.contribution)
+    const [k,d]=[...differences].sort((x,y)=>Math.abs(y[1])-Math.abs(x[1]))[0]
+    feedback=`<b>${choice==='calc'?'':+choice===result?'預測吻合 · ':'再核對 · '}${['A 較高','相同','B 較高'][result]}</b>
+      <p>B − A ≈ ${fmt(right.ev-left.ev)} BB。${d?'貢獻變化最大的是 '+k+'（'+fmt(d)+' BB）。':'各類貢獻相同。'}${left.ev*right.ev<0?'換範圍後跟棄選擇翻轉。':''}</p>`
+  }
+  return feedback+'<p>棄牌 EV ＝ 0。打平門檻 '+call+' ÷ '+(before+call)+' ≈ '+fmt(100*call/(before+call))+'%。</p>'+
+    describe('A',left)+(right?describe('B',right):'')
 }
 function weightLab({ hole, board, before, call, hero, index }, range, tableNo) {
   WeightLesson.prepare({ hole, board, before, call }, { tableNo, heroPos:hero, decision:index+1 })
@@ -1723,6 +1887,8 @@ async function dispatch(cmd, element) {
   let [key, arg] = cmd.split(':'),
     i = Number(arg),
     t = current()
+  if (key === 'counter') return RiverCounter.command(arg)
+  if (key === 'preset') return RiverPresets.command(arg)
   if (key === 'customRiver') return runCustomRiver(arg)
   if (key === 'mixCoach') return MixCoach.command(arg)
   if (key === 'practice') return PracticeBackup.command(arg)
@@ -2081,7 +2247,7 @@ function setRaise(n, replace = true, el) {
 }
 window.addEventListener('focus', refreshBlindHome)
 document.addEventListener('input', (e) => {
-  if (e.target.matches?.('.weightLab input')) {
+  if (e.target.matches?.('.weightLab input[type=range][data-weights]')) {
     const slider = e.target
     slider.setAttribute('aria-valuetext', +slider.value / 100 + ' 倍')
     slider.closest('.weightLab').querySelector('[aria-live]').innerHTML =

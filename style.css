@@ -3327,6 +3327,11 @@ nav button[data-do='nav:drill']:not(.selected) {
   padding:10px; margin:6px 0; border-radius:8px; resize:vertical;
 }
 .customLesson .coachActions { margin:12px 0; }
-#customResult:not(:empty) { display:grid; gap:10px; margin:14px 0; overflow-wrap:anywhere; }
+#customResult:not(:empty) { scroll-margin-top:84px; display:grid; gap:10px; margin:14px 0; overflow-wrap:anywhere; }
 .mixBackup label { display:block; }
 .mixBackup input { display:block; width:100%; margin-top:8px; }
+
+.customLesson .presets { padding:6px 10px; border:1px solid var(--edge); border-radius:10px; overflow-wrap:anywhere; }
+.customLesson .presets input { display:block; width:100%; min-width:0; box-sizing:border-box; font-size:16px; margin:6px 0; }
+.customLesson .presets summary { cursor:pointer; padding:8px 0; }
+#presetStatus:not(:empty) { margin:8px 0; color:var(--gold); }

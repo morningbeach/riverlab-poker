@@ -289,6 +289,36 @@ const Study = (() => {
     return {raw,n:legal.n,wins,ties,losses,mass,classes,
       equity:(2*wins+ties)/(2*mass),ev:((2*wins+ties)*total-2*mass*call)/(2*mass)}
   }
+  // Change one class at a time. Evaluate all 990 holdings just once, then
+  // adjust the integer equity numerator and denominator for each candidate.
+  function riverChanges(spot,text,score) {
+    const base=customRiver(spot,text,score)
+    const weights=new Map(base.classes.map(x=>[x.k,x.weight]))
+    const render=map=>grid.filter(k=>map.get(k)).map(k=>k+':'+map.get(k)).join(' ')
+    const a=render(weights)
+    const {hole,board,before,call}=spot
+    const variants=[]
+    const numerator=base.classes.reduce((s,x)=>s+x.edge,0)
+    for (const {k,win,tie,loss} of river(hole,board,grid,score).groups) {
+      const from=weights.get(k)||0,n=win+tie+loss
+      for (const to of [0,25,50,100]) {
+        if (to===from) continue
+        const mass=base.mass+n*(to-from)
+        if (!mass) continue
+        const edge=numerator+(to-from)*((2*win+tie)*(before+call)-2*n*call)
+        const ev=edge/(2*mass)
+        if (ev!==base.ev) variants.push({k,from,to,ev})
+      }
+    }
+    if (!variants.length) throw Error('這個牌面調整權重不改變跟注 EV。請換一手。')
+    const swing=variants.sort((x,y)=>Math.abs(y.ev-base.ev)-Math.abs(x.ev-base.ev))[0]
+    const near=variants.filter(x=>x.k!==swing.k || x.to!==swing.to)
+      .sort((x,y)=>Math.abs(x.ev)-Math.abs(y.ev))[0]
+    return [swing,near].filter(Boolean).map(({k,from,to})=>{
+      const b=render(new Map(weights).set(k,to))
+      return {a,b,k,from,to}
+    })
+  }
   // river-compare-1. Each contribution uses the CHANGE in the normalized
   // share of a class times its call EV. Rescaling a whole range cancels out.
   const riverClasses = ['AA','KK','QQ','AKs','AKo']
@@ -482,7 +512,7 @@ const Study = (() => {
     grade,
     diagnose,
     river,
-    riverWeight, customRiver,
+    riverWeight, customRiver, riverChanges,
     compareRiver,
     icm,
     sixLesson,

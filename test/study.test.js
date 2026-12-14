@@ -298,3 +298,19 @@ test('custom river enumerates all legal combos, removes blocked and zero weights
   assert.equal(full.n,990)
   close(full.equity,S.river(spot.hole,spot.board,S.grid,E.evaluate).equity)
 })
+
+test('river changes modify exactly one weight, prefer an EV swing then a boundary and skip a locked split',()=>{
+  const spot={hole:['Ts','Th'],board:['2h','4d','6c','8s','9d'],before:4.5,call:2}
+  const variants=S.riverChanges(spot,'AA',E.evaluate)
+  assert.deepEqual(variants,S.riverChanges(spot,'QQ:0 AA:100',E.evaluate))
+  const ev=variants.map(x=>{
+    const weights=str=>new Map(str.split(' ').map(t=>t.split(':')))
+    const a=weights(x.a),b=weights(x.b)
+    assert.deepEqual(S.grid.filter(k=>a.get(k)!==b.get(k)),[x.k])
+    assert.equal(Number(b.get(x.k)||0),x.to)
+    return S.customRiver(spot,x.b,E.evaluate).ev
+  })
+  close(ev[0],12/18*6.5-2)
+  assert.ok(ev[1]<0 && Math.abs(ev[1])<0.1)
+  assert.throws(()=>S.riverChanges({...spot,board:['Ad','Kd','Qd','Jd','Td']},'AA',E.evaluate),/不改變/)
+})
