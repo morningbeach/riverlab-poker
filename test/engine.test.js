@@ -377,3 +377,49 @@ test('nine-seat side pot odd chip starts left of button even past seat six',()=>
   assert.deepEqual(t.pots.map(p=>p.winners),[[7,1,5],[7,5]])
   assert.deepEqual([t.p[7].win,t.p[1].win,t.p[5].win],[2,0.5,1])
 })
+
+test('500 seeds per final start: every hand conserves chips, payouts and ICM, including replay to the last seat',()=>{
+  const E=require('../engine'),S=require('../study')
+  for (const [model,stacks] of Object.entries(E.finalStarts)) {
+    const settings={every:6,ante:0}, total=stacks.reduce((a,b)=>a+b)
+    for(let seed=1;seed<=500;seed++) {
+      const data={model,depth:stacks[0],seed,settings,hands:[]}
+      let t=E.sixHand(seed,1,stacks,stacks.length-1,undefined,settings)
+      for(;;) {
+        assert.ok(t.num<120)
+        while (!t.done) {
+          const l=E.limits(t)
+          const move=t.num<=seed%12?'fold':l.raise?'raise':(seed+t.num+t.turn)%5===0?'fold':'call'
+          E.act(t,move,l.max)
+        }
+        data.hands.push(t.log.map(a=>[a.i,a.action,a.amount]))
+        assert.equal(t.p.reduce((n,p)=>n+p.stack,0),total)
+        if (t.p[0].initial) {
+          const lesson=S.sixLesson(t)
+          assert.ok(Number.isFinite(lesson.delta))
+          if(!t.p[0].stack || t.p[0].stack===total)
+            assert.equal(lesson.after.value,E.sixStandings(t).find(r=>!r.seat).points)
+        }
+        if (t.p.filter(p=>p.stack).length===1) break
+        t=E.sixNext(t)
+      }
+      const ranks=E.sixStandings(t)
+      assert.deepEqual(ranks,E.sixStandings(E.sixRestore(data)))
+      assert.equal(ranks.length,stacks.length)
+      assert.equal(ranks.filter(r=>r.place===1).length,1)
+      assert.ok(Math.abs(ranks.reduce((n,r)=>n+r.points,0)-100)<1e-9)
+    }
+  }
+})
+
+test('four-way bubble shares second and third when co-eliminated, keeps 20 for third after bubble',()=>{
+  const E=require('../engine'),S=require('../study')
+  const t={tournament:true,done:true,num:1,awards:[50,30,20],p:[12,12,20,6].map((initial,id)=>({initial,id,stack:id===2?50:0}))}
+  assert.deepEqual(E.sixStandings(t).map(x=>x.points),[50,25,25,0])
+  assert.equal(S.sixLesson(t).after.value,25)
+  const before=[{total:5,stack:5},{total:10,stack:0},{total:0,stack:10,fold:true},{total:0,stack:0,fold:true}]
+  const q=S.allInPrice(before,5,t.awards)
+  assert.equal(q.lose.points,20)
+  assert.ok(q.need>q.chips)
+  assert.throws(()=>E.sixRestore({model:'final-4',depth:99,seed:1,hands:[[]],settings:{every:6,ante:0}}))
+})

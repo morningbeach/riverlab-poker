@@ -415,9 +415,15 @@ function sixLevel(num,settings) {
   const big = 2**step
   return {big,small:big/2,ante,next:every && step<5 ? (step+1)*every+1 : null}
 }
+// Fixed stack distributions. The first seat is the player on the button.
+const finalStarts={
+  'final-4':[12,36,26,6],
+  'final-3':[20,20,20],
+  'final-2':[10,30],
+}
 function sixHand(seed,num,stacks,previousButton,previousBig,settings) {
   const occupied = stacks.filter(x=>x>0).length
-  if (![6,9].includes(stacks.length) || stacks.some(x=>x<0 || !Number.isSafeInteger(2*x)) || occupied<2)
+  if (![2,3,4,6,9].includes(stacks.length) || stacks.some(x=>x<0 || !Number.isSafeInteger(2*x)) || occupied<2)
     throw Error('Invalid stacks')
   function next(i) {
     do { i = (i+1)%stacks.length } while (!stacks[i])
@@ -438,6 +444,7 @@ function sixHand(seed,num,stacks,previousButton,previousBig,settings) {
       id,stack,initial:stack,hole:stack ? deck.splice(0,2) : [],fold:!stack,
       bet:0,total:0,at:null,action:'',role:'',
     }))}
+  if (stacks.length===4) t.awards=[50,30,20]
   if (settings) {
     t.settings = settings
     t.level = sixLevel(num,settings)
@@ -474,13 +481,13 @@ function sixStandings(t) {
   if (!t.done) return prior
   const live=t.p.filter(p=>p.stack>0)
   const out=t.p.filter(p=>p.initial && !p.stack).sort((a,b)=>b.initial-a.initial || a.id-b.id)
-  const results=[]
-  if (live.length===1) results.push({seat:live[0].id,hand:t.num,place:1,slot:1,tied:1,points:65})
+  const results=[], awards=t.awards||[65,35]
+  if (live.length===1) results.push({seat:live[0].id,hand:t.num,place:1,slot:1,tied:1,points:awards[0]})
   for (let i=0;i<out.length;) {
     let j=i+1
     while (j<out.length && out[j].initial===out[i].initial) j++
     const place=live.length+i+1, tied=j-i
-    const points=place===2 ? 35/tied : 0
+    const points=awards.slice(place-1,place-1+tied).reduce((n,x)=>n+x,0)/tied
     for (let k=i;k<j;k++)
       results.push({seat:out[k].id,hand:t.num,place,slot:live.length+k+1,tied,points})
     i=j
@@ -505,12 +512,15 @@ function sixBots(t) {
 // hole cards, winner names or positions as inputs.
 function sixRestore(data,visit,beforeHero) {
   const {model,seed,depth,hands} = data
-  const capacity=model==='nine-1'?9:6
-  if ((model==='six-2' || model==='nine-1' ? !data.settings : model!=='six-1' || data.settings!==undefined) || ![20,50,100].includes(depth) || seed!==(seed>>>0) ||
-      !Array.isArray(hands) || !hands.length) throw Error('Invalid competition')
+  const preset=typeof model==='string' && Object.hasOwn(finalStarts,model) && finalStarts[model]
+  const capacity=preset?preset.length:model==='nine-1'?9:6
+  const invalid=preset ? depth!==preset[0] || data.settings?.every!==6 || data.settings?.ante!==0 :
+    ![20,50,100].includes(depth) || (model==='six-2' || model==='nine-1' ? !data.settings :
+      model!=='six-1' || data.settings!==undefined)
+  if (invalid || seed!==(seed>>>0) || !Array.isArray(hands) || !hands.length) throw Error('Invalid competition')
   let t
   for (const log of hands) {
-    t = t ? sixNext(t) : sixHand(seed,1,Array(capacity).fill(depth),capacity-1,undefined,data.settings)
+    t = t ? sixNext(t) : sixHand(seed,1,preset||Array(capacity).fill(depth),capacity-1,undefined,data.settings)
     if (!Array.isArray(log)) throw Error('Invalid log')
     for (const [seat,action,amount] of log) {
       if (t.turn!==seat) throw Error('Wrong seat')
@@ -523,4 +533,4 @@ function sixRestore(data,visit,beforeHero) {
   if (!t.done && t.turn!==0) throw Error('Incomplete decision')
   return t
 }
-if (typeof module!=='undefined') Object.assign(module.exports,{sixHand,sixNext,sixBots,sixRestore,sixStandings})
+if (typeof module!=='undefined') Object.assign(module.exports,{sixHand,sixNext,sixBots,sixRestore,sixStandings,finalStarts})

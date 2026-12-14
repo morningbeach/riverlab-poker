@@ -320,23 +320,62 @@ const Study = (() => {
   function sixLesson(t) {
     if (!t.tournament || !t.done || !t.p[0].initial) return null
     const active = t.p.filter(p=>p.stack>0)
+    const awards=t.awards||[65,35]
     function estimate(stacks) {
-      const {place,ev} = icm(stacks,[65,35])
-      return {stacks,first:place[0][0],second:place[0][1],value:ev[0]}
+      const {place,ev}=icm(stacks,awards.slice(0,stacks.length))
+      return {stacks,first:place[0][0],second:place[0][1],third:place[0][2]||0,value:ev[0]}
     }
-    const before = estimate(t.p.filter(p=>p.initial).map(p=>p.initial))
+    const before=estimate(t.p.filter(p=>p.initial).map(p=>p.initial))
     let after
-    if (active.length===1) {
-      // Equal starting stacks split the second-place award on a joint bust.
-      const out = t.p.filter(p=>!p.stack && p.initial)
-      const max = Math.max(...out.map(p=>p.initial))
-      const tied = out.filter(p=>p.initial===max)
-      const first = t.p[0].stack ? 1 : 0
-      const second = tied.includes(t.p[0]) ? 1/tied.length : 0
-      after = {first,second,value:65*first+35*second}
-    } else if (!t.p[0].stack) after = {first:0,second:0,value:0}
-    else after = estimate(active.map(p=>p.stack))
+    if (active.length>1 && t.p[0].stack) after=estimate(active.map(p=>p.stack))
+    else {
+      // Eliminations with equal starting stacks share the occupied ranks.
+      const hero=t.p[0],out=t.p.filter(p=>!p.stack && p.initial)
+      const start=active.length+out.filter(p=>p.initial>hero.initial).length
+      const tied=out.filter(p=>p.initial===hero.initial).length
+      const prob=i=>hero.stack?Number(i===0):i>=start && i<start+tied?1/tied:0
+      after={first:prob(0),second:prob(1),third:prob(2),value:awards.reduce((n,x,i)=>n+x*prob(i),0)}
+    }
     return {before,after,delta:after.value-before.value}
+  }
+  // Synthetic arithmetic, not a replay or a strategy recommendation.
+  function priceVariant(a,i) {
+    if (![0,1,2].includes(i)) throw Error('Invalid variant')
+    const call=a.call*[2,3,4][i]
+    const dead=Math.max(0.5,a.eligible-a.call)
+    const eligible=call+dead*[1,5,3][i]
+    return {call,eligible,before:eligible+(a.before-a.eligible),exact:100*call/(eligible+call)}
+  }
+  // Decision-time stacks only. With two live hands, one player all in
+  // and no contested side pot, fold/win/loss uniquely determine balances.
+  function allInPrice(players,call,awards=[65,35]) {
+    const hero=players[0]
+    if (hero.fold || !(call>0 && call<=hero.stack)) return null
+    const live=players.filter(p=>!p.fold)
+    if (live.length!==2) return null
+    const villain=live[1], seat=players.indexOf(villain)
+    if (villain.stack && call<hero.stack) return null
+    const cap=hero.total+call, refund=villain.total-cap
+    if (refund<0 || (refund && call<hero.stack) || players.some(p=>p.fold && p.total>cap)) return null
+    const pot=players.reduce((n,p)=>n+p.total,0)
+    const dead=pot-hero.total-villain.total
+    const eligible=pot-refund
+    function branch(called,won) {
+      const stacks=players.map(p=>p.stack)
+      if (called) stacks[0]-=call
+      if (won) {
+        stacks[0]+=eligible+call
+        stacks[seat]+=refund
+      } else stacks[seat]+=pot+(called?call:0)
+      const active=stacks.filter(x=>x>0)
+      // Only one seat can bust. A heads-up bust still earns second place.
+      const points=!stacks[0]?(awards[active.length]||0):
+        active.length===1?awards[0]:icm(active,awards.slice(0,active.length)).ev[0]
+      return {stacks,points}
+    }
+    const fold=branch(false,false),win=branch(true,true),lose=branch(true,false)
+    return {fold,win,lose,cap,seat,dead,call,refund,eligible,pot,stacks:players.map(p=>p.stack),
+      chips:call/(eligible+call),need:(fold.points-lose.points)/(win.points-lose.points)}
   }
   function bubble(stacks, prizes) {
     let risk = Math.min(stacks[0], stacks[1]),
@@ -372,6 +411,8 @@ const Study = (() => {
     compareRiver,
     icm,
     sixLesson,
+    priceVariant,
+    allInPrice,
     bubble,
     pct,
   }

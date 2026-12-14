@@ -2,7 +2,7 @@
 // tournament, its seed, the linked table archive or the original route ID.
 const PracticeBackup=(()=>{
   const sources={route:'riverlab-route-practice',price:'riverlab-prices'}
-  const versions=['1.3.18','1.3.19']
+  const versions=['1.3.18','1.3.19','1.3.20']
   const choices=['call','fold']
   const check=ok=>{if (!ok) throw Error('Invalid practice record')}
   function shape(x,fields) {
@@ -48,8 +48,8 @@ const PracticeBackup=(()=>{
     return 'route/'+[...seen][0]
   }
   function price(r) {
-    shape(r,'model size spots answers')
-    check(r.model==='price-1' && [6,9].includes(r.size) && Array.isArray(r.answers) &&
+    shape(r,'model size spots answers'+(r.variants?' variants':''))
+    check(r.model==='price-1' && [2,3,4,6,9].includes(r.size) && Array.isArray(r.answers) &&
       r.answers.length && r.spots && typeof r.spots==='object' && !Array.isArray(r.spots))
     const seen=new Set()
     for (const a of r.answers) {
@@ -64,24 +64,51 @@ const PracticeBackup=(()=>{
       seen.add(a.num)
     }
     check(seen.size===Object.keys(r.spots).length)
-    return (r.size===9?'nine-1':'six-2')+'/restored/'+r.answers[0].at
+    const variants=new Map()
+    check(Array.isArray(r.variants??[]))
+    for (const a of r.variants||[]) {
+      shape(a,'model num i call eligible before exact value retry match at version')
+      const first=r.answers.find(x=>x.num===a.num && !x.retry)
+      const n=variants.get(a.num)||0
+      check(first && !first.match && a.model==='price-variant-1' && a.version==='1.3.20' &&
+        instant(a.at) && typeof a.value==='number' && a.value>=0 && a.value<=100 &&
+        a.i<=n && a.retry===(a.i<n) && a.match===(Academy.classify(a.value,a.exact)==='吻合'))
+      const example=Study.priceVariant(first,a.i)
+      check(Object.keys(example).every(k=>a[k]===example[k]))
+      if (!a.retry) variants.set(a.num,n+1)
+    }
+    return (r.size<=4?'final-'+r.size:r.size===9?'nine-1':'six-2')+'/restored/'+r.answers[0].at
   }
   const validate=(kind,row)=>kind==='route'?route(row):price(row)
   function portable(kind,row) {
     const {id,...data}=row
     if (kind==='route') return data
-    const size=id.startsWith('nine-1/')?9:6
+    const size=/^final-[234]\//.test(id)?Number(id[6]):id.startsWith('nine-1/')?9:6
     const spots={...data.spots}
     let fallback
     for (const a of data.answers) {
       if (!spots[a.num]) spots[a.num]=(fallback ||= Academy.priorSpots(row,size))[a.num]
       if (!spots[a.num]) return null
     }
-    return {model:'price-1',size,spots,answers:data.answers}
+    return {model:'price-1',size,spots,answers:data.answers,...(data.variants && {variants:data.variants})}
   }
   // Key order in a JSON object has no bearing on whether answers match.
   const canonical=x=>JSON.stringify(x,(_,v)=>v && typeof v==='object' && !Array.isArray(v)
     ?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)
+  // Every existing decision must be identical and in order. A newer
+  // timestamp by itself is never evidence that a branch supersedes another.
+  const prefix=(a,b)=>a.length<=b.length && a.every((x,i)=>canonical(x)===canonical(b[i]))
+  function extendsGroup(kind,a,b) {
+    if (kind==='price') return a.size===b.size &&
+      prefix(a.answers,b.answers) && prefix(a.variants||[],b.variants||[]) &&
+      Object.keys(a.spots).every(n=>canonical(a.spots[n])===canonical(b.spots[n]))
+    const {questions:left,...meta}=a, {questions:right,...other}=b
+    return canonical(meta)===canonical(other) && left.every((q,i)=>
+      canonical(q.hole)===canonical(right[i].hole) && canonical(q.board)===canonical(right[i].board) &&
+      prefix(q.attempts,right[i].attempts))
+  }
+  const attempts=row=>row.questions?row.questions.reduce((n,q)=>n+q.attempts.length,0):
+    row.answers.length+(row.variants?.length||0)
   let kind,revision=0,busy=false
   async function preview(file) {
     const out=$('#practicePreview'), request=++revision
@@ -94,28 +121,45 @@ const PracticeBackup=(()=>{
       check(input.format==='riverlab-practice' && input.schema===1 && input.kind===kind &&
         Array.isArray(input.rows) && input.rows.length===input.total && input.total>0)
       const current=await answerJournal(sources[kind])
-      const known=new Map()
-      for (const local of current) {
+      const known=new Map(),seen=new Map(),changes=[]
+      current.forEach((local,index)=>{
         const row=portable(kind,local)
-        if (row) known.set(validate(kind,row),canonical(row))
-      }
-      const fresh=[]
-      let count=0
+        const id=row?validate(kind,row):null
+        if (id) known.set(id,known.has(id)?null:{row,index})
+      })
+      let count=0,fresh=0,duplicate=0,older=0,conflict=0,extra=0
       for (const row of input.rows) {
-        const id=validate(kind,row), value=canonical(row)
-        count+=kind==='price'?row.answers.length:row.questions.reduce((n,q)=>n+q.attempts.length,0)
-        if (known.has(id)) check(known.get(id)===value)
-        else {
-          known.set(id,value)
-          fresh.push({...row,id})
+        const id=validate(kind,row)
+        count+=attempts(row)
+        if (seen.has(id)) {
+          check(canonical(seen.get(id))===canonical(row))
+          duplicate++
+          continue
         }
+        seen.set(id,row)
+        if (!known.has(id)) {
+          changes.push({row:{...row,id}})
+          fresh++
+          continue
+        }
+        const local=known.get(id)
+        if (!local) { conflict++; continue }
+        const {row:prior,index}=local
+        if (canonical(prior)===canonical(row)) duplicate++
+        else if (extendsGroup(kind,prior,row)) {
+          extra+=attempts(row)-attempts(prior)
+          changes.push({index,row:{...row,id:current[index].id}})
+        } else if (extendsGroup(kind,row,prior)) older++
+        else conflict++
       }
       if (request!==revision || out!==$('#practicePreview')) return
-      out.plan={current:JSON.stringify(current),fresh}
-      out.innerHTML='共 '+input.total+' 組 · '+count+' 次作答 · 新增 '+fresh.length+' 組 · 重複 '+(input.total-fresh.length)+' 組。尚未寫入。'+
-        (fresh.length?btn('practice:apply','確認合併','primary wide'):'')
+      out.plan={current:JSON.stringify(current),changes}
+      out.innerHTML=`共 ${input.total} 組 · ${count} 次作答 · 新增 ${fresh} 組 · 重複 ${duplicate} 組。
+        <p>可接續 ${changes.length-fresh} 組，補入 ${extra} 次作答。</p>
+        <p>略過較舊 ${older} 組、分歧 ${conflict} 組。尚未寫入。</p>
+        ${changes.length?btn('practice:apply','確認合併 '+changes.length+' 組','primary wide'):''}`
     } catch {
-      if (request===revision) out.textContent='無法核對格式、算式或本機紀錄。同組內容不同時不合併。未寫入資料。'
+      if (request===revision) out.textContent='無法核對格式、算式或本機紀錄。請確認備份類型。未寫入資料。'
     }
   }
   async function command(arg) {
@@ -126,7 +170,7 @@ const PracticeBackup=(()=>{
       const label=kind==='route'?'路線加練':'門檻盲測'
       return show(label+'備份',`<section class="riverWorkshop">
         <p>${kind==='route'?'保存五手題面、未答進度、首答、重試和到期紀錄。還原後從加練紀錄接續，不連回原牌。':'保存已答決策、公開投入、你的底牌與當時公牌。缺少完整快照的舊賽會另列。還原後從跨賽紀錄查看，不還原比賽。'}</p>
-        <p>檔案只在本機處理。請妥善保管個人練習資料。只新增完整新組，同組內容不同時停止合併。</p>
+        <p>檔案只在本機處理。請妥善保管個人練習資料。只新增完整組或接續前段完全相同的紀錄。較舊與分歧組會略過。</p>
         ${btn('practice:save','下載'+label+'備份','secondary wide')}
         <p id="practiceSave" role="status"></p>
         <label>預覽備份<input id="practiceFile" type="file" accept=".json,application/json"></label>
@@ -145,14 +189,17 @@ const PracticeBackup=(()=>{
         out.textContent='可備份 '+rows.length+' 組，缺快照略過 '+(all.length-rows.length)+' 組。'
         if (rows.length) downloadHands('riverlab-'+kind+'-backup.json',rows.map(r=>JSON.stringify(r)),
           {format:'riverlab-practice',schema:1,kind,total:rows.length})
-      } else if (arg==='apply' && out.plan?.fresh.length) {
+      } else if (arg==='apply' && out.plan?.changes.length) {
         const plan=out.plan
         out.plan=null
         await changeAnswers(sources[kind],(current,keys,store)=>{
           check(JSON.stringify(current)===plan.current)
-          for (const row of plan.fresh) store.add(row)
+          for (const {index,row} of plan.changes) {
+            if (index!==undefined) store.delete(keys[index])
+            store.add(row)
+          }
         })
-        out.textContent='已合併 '+plan.fresh.length+' 組，原有紀錄保留。'
+        out.textContent='已合併 '+plan.changes.length+' 組，原有紀錄保留。'
         refreshBlindHome()
       }
     } catch {

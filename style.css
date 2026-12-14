@@ -3295,3 +3295,11 @@ nav button[data-do='nav:drill']:not(.selected) {
 #practiceFile { display: block; width: 100%; min-width: 0; padding: 10px 0; }
 #practicePreview { overflow-wrap: anywhere; }
 .priceArchive .routeReason summary span { white-space: nowrap; }
+.allInGrid { background: #101a1b; border-radius: 12px; padding: 10px; font-variant-numeric: tabular-nums; }
+.allInGrid > div { display: grid; grid-template-columns: 1fr 1.15fr 1.2fr; gap: 4px; padding: 6px 0; font-size: 14px; }
+.allInGrid > div:first-child { color: var(--muted); border-bottom: 1px solid var(--edge); }
+.allInGrid > div > :not(:first-child) { text-align: right; }
+.priceLesson { padding: 0 12px; background: #162b27; border-radius: 10px; }
+.priceLesson[open] { padding-bottom: 12px; }
+.sixActions.finalStarts { margin-block: 8px; grid-template-columns: repeat(3,minmax(0,1fr)); }
+.sixActions.finalStarts button { margin: 0; font-size: 14px; }

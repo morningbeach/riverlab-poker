@@ -4842,3 +4842,203 @@ test('scheduled route backup restores the due date, rejects early reviews and re
   await target.send('extra:fold')
   assert.match(target.dialog(),/首答 0 \/ 1 · 重試 0 \/ 0 · 到期 2 \/ 2/)
 })
+
+test('price lesson compares denominator mistakes and persists three separate fresh amounts, including retries and backups',async()=>{
+  const db=drillDB(),store=new Map()
+  const event={model:'six-2',seed:3,depth:20,settings:{every:6,ante:0.5},
+    hands:[[[3,'fold',0],[4,'fold',0],[5,'fold',0],[0,'raise',19.5],[1,'fold',0],[2,'call',18.5]]]}
+  store.set('riverlab-six-1',JSON.stringify(event))
+  const ui=app(store,db)
+  await ui.send('six:open')
+  await ui.send('six:priceTest')
+  assert.doesNotMatch(ui.dialog(),/短課|漏加|換金額/)
+  ui.priceValue(30)
+  await ui.send('six:priceSubmit')
+  assert.match(ui.dialog(),/高估 11.818 個百分點/)
+  assert.match(ui.dialog(),/漏加自己的跟注，1 ÷ 4.5 ≈ 22.222%/)
+  assert.match(ui.dialog(),/無權爭取的邊池/)
+  await ui.send('six:priceVariant')
+  assert.doesNotMatch(ui.dialog(),/11.818|18.2%|門檻 2 ÷/)
+  ui.priceValue('26.7')
+  db.failImport(true)
+  await ui.send('six:priceVariantSubmit')
+  assert.equal(db.prices[0].variants,undefined)
+  db.failImport(false)
+  await ui.send('six:priceVariantSubmit')
+  assert.match(ui.dialog(),/新題首答 26.7% · 吻合/)
+  await ui.send('six:priceVariantRetry')
+  ui.priceValue(0)
+  await ui.send('six:priceVariantSubmit')
+  const next=app(new Map(),db)
+  await next.send('six:archive-6-0-0')
+  await next.send('six:change-0')
+  assert.match(next.dialog(),/換金額盲練 · 2 \/ 3/)
+  for(let i=1;i<=2;i++) {
+    next.priceValue(0)
+    await next.send('six:priceVariantSubmit')
+    if(i===1) await next.send('six:priceVariantNext')
+  }
+  assert.match(next.dialog(),/新題首答吻合 1 \/ 3 · 重試 0 \/ 1/)
+  assert.equal(db.prices[0].answers.length,1)
+  assert.equal(new Set(db.prices[0].variants.map(v=>v.exact)).size,3)
+  await next.send('practice:price')
+  const file=await next.download('practice:save')
+  assert.equal(file.rows[0].variants.length,4)
+  assert.match(await next.practicePreview(file),/重複 1 組/)
+  file.rows[0].variants[0].exact++
+  assert.match(await next.practicePreview(file),/無法核對/)
+})
+
+test('six and nine seat ICM replays stop before the decision and do not depend on the outcome',async()=>{
+  const E=require('../engine')
+  for (const n of [6,9]) {
+    let prior
+    for(const action of ['call','fold']) {
+      const settings={every:6,ante:0}
+      const t=E.sixHand(21,1,Array(n).fill(20),n-1,undefined,settings)
+      while(t.turn) E.act(t,'fold')
+      E.act(t,'call')
+      E.act(t,'fold')
+      E.act(t,'raise',20)
+      E.act(t,action)
+      assert.ok(t.done)
+      const key=n===9?'riverlab-nine-1':'riverlab-six-1'
+      const raw=JSON.stringify({model:n===9?'nine-1':'six-2',settings,seed:21,depth:20,hands:[t.log.map(a=>[a.i,a.action,a.amount])]})
+      const store=new Map([[key,raw]]),ui=app(store)
+      await ui.send(n===9?'six:open9':'six:open')
+      await ui.send('six:compareICM')
+      assert.match(ui.dialog(),/2 次需要跟注 · 1 次符合/)
+      assert.match(ui.dialog(),/19 ÷ \(21.5 ＋ 19\) ≈ 46.9%/)
+      assert.match(ui.dialog(),/跟贏　40.5 \/ 19.5 \/ 0/)
+      if(prior) assert.equal(prior,ui.dialog())
+      prior=ui.dialog()
+      assert.equal(store.get(key),raw)
+    }
+  }
+})
+
+test('practice merge extends only verified prefixes, preserving native IDs and skipping divergent and older answers',async()=>{
+  const event={model:'six-2',seed:3,depth:20,settings:{every:6,ante:0.5},
+    hands:[[[3,'fold',0],[4,'fold',0],[5,'fold',0],[0,'raise',19.5],[1,'fold',0],[2,'call',18.5]]]}
+  const db=drillDB(),store=new Map([['riverlab-six-1',JSON.stringify(event)]])
+  const ui=app(store,db)
+  ui.setTime(+new Date(2026,11,14,12))
+  seedBlind(db,1)
+  for (const kind of ['route','price']) {
+    const rows=kind==='route'?db.extras:db.prices
+    if(kind==='route') {
+      await ui.send('nav:coach')
+      await ui.send('popularRiver')
+      await ui.send('workshop:11-0-call')
+      await ui.send('extra:start')
+      await ui.send('extra:fold')
+    } else {
+      await ui.send('six:open')
+      await ui.send('six:priceTest')
+      ui.priceValue(80)
+      await ui.send('six:priceSubmit')
+    }
+    const initial=structuredClone(rows[0])
+    const backup=async()=>{
+      await ui.send('practice:'+kind)
+      return ui.download('practice:save')
+    }
+    const early=await backup()
+    if(kind==='route') {
+      await ui.send('extra:continue')
+      await ui.send('extra:call')
+    } else {
+      await ui.send('six:archive-6-0-0')
+      await ui.send('six:change-0')
+      ui.priceValue(90)
+      await ui.send('six:priceVariantSubmit')
+    }
+    const late=await backup()
+    const original=structuredClone(rows[0])
+    assert.match(await ui.practicePreview(early),/略過較舊 1 組/)
+    await ui.send('practice:apply')
+    assert.deepEqual(rows[0],original)
+    rows[0]=initial
+    const fork=structuredClone(late)
+    if(kind==='route') {
+      const a=fork.rows[0].questions[0].attempts[0]
+      a.choice='call'
+      a.match=a.expected==='call'||a.expected==='tie'
+    } else fork.rows[0].answers[0].value=75
+    assert.match(await ui.practicePreview(fork),/分歧 1 組/)
+    await ui.send('practice:apply')
+    assert.deepEqual(rows[0],initial)
+    assert.match(await ui.practicePreview(late),/可接續 1 組，補入 1 次/)
+    db.failImport(true)
+    await ui.send('practice:apply')
+    assert.deepEqual(rows[0],initial)
+    db.failImport(false)
+    await ui.practicePreview(late)
+    const concurrent=structuredClone(original)
+    rows[0]=concurrent
+    await ui.send('practice:apply')
+    assert.match(ui.practiceResult(),/紀錄已變動/)
+    rows[0]=initial
+    await ui.practicePreview(late)
+    await ui.send('practice:apply')
+    assert.equal(rows.length,1)
+    assert.equal(rows[0].id,initial.id)
+    assert.match(await ui.practicePreview(late),/重複 1 組/)
+    assert.deepEqual(await backup(),late)
+  }
+})
+
+test('four-way bubble, three-way final and heads-up keep independent autosaves and restart only after confirmation',async()=>{
+  const store=new Map(),ui=app(store,drillDB())
+  await ui.send('nav:lab')
+  await ui.send('lab.tab:icm')
+  assert.match(ui.html(),/四人泡沫.*三人決賽.*單挑/)
+  const game=ui.game()
+  const raw=[]
+  for(const n of [4,3,2]) {
+    const key='riverlab-final-'+n
+    await ui.send('six:open'+n)
+    assert.match(ui.dialog(),/每種起點各存一場/)
+    await ui.send('six:preset')
+    assert.match(ui.dialog(),/第 1 手/)
+    if(n===4) assert.match(ui.dialog(),/距獎金圈還差 1 人出局/)
+    if(n===2) assert.match(ui.dialog(),/BTN\/SB/)
+    const before=store.get(key)
+    await ui.send('six:new')
+    assert.match(ui.dialog(),/確認換牌並取代本場/)
+    await ui.send('six:open'+n)
+    assert.equal(store.get(key),before)
+    const fresh=app(store)
+    await fresh.send('six:open'+n)
+    assert.equal(fresh.dialog(),ui.dialog())
+    const file=await fresh.download('six:export')
+    assert.deepEqual(file.rows[0].stacks,require('../engine').finalStarts['final-'+n])
+    assert.deepEqual(file.awards,n===4?[50,30,20]:[65,35])
+    assert.doesNotMatch(JSON.stringify(file),/seed|deck/)
+    await ui.send('six:fold')
+    assert.match(ui.dialog(),/six:next/)
+    await ui.send('six:priceTest')
+    ui.priceValue(0)
+    await ui.send('six:priceSubmit')
+    await ui.send('six:open'+n)
+    await ui.send('six:next')
+    assert.match(ui.dialog(),/第 2 手/)
+    await ui.send('six:new')
+    await ui.send('six:preset')
+    assert.match(ui.dialog(),/第 1 手/)
+    raw.push([key,store.get(key)])
+    await ui.send('close')
+  }
+  for(const [key,value] of raw) assert.equal(store.get(key),value)
+  for (const n of [2,3,4]) {
+    await ui.send('six:archive-'+n+'-0-0')
+    assert.match(ui.dialog(),/首答 1 手/)
+  }
+  await ui.send('practice:price')
+  const file=await ui.download('practice:save')
+  assert.deepEqual(file.rows.map(x=>x.size),[4,3,2])
+  assert.match(await ui.practicePreview(file),/重複 3 組/)
+  assert.deepEqual(ui.game(),game)
+  assert.equal(store.has('riverlab-six-1'),false)
+  assert.equal(store.has('riverlab-nine-1'),false)
+})
