@@ -258,8 +258,9 @@ const RiverReview=(()=>{
     refreshBlindHome()
     notice?.postMessage('refresh')
   }
+  const streetCoach=createStreetCoach({button,check,exact,board,amount,equityResult,due,updatePlan,refresh:refreshBounds})
   async function home() {
-    return (await Promise.all([boundHome(),counterHome()])).join('')
+    return (await Promise.all([streetCoach.home(),boundHome(),counterHome()])).join('')
   }
   async function boundHome() {
     const menu=boundButton('menu','打平權重盲練')
@@ -711,21 +712,24 @@ const RiverReview=(()=>{
   }
   function backup() {
     show('河牌備份',`<div class="riverWorkshop riverRecall">
-      <p>三份檔案分開保存和合併。設定含名稱和範圍。作答含自己的牌、公牌、金額、出題快照與答案，不含對手暗牌。請自行保管。</p>
-      <div class="coachActions">${button('save-presets','下載設定')}${button('save-counter','下載反例作答')}${button('save-bounds','下載打平權重')}</div>
+      <p>四份檔案分開保存和合併。設定含名稱和範圍。作答含自己的牌、公牌、金額、出題快照與答案，不含對手暗牌。請自行保管。</p>
+      <div class="coachActions">${button('save-presets','下載設定')}${button('save-counter','下載反例作答')}${button('save-bounds','下載打平權重')}${button('save-street','下載當街盲測')}</div>
       <div id="riverSave" role="status"></div>
       <label>預覽一份備份<input id="riverFile" type="file" accept=".json,application/json"></label>
       <div id="riverPlan" role="status"></div>
       <small>SHA-256 核對完整性，無法證明來源。同名不同內容會跳過。同一題若兩邊各自新增不同作答，整份作答不合併，請保留兩份原檔。</small>
-      ${boundButton('menu','打平權重盲練')}${button('all','反例回看')}</div>`)
+      ${streetCoach.menuButton()}${boundButton('menu','打平權重盲練')}${button('all','反例回看')}</div>`)
   }
   async function save(kind) {
     const out=$('#riverSave')
     try {
-      const format=kind==='presets'?presets:kind==='bounds'?bounds:db
+      const format=kind==='street'?streetCoach.db:kind==='presets'?presets:kind==='bounds'?bounds:db
       const rows=await answerJournal(format)
       if (!rows.length) return out.textContent='尚無可下載的紀錄。'
-      if (format===bounds) boundaryScan(rows)
+      if (format===streetCoach.db) {
+        out.textContent='正在重算每題的權益…'
+        await streetCoach.audit(rows,()=>modal.open && out===$('#riverSave'))
+      } else if (format===bounds) boundaryScan(rows)
       else if (format===db) scan(rows,true)
       else names(rows)
       const header={format,schema:1,total:rows.length}
@@ -746,7 +750,7 @@ const RiverReview=(()=>{
         else if (canonical(existing.get(name))!==canonical(r)) conflicts.push(name)
       }
     } else {
-      const validate=format===bounds?boundaryScan:scan
+      const validate=format===streetCoach.db?streetCoach.scan:format===bounds?boundaryScan:scan
       const existing=validate(local,true).groups
       validate(rows,true)
       const counts=new Map(),ids=new Set(local.map(r=>r.uid).filter(Boolean))
@@ -763,6 +767,7 @@ const RiverReview=(()=>{
     }
     if (format===db && additions.some(r=>r.origin)) scan(local.concat(additions),true)
     if (format===bounds) boundaryScan(local.concat(additions))
+    if (format===streetCoach.db) streetCoach.scan(local.concat(additions))
     return {format,prior:canonical(local),additions,conflicts}
   }
   async function preview(file) {
@@ -775,14 +780,15 @@ const RiverReview=(()=>{
     try {
       const data=JSON.parse(await file.text())
       const {format,schema,total,sha256,rows}=data
-      check(exact(data,'format schema total sha256 rows') && [db,presets,bounds].includes(format) &&
+      check(exact(data,'format schema total sha256 rows') && [db,presets,bounds,streetCoach.db].includes(format) &&
         schema===1 && Array.isArray(rows) && rows.length && total===rows.length &&
         await digest({format,schema,total,rows})===sha256)
+      if (format===streetCoach.db) await streetCoach.audit(rows,()=>modal.open && out===$('#riverPlan') && out.token===token)
       const plan=planMerge(format,await answerJournal(format),rows)
       if (!modal.open || out!==$('#riverPlan') || out.token!==token) return
       const {conflicts,additions}=plan
       out.plan=additions.length?plan:null
-      out.innerHTML=`<p>${format===db?'反例作答':format===bounds?'打平權重':'河牌設定'} · 新增 ${additions.length} 筆 · 重複 ${total-additions.length-conflicts.length} 筆 · 衝突略過 ${conflicts.length} 筆</p>
+      out.innerHTML=`<p>${format===streetCoach.db?'當街盲測':format===db?'反例作答':format===bounds?'打平權重':'河牌設定'} · 新增 ${additions.length} 筆 · 重複 ${total-additions.length-conflicts.length} 筆 · 衝突略過 ${conflicts.length} 筆</p>
         ${conflicts.length?'<details><summary>同名設定</summary>'+conflicts.map(esc).join('、')+'</details>':''}
         ${additions.length?button('merge','確認合併這份備份','primary wide'):''}`
     } catch(e) {
@@ -800,12 +806,13 @@ const RiverReview=(()=>{
         for (const r of plan.additions) store.add(r)
       })
       if (out.token===token) out.textContent='已合併 '+plan.additions.length+' 筆。'
-      if (plan.format===bounds) refreshBounds()
+      if (plan.format===bounds || plan.format===streetCoach.db) refreshBounds()
       else refreshBlindHome()
     } catch {if (out.token===token) out.textContent='資料已變更或寫入失敗。未合併，請重新預覽。'}
   }
   async function command(arg) {
     const [op,n,page]=arg.split('-')
+    if (op==='quiz') return streetCoach.command(n,page)
     if (op==='bound') return boundCommand(n,page)
     if (op==='duePlay') return open(Number(n),false,true)
     if (op==='play'||op==='proof') return open(Number(n),op==='proof')

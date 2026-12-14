@@ -711,10 +711,10 @@ function drillDB(abort = false) {
     : a === b ? 0 : a < b ? -1 : 1
   let failPut = false
   const imports = [], weights = [], extras=[], prices=[], mixQuiz=[]
-  const presets=[],counter=[],bounds=[]
-  const journals = { 'riverlab-river-boundary':bounds, 'riverlab-river-presets':presets, 'riverlab-river-counter':counter, 'riverlab-mix-quiz':mixQuiz, 'riverlab-route-practice':extras, 'riverlab-prices':prices, 'riverlab-weight': weights, 'riverlab-imports': imports, 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops, 'riverlab-blind': blind }
+  const presets=[],counter=[],bounds=[],streetQuiz=[]
+  const journals = { 'riverlab-street-quiz':streetQuiz, 'riverlab-river-boundary':bounds, 'riverlab-river-presets':presets, 'riverlab-river-counter':counter, 'riverlab-mix-quiz':mixQuiz, 'riverlab-route-practice':extras, 'riverlab-prices':prices, 'riverlab-weight': weights, 'riverlab-imports': imports, 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops, 'riverlab-blind': blind }
   return {
-    entries: river, presets, counter, bounds, mixQuiz, pushes, turns, flops, blind, imports, weights, extras, prices, replays: general.replays,
+    entries: river, presets, counter, bounds, streetQuiz, mixQuiz, pushes, turns, flops, blind, imports, weights, extras, prices, replays: general.replays,
     failImport(value) { failPut = value },
     setAbort(value) { abort = value },
     open(name, version) {
@@ -6215,4 +6215,187 @@ test('boundary street comparison drops future cards, clears edited or interrupte
   await ui.send('recall:bound-street-turn')
   assert.match(ui.statusText('streetResult'),/無法完成列舉/)
   assert.deepEqual(db.bounds,before)
+})
+
+test('street quiz derives only live decisions, hides later streets and opponents, and separates flop from turn',async()=>{
+  const db=drillDB(),ui=app(new Map(),db),before=ui.game()
+  const t=headsUpRiver('8s 9s 6s 7s Kh 2d 3c')
+  archiveRiver26(db,t)
+  archiveRiver26(db,{...headsUpRiver(),replay:true},Date.now()-500)
+  await ui.send('recall:quiz-flop')
+  const blind=ui.dialog()
+  assert.match(blind,/翻牌盲測 · 1 \/ 1/)
+  assert.equal((blind.match(/class="card /g)||[]).length,5)
+  assert.doesNotMatch(blind,/勝|權益差|正解|命中|逐組|對手拿|補牌|重試/)
+  await ui.send('recall:quiz-pick-1')
+  assert.match(ui.dialog(),/990 種後續公牌/)
+  assert.deepEqual(db.streetQuiz[0].board,['6s','7s','Kh'])
+  await ui.send('recall:quiz-retry')
+  assert.equal(ui.dialog(),blind)
+  await ui.send('recall:quiz-pick-0')
+  await ui.send('recall:quiz-flop')
+  assert.match(ui.dialog(),/尚無未答/)
+  await ui.send('recall:quiz-draws')
+  assert.match(ui.dialog(),/轉牌盲測/)
+  await ui.send('recall:quiz-pick-2')
+  assert.match(ui.dialog(),/9 ＋ 8 − 2 ＝ 15 張/)
+  assert.deepEqual(db.streetQuiz.map(r=>r.retry),[false,true,false])
+  assert.doesNotMatch(JSON.stringify(db.streetQuiz),/"3c"|deck|session|opponent|payout|stack|winner/)
+  assert.deepEqual(before,ui.game())
+  const copy=drillDB(),other=app(new Map(),copy)
+  const altered=headsUpRiver('8s 9s 6s 7s Kh 5d Tc')
+  altered.p[2].hole=['Ac','Ad']
+  archiveRiver26(copy,altered)
+  await other.send('recall:quiz-flop')
+  assert.equal(other.dialog(),blind)
+})
+
+test('street quiz lesson counts no attempt, retries do not affect due stages, and only one tab can submit a review',async()=>{
+  const db=drillDB(),ui=app(new Map(),db),tab=app(new Map(),db)
+  const set=d=>[ui,tab].forEach(x=>x.setTime(+new Date(2026,11,d,0,1)))
+  set(14)
+  await ui.send('nav:coach')
+  await ui.send('recall:quiz-lesson')
+  assert.doesNotMatch(ui.dialog(),/15 ÷|命中率|反例/)
+  await ui.send('recall:quiz-count-17')
+  assert.match(ui.dialog(),/15 ÷ 46 ≈ 32.609%.*反例/s)
+  assert.equal(db.streetQuiz.length,0)
+  await ui.send('recall:quiz-examples')
+  await Promise.all([ui.send('recall:quiz-pick-1'),ui.send('recall:quiz-pick-1')])
+  assert.equal(db.streetQuiz.length,1)
+  const first=db.streetQuiz[0]
+  assert.notEqual(first.correct,1)
+  await ui.send('recall:quiz-menu')
+  assert.match(ui.dialog(),/推薦 · 轉牌 · 漏看差異/)
+  await ui.send('recall:quiz-focus')
+  await ui.send('recall:quiz-pick-'+first.correct)
+  assert.match(ui.dialog(),/首次 0 \/ 1 · 重試 1 \/ 1.*下次 2026-12-15/)
+  set(15)
+  assert.match(await ui.home(),/當街複習 · 1/)
+  for(const c of [ui,tab]) await c.send('recall:quiz-due')
+  await ui.send('recall:quiz-pick-'+first.correct)
+  await tab.send('recall:quiz-pick-1')
+  assert.equal(db.streetQuiz.length,3)
+  assert.match(tab.statusText('quizStatus'),/排程已變更/)
+  assert.match(ui.dialog(),/下次 2026-12-18/)
+  set(18)
+  await ui.send('recall:quiz-due')
+  await ui.send('recall:quiz-pick-'+first.correct)
+  assert.match(ui.dialog(),/下次 2026-12-25/)
+  set(25)
+  await ui.send('recall:quiz-due')
+  await ui.send('recall:quiz-pick-1')
+  assert.match(ui.dialog(),/下次 2026-12-26/)
+})
+
+test('street quiz revalidates an entire backup, including altered correct answers, duplicates and interrupted writes',async()=>{
+  const db=drillDB(),ui=app(new Map(),db)
+  await ui.send('recall:quiz-examples')
+  db.failImport(true)
+  await ui.send('recall:quiz-pick-0')
+  assert.equal(db.streetQuiz.length,0)
+  db.failImport(false)
+  for(let i=0;i<6;i++) {
+    if(i) await ui.send('recall:quiz-next')
+    await ui.send('recall:quiz-pick-1')
+  }
+  assert.equal(db.streetQuiz.length,6)
+  assert.equal(db.streetQuiz[3].correct,1)
+  await ui.send('recall:backup')
+  const file=await ui.download('recall:save-street')
+  assert.equal(file.total,6)
+  const copy=drillDB(),other=app(new Map(),copy)
+  await other.send('recall:backup')
+  const bad=structuredClone(file)
+  delete bad.sha256
+  bad.rows[0].correct=1
+  const bytes=JSON.stringify(bad,(_,v)=>v && typeof v==='object'&&!Array.isArray(v)?
+    Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)
+  bad.sha256=require('node:crypto').createHash('sha256').update(bytes).digest('hex')
+  assert.match(await other.riverPreview(bad),/未合併/)
+  assert.match(await other.riverPreview(file),/新增 6 筆/)
+  copy.failImport(true)
+  await other.send('recall:merge')
+  assert.equal(copy.streetQuiz.length,0)
+  copy.failImport(false)
+  await other.riverPreview(file)
+  await other.send('recall:merge')
+  assert.deepEqual(copy.streetQuiz,file.rows)
+  assert.match(await other.riverPreview(file),/重複 6 筆/)
+  await other.send('recall:quiz-menu')
+  await other.send('recall:quiz-read-0')
+  assert.match(other.dialog(),/作答時間線 · 1 次/)
+})
+
+test('street quiz transfers a missed pair to unseen boards, compares later first answers and retains the original source on restore',async()=>{
+  const db=drillDB(),ui=app(new Map(),db),tab=app(new Map(),db)
+  await ui.send('recall:quiz-examples')
+  await ui.send('recall:quiz-pick-1')
+  const src=db.streetQuiz[0]
+  archiveRiver26(db,headsUpRiver('Ts Th 7s 6s 2d Kh 9c'))
+  archiveRiver26(db,headsUpRiver('Ks Kc Kh 5d 2s As 3c'),Date.now()-200)
+  await ui.send('recall:quiz-fresh')
+  assert.match(ui.dialog(),/公牌已練 1 手，原範圍缺合法組合 1 手/)
+  archiveRiver26(db,headsUpRiver(),Date.now()-300)
+  archiveRiver26(db,headsUpRiver('Ah Qh 4s 6d 7c 8h 2h'),Date.now()-400)
+  const tomorrow=Date.now()+86400000
+  for(const client of [ui,tab]) {
+    client.setTime(tomorrow)
+    await client.send('recall:quiz-menu')
+    await client.send('recall:quiz-read-0')
+    await client.send('recall:quiz-fresh')
+    assert.match(client.dialog(),/轉牌盲測.*A　AJs.*B　KK/s)
+    assert.doesNotMatch(client.dialog(),/漏看|來源|高估|合法組合 .* →/)
+  }
+  await ui.send('recall:quiz-pick-0')
+  assert.match(ui.dialog(),/回看來源 · 漏看差異.*從原題換到本題/s)
+  await tab.send('recall:quiz-pick-1')
+  assert.match(tab.statusText('quizStatus'),/原紀錄保留/)
+  assert.equal(db.streetQuiz.length,2)
+  await ui.send('recall:quiz-fresh')
+  await ui.send('recall:quiz-pick-2')
+  await ui.send('recall:quiz-retry')
+  await ui.send('recall:quiz-pick-0')
+  assert.deepEqual(db.streetQuiz.map(r=>r.origin),[null,src.uid,src.uid,null])
+  await ui.send('recall:backup')
+  const file=await ui.download('recall:save-street')
+  const copy=drillDB(),clean=app(new Map(),copy)
+  clean.setTime(tomorrow)
+  await clean.send('recall:backup')
+  const invalid=structuredClone(file)
+  delete invalid.sha256
+  invalid.rows.shift()
+  invalid.total--
+  const bytes=JSON.stringify(invalid,(_,v)=>v && typeof v==='object'&&!Array.isArray(v)?
+    Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)
+  invalid.sha256=require('node:crypto').createHash('sha256').update(bytes).digest('hex')
+  assert.match(await clean.riverPreview(invalid),/未合併/)
+  assert.match(await clean.riverPreview(file),/新增 4 筆/)
+  await clean.send('recall:merge')
+  await clean.send('recall:quiz-menu')
+  assert.match(clean.dialog(),/同街換題 · 2 個新牌面.*異日首次 \d \/ 2.*來源原題重試 無樣本/s)
+  await clean.send('recall:quiz-read-0')
+  assert.match(clean.dialog(),/回看來源 · 漏看差異/)
+})
+
+test('street quiz continues past a ten-hand batch with no repeated decision and an explicit empty end',async()=>{
+  const db=drillDB(),ui=app(new Map(),db)
+  const time=Date.now()-1000
+  for (const [i,c] of ['3s','4s','5s','6s','7s','8s','9s','Js','Qs','Ks','As'].entries())
+    archiveRiver26(db,headsUpRiver('Ts Th 2h 4d 6c '+c+' 9d'),time-i)
+  await ui.send('recall:quiz-turn')
+  for(let n=1;n<=10;n++) {
+    assert.ok(ui.dialog().includes(n+' / 10'))
+    await ui.send('recall:quiz-pick-1')
+    if (n<10) await ui.send('recall:quiz-next')
+  }
+  assert.match(ui.dialog(),/下一批/)
+  await ui.send('recall:quiz-turn')
+  assert.match(ui.dialog(),/轉牌盲測 · 1 \/ 1/)
+  await ui.send('recall:quiz-pick-0')
+  assert.doesNotMatch(ui.dialog(),/下一批/)
+  assert.equal(new Set(db.streetQuiz.map(r=>r.id)).size,11)
+  assert.ok(db.streetQuiz.every(r=>!r.retry))
+  await ui.send('recall:quiz-turn')
+  assert.match(ui.dialog(),/尚無未答/)
 })

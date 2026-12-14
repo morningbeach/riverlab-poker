@@ -3369,3 +3369,10 @@ nav button[data-do='nav:drill']:not(.selected) {
 .streetLab input { min-width:0; padding:8px; font-size:16px; min-height:44px; }
 .streetLab #streetResult:not(:empty) { display:grid; gap:8px; margin-top:12px; }
 .streetLab #streetResult { scroll-margin-top:76px; font-variant-numeric:tabular-nums; }
+.streetQuiz .streetChoices, .streetQuiz .coachActions {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:0;
+}
+.streetQuiz button { min-width:0; min-height:46px; height:auto; white-space:normal; padding:10px; }
+.streetQuiz .streetChoices button { color:var(--green); font-size:16px; font-weight:700; min-height:60px; }
+.streetQuiz #quizStatus:empty { display:none; }
+.streetQuiz section { min-width:0; font-variant-numeric:tabular-nums; }

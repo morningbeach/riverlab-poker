@@ -412,3 +412,51 @@ test('street equity checks both ranges against an independent holding-first enum
   for(const board of [['Ad','Ac','2s'],['As','Kd','2s'],['Ah','Kd','Qs','Js','Th']])
     assert.throws(()=>S.streetEquities(hole,board,'AA','22',E.evaluate).next())
 })
+
+test('turn draw union deduplicates two ends and flush, excludes made straights and handles both ace ends',()=>{
+  const draw=s=>{const cards=s.split(' ');return S.turnDraws(cards.slice(0,2),cards.slice(2))}
+  const d=draw('8s 9s 6s 7s Kh 2d')
+  assert.deepEqual([d.flush.length,d.straight.length,d.overlap.length,d.candidates.length,d.unseen],[9,8,2,15,46])
+  assert.deepEqual(new Set(d.overlap),new Set(['Ts','5s']))
+  for(const s of ['2c 3h 4d 5s 9d Kd','Ts Jd Qd Kc 5h 2s']) {
+    const x=draw(s)
+    assert.equal(x.straight.length,8)
+    assert.equal(x.straight.filter(c=>c[0]==='A').length,4)
+  }
+  for(const s of ['As 2c 3h 4d 8h 9s','Jh Qd Ks As 2c 3d','Ah 2c 3s 4d 5h 8s','6h 7h 8c 9d Ts Ks'])
+    assert.equal(draw(s).straight.length,0)
+  assert.throws(()=>draw('Ah Ah As Kd Qs 3s'))
+})
+
+test('turn draw range discounts blockers and provides an actual losing counterexample for a completed draw',()=>{
+  const hole=['8s','9s'],board=['6s','7s','Kh','2d']
+  const x=S.drawOutcomes(hole,board,'AJs:50',E.evaluate)
+  assert.equal(x.total,4*50*44)
+  assert.equal(x.hits,50*(3*15+13))
+  assert.equal(x.hits,x.wins+x.ties+x.losses)
+  assert.ok(x.losses>0)
+  const {card,pair}=x.example
+  assert.ok(S.turnDraws(hole,board).candidates.includes(card))
+  assert.equal(new Set([...hole,...board,...pair,card]).size,9)
+  assert.ok(E.evaluate([...hole,...board,card])<E.evaluate([...pair,...board,card]))
+})
+
+test('turn trace matches each conditional river and sums to the original equity even when a range is completely blocked',()=>{
+  const hole=['As','Ks'],board=['Ah','Kd','Qs','5s']
+  const it=S.streetEquities(hole,board,'AA','AKo:20 QJs',E.evaluate,true)
+  let step
+  do step=it.next();while(!step.done)
+  const [a,b]=step.value
+  assert.equal(a.rivers.filter(x=>x.equity===null).length,2)
+  for(const [r,text] of [[a,'AA'],[b,'AKo:20 QJs']]) {
+    assert.equal(r.rivers.length,46)
+    assert.equal(new Set(r.rivers.map(x=>x.card)).size,46)
+    assert.equal(r.rivers.reduce((v,x)=>v+x.mass,0),r.mass)
+    close(r.rivers.reduce((v,x)=>v+x.mass*(x.equity??0),0)/r.mass,r.equity)
+    for(const {card,equity} of r.rivers) {
+      const q={hole,board:board.concat(card),before:4,call:2}
+      if (equity===null) assert.throws(()=>S.customRiver(q,text,E.evaluate))
+      else close(equity,S.customRiver(q,text,E.evaluate).equity)
+    }
+  }
+})

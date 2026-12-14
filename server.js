@@ -22,6 +22,7 @@ const files = {
   '/range-lesson.js': 'range-lesson.js',
   '/weight.js': 'weight.js',
   '/practice-backup.js': 'practice-backup.js',
+  '/street-coach.js': 'street-coach.js',
   '/river-review.js': 'river-review.js',
   '/ui.js': 'ui.js',
   '/storage.js': 'storage.js',
