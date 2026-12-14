@@ -256,7 +256,7 @@ const MixCoach=(()=>{
       a.period?.from===b.period?.from && a.period?.to===b.period?.to
   }
   function validAnswer(x) {
-    if (typeof x?.day!=='string' || !['1.3.22','1.3.23','1.3.24','1.3.25','1.3.26','1.3.27'].includes(x.version) ||
+    if (typeof x?.day!=='string' || !['1.3.22','1.3.23','1.3.24','1.3.25','1.3.26','1.3.27','1.3.28'].includes(x.version) ||
         x.model!=='mix-1' || x.status!=='unscored' || typeof x.id!=='string' ||
         !/^(BTN|BB|vsOpen|vsThree|vsSmall)-(20|50|100)$/.test(x.id) || !Study.grid.includes(x.k) ||
         !Array.isArray(x.counts) || x.counts.length!==labels(x.id).length ||

@@ -249,7 +249,29 @@ const RiverReview=(()=>{
     return `${spots} 個不同決策 · ${items.length} 題 · 重試 ${items.reduce((n,g)=>n+g.rows.length-1,0)-reviews} 次 · 間隔複習 ${reviews} 次`
   }
   const transfer=()=>button('backup','河牌備份')
+  let notice
+  try {
+    notice=new BroadcastChannel('riverlab-boundary-updated')
+    notice.onmessage=()=>refreshBlindHome()
+  } catch {} // Focus and local midnight also refresh the home card.
+  function refreshBounds() {
+    refreshBlindHome()
+    notice?.postMessage('refresh')
+  }
   async function home() {
+    return (await Promise.all([boundHome(),counterHome()])).join('')
+  }
+  async function boundHome() {
+    const menu=boundButton('menu','打平權重盲練')
+    try {
+      const {all,ready}=boundaryScan(await answerJournal(bounds,undefined,true))
+      const next=all.filter(g=>g.plan).map(g=>g.plan.day).sort()[0]
+      return `<div class="riverTransfer"><b>打平權重 · 到期 ${ready.length} 題</b>
+        <p>${ready.length?'先練最早到期的題目。':next?'下次複習 '+next:'用八道範例或五桌牌譜，找跟注與棄牌等值的權重。'}</p>
+        <div class="coachActions">${ready.length?boundButton('due','開始到期題 · '+ready.length,'primary'):''}${menu}</div></div>`
+    } catch {return `<div class="riverTransfer"><p>打平權重讀取失敗，未更新到期數。</p>${menu}</div>`}
+  }
+  async function counterHome() {
     try {
       const {all,invalid,pending,ready}=scan(await answerJournal(db))
       const wrong=all.filter(missed)
@@ -261,7 +283,7 @@ const RiverReview=(()=>{
         ${wrong.length?button('practice','連練首答錯題',ready.length?'secondary':'primary'):''}
         ${wrong.some(g=>!g.first.origin)?button('lesson','錯因短課'):''}
         ${all.some(g=>g.first.origin)?button('pairs','新題回查'):''}
-        ${boundButton('menu','打平權重盲練')}${button('all','反例回看')}${transfer()}</div></div>`
+        ${button('all','反例回看')}${transfer()}</div></div>`
     } catch {return '<p>河牌反例讀取失敗，請檢查瀏覽器儲存空間。</p>'}
   }
   let currentGroups=new Map(),items=[],mode='all',pageStart=0,days=0
@@ -340,10 +362,20 @@ const RiverReview=(()=>{
     check(d,'可變牌類全被阻擋')
     return {d,a,b,correct:Study.boundaryAnswer(d)}
   }
+  // Cache only the answer, keyed by the complete public problem and assumptions.
+  const solutions=new Map()
+  function verifiedAnswer(row) {
+    if (!solutions.has(row.id)) {
+      if (solutions.size>=1024) solutions.delete(solutions.keys().next().value)
+      solutions.set(row.id,solve(row).correct)
+    }
+    return solutions.get(row.id)
+  }
   function boundaryScan(rows) {
-    const groups=new Map(),ids=new Set()
+    const groups=new Map(),ids=new Map(),seen=new Set()
     for (const r of rows) {
-      check(exact(r,'id uid model status at day offset retry review choice correct spot k a source'))
+      const linked=Object.hasOwn(r,'origin')
+      check(exact(r,'id uid model status at day offset retry review choice correct spot k a source'+(linked?' origin':'')))
       check(exact(r.spot,'hole board before call') && Array.isArray(r.spot.hole) && Array.isArray(r.spot.board) &&
         r.spot.hole.length===2 && r.spot.board.length===5 && [...r.spot.hole,...r.spot.board].every(x=>typeof x==='string') &&
         typeof r.a==='string' && typeof r.k==='string' && typeof r.spot.before==='number' && r.spot.before<=1e7 && typeof r.spot.call==='number' &&
@@ -351,13 +383,21 @@ const RiverReview=(()=>{
         typeof r.uid==='string' && /^[a-z0-9-]{6,64}$/.test(r.uid) && !ids.has(r.uid) &&
         Number.isSafeInteger(r.at) && r.at>0 && r.at<=Date.now() && blindDateValid(r) &&
         r.id===boundKey(r) && typeof r.choice==='string' && /^(none|all|[=~]([0-9]|[1-9][0-9])|=100)$/.test(r.choice))
-      ids.add(r.uid)
+      const origin=linked?ids.get(r.origin):null
+      if (linked) {
+        check(!r.retry && r.source==='archive' && origin && origin.correct!==origin.choice &&
+          r.at>=origin.at && !groups.get(origin.id).origin && origin.a===r.a && origin.k===r.k &&
+          origin.spot.call*r.spot.before===r.spot.call*origin.spot.before &&
+          !seen.has(boardKey(r.spot)),'來源、門檻或新牌面不符')
+      }
+      seen.add(boardKey(r.spot))
+      ids.set(r.uid,r)
       const g=groups.get(r.id)
       check(r.retry===!!g && (r.review===null||g && !!r.review) &&
-        r.correct===(g?g.first.correct:solve(r).correct))
+        r.correct===(g?g.first.correct:verifiedAnswer(r)))
       const plan=updatePlan(g?.plan,r)
       if (g) {g.rows.push(r);g.plan=plan}
-      else groups.set(r.id,{first:r,rows:[r],plan})
+      else groups.set(r.id,{first:r,rows:[r],plan,origin})
     }
     const all=[...groups.values()].sort((x,y)=>y.rows.at(-1).at-x.rows.at(-1).at)
     const ready=all.filter(x=>due(x.plan)).sort((x,y)=>x.plan.day.localeCompare(y.plan.day))
@@ -379,12 +419,114 @@ const RiverReview=(()=>{
     const a=Study.grid.filter(x=>x!==k && weights.get(x)).map(x=>x+(weights.get(x)===100?'':':'+weights.get(x))).join(' ')
     return {spot,k,a,source:'counter'}
   }
-  let batch=[],active=null,boundHistory=[]
+  let comparisonRun=0
+  function equityResult(name,r) {
+    const pct=x=>amount(x*100)
+    return `<section><b>${name} · 攤牌權益 ≈ ${pct(r.equity)}%</b>
+      <p>${r.n} 個合法組合 × ${r.runs} 種後續公牌 ＝ ${r.n*r.runs} 種結果。加權後 (${r.wins} 勝 ＋ ${r.ties} 平 ÷ 2) ÷ ${r.mass}。</p>
+      <details><summary>各類權益貢獻 · 共 ${r.classes.length} 類</summary>
+        <small>貢獻 ＝ 權重 × (勝 ＋ 平 ÷ 2) ÷ 全範圍加權結果數。各類加總即為攤牌權益。</small>
+        ${r.classes.map(g=>`<p><b>${g.k} · 權重 ${g.weight}</b> · ${g.initial} 組扣除阻擋後剩 ${g.n} 組。逐一列舉 ${g.win} 勝、${g.tie} 平、${g.loss} 負，貢獻約 ${pct(g.contribution)} 個百分點。</p>`).join('')}
+      </details></section>`
+  }
+  async function compareStreet(n) {
+    const out=$('#streetResult'),run=++comparisonRun
+    if (!out || !active?.done || !modal.open) return
+    if (n==='edit') {out.textContent='';return}
+    if (n==='stop') {out.textContent='已停止，未寫入紀錄。';return}
+    const current=()=>run===comparisonRun && modal.open && out===$('#streetResult')
+    const {spot}=active.result
+    const a=$('#streetA').value,b=$('#streetB').value
+    const visible=spot.board.slice(0,n==='flop'?3:4),name=n==='flop'?'翻牌':'轉牌'
+    const progress=`<p role="status" id="streetProgress">準備列舉…</p>${boundButton('street-stop','停止計算')}`
+    out.innerHTML=progress
+    try {
+      const iter=Study.streetEquities(spot.hole,visible,a,b,evaluate)
+      while (current()) {
+        const start=Date.now()
+        for (let i=0;i<50;i++) {
+          const step=iter.next()
+          if (step.done) {
+            const [l,r]=step.value
+            out.innerHTML=`<b>${name} · ${visible.length} 張公牌</b>${board({hole:spot.hole,board:visible})}
+              <p>A　${esc(a)}<br>B　${esc(b)}</p>
+              <p>權益差 B − A ≈ ${amount(100*(r.equity-l.equity))} 個百分點。</p>
+              ${equityResult('A',l)}${equityResult('B',r)}
+              <small>street-equity-1 · 單挑，不再下注，固定範圍至攤牌。全部列舉，顯示約至小數三位。沒有推算當街下注策略或 EV，GTO 未評分。</small>`
+            return
+          }
+          if (i===49 || Date.now()-start>=14) {
+            const {done,total}=step.value
+            $('#streetProgress').textContent=name+' · 已列舉公牌 '+done+' / '+total
+            break
+          }
+        }
+        await new Promise(resolve=>setTimeout(resolve,0))
+      }
+    } catch {if (current()) out.textContent='無法完成列舉。請核對範圍格式、重複牌類和阻擋牌，每組至少要有一個合法組合。'}
+  }
+  function streetLab(r) {
+    return `<details class="streetLab"><summary>回到翻牌或轉牌 · 比較兩組範圍</summary>
+      <p>只保留當街已知的牌。先用本題可變權重 0 與 100，或改填自己的假設，例如 AA AKs:50。這是事後試算，無法還原當時對手的真實範圍。</p>
+      <label>A<input id="streetA" maxlength="3000" value="${esc(r.a)}"></label>
+      <label>B<input id="streetB" maxlength="3000" value="${esc(r.a+' '+r.k)}"></label>
+      <div class="coachActions">${boundButton('street-flop','算翻牌')}${boundButton('street-turn','算轉牌')}</div>
+      <div id="streetResult"></div></details>`
+  }
+  function boundaryMath(r,d,a,b) {
+    const {before,call}=r.spot,total=before+call
+    const x=b.classes.find(c=>c.k===r.k)
+    return `<details><summary>逐步算給我看 · 門檻和權重有何不同？</summary>
+      <p>① 跟注需要的權益為 ${call} ÷ (${before} ＋ ${call}) ≈ ${amount(100*call/total)}%。這是你的權益門檻。w 是對手每個 ${r.k} 組合的相對權重，不能直接填入這個百分比。</p>
+      <p>② 先不放入 ${r.k}。固定部分有 ${a.n} 個合法組合，依權重合計 ${a.mass} 單位。損益總和 ＝ (${a.wins} ＋ ${a.ties} ÷ 2) × ${total} − ${a.mass} × ${call} ＝ ${d.fixed}。</p>
+      <p>③ ${r.k} 原有 ${x.initial} 組，扣除阻擋後剩 ${x.n} 組。你贏 ${x.win}、平 ${x.tie}、輸 ${x.loss}。w 每加 1，損益總和的變化 ＝ (${x.win} ＋ ${x.tie} ÷ 2) × ${total} − ${x.n} × ${call} ＝ ${d.slope}。</p>
+      <p>④ 跟注 EV ＝ 損益總和 ÷ (${d.base} ＋ ${d.n} × w)。分母大於零，所以只要解 ${d.fixed} ${d.slope<0?'−':'＋'} ${Math.abs(d.slope)} × w ＝ 0，並檢查 w 是否在 0 到 100。</p></details>`
+  }
+  function changedClasses(src,r,current) {
+    const prior=solve(src).b
+    const old=new Map(prior.classes.map(c=>[c.k,c]))
+    const changed=current.classes.filter(c=>['win','tie','loss'].some(k=>old.get(c.k)[k]!==c[k]))
+    if (!changed.length) return '<p>這次換牌後，每一類的合法組合數與勝平負都相同。跟注門檻也相同，所以打平權重不變。</p>'
+    const counts=c=>c.n+' 組（'+c.win+' 勝、'+c.tie+' 平、'+c.loss+' 負）'
+    return `<p>以下 ${changed.length} 類的合法組合數或勝平負有變。由原題到新題，以你的牌計算。</p>
+      ${changed.map(c=>`<p><b>${c.k}${c.k===r.k?' · 可變權重':''}</b><br>${counts(old.get(c.k))} → ${counts(c)}</p>`).join('')}`
+  }
+  function boundPair(g,b) {
+    const src=g.origin,r=g.first
+    const price=s=>amount(100*s.call/(s.before+s.call))+'%'
+    return `<details><summary>對照來源錯題 · ${errorType(src)}</summary>
+      <p>${src.day} · 固定 ${esc(src.a)}，調整 ${src.k}。當時選${boundText(src.choice)}，正解為${boundText(src.correct)}。</p>
+      ${board(src.spot)}
+      <p>原題 ${src.spot.call} ÷ (${src.spot.before} ＋ ${src.spot.call}) ≈ ${price(src.spot)}。
+        新題 ${r.spot.call} ÷ (${r.spot.before} ＋ ${r.spot.call}) ≈ ${price(r.spot)}。</p>
+      <p>跟注門檻相同。底牌或公牌改變，合法組合及勝負要重新計算。新題正解為${boundText(r.correct)}。</p>
+      ${changedClasses(src,r,b)}
+      ${slider({...src,b:src.a+' '+src.k,to:100})}</details>`
+  }
+  function boundReport(all,start) {
+    const linked=all.filter(g=>g.origin)
+    const sources=new Set(linked.map(g=>g.origin.id))
+    const original=all.filter(g=>sources.has(g.first.id)).flatMap(g=>g.rows)
+    const later=linked.filter(g=>g.first.day>g.origin.day)
+    const same=linked.filter(g=>g.first.day===g.origin.day)
+    const score=xs=>xs.length?xs.filter(r=>r.choice===r.correct).length+' / '+xs.length:'無樣本'
+    const attempts=linked.flatMap(g=>g.rows)
+    const line=rows=>`重試 ${score(rows.filter(r=>r.retry&&!r.review))} · 間隔複習 ${score(rows.filter(r=>r.review))}`
+    boundHistory=linked
+    show('同門檻權重新題回查',`<section class="riverWorkshop riverRecall">
+      <b>異日首次 ${score(later.map(g=>g.first))}</b>
+      <p>新題首次 ${score(linked.map(g=>g.first))} · 同日 ${same.length} 題 · 日期倒序 ${linked.length-later.length-same.length} 題</p>
+      <p>新題${line(attempts)}<br>來源 ${sources.size} 題 · 原題${line(original)}</p>
+      <small>吻合次數 / 作答次數。異日限首次作答的當地日晚於來源錯答日。未見指權重紀錄中尚無相同公牌，可能曾在別處練過。題目不同，短期結果不能證明進步。GTO 未評分。</small>
+      ${linked.slice(start,start+6).map((g,i)=>boundButton('read-'+(start+i),g.first.day+' · '+errorType(g.origin)+' · '+(g.first.choice===g.first.correct?'吻合':'未吻合'),'secondary wide')).join('')}
+      <div class="coachActions">${start?boundButton('pairs-'+(start-6),'上一頁'):''}${start+6<linked.length?boundButton('pairs-'+(start+6),'下一頁'):''}${boundButton('menu','回練習')}</div></section>`)
+  }
+  let batch=[],active=null,boundHistory=[],boundSource
   function askBound(index,repeat=false) {
     const q=batch[index]
     if (!q) return
-    active={q,index,ref:repeat?null:q.ref}
-    show('打平權重 · '+(index+1)+' / '+batch.length,`<section class="riverWorkshop riverRecall thresholdQuiz">
+    active={q,index,ref:repeat?null:q.ref,fresh:repeat?null:q.fresh}
+    show((active.fresh?'同門檻新牌面 · ':'打平權重 · ')+(index+1)+' / '+batch.length,`<section class="riverWorkshop riverRecall thresholdQuiz">
       ${board(q.spot)}
       <b>底池 ${q.spot.before} BB · 跟注 ${q.spot.call} BB</b>
       <p>固定 ${esc(q.a)}。只改 ${q.k} 的相對權重 w，何時跟注與棄牌等值？未標權重為 100。</p>
@@ -425,6 +567,8 @@ const RiverReview=(()=>{
   }
   function showBound(r,g,index) {
     const {d,correct,a,b}=solve(r)
+    active.result=r
+    boundSource=g.origin?.uid || g.rows.findLast(x=>x.choice!==x.correct)?.uid
     const score=xs=>xs.filter(x=>x.choice===x.correct).length+' / '+xs.length
     const sample=d.root===null?[0,100]:[...new Set([Math.max(0,Math.ceil(d.root)-1),Math.floor(d.root),Math.min(100,Math.floor(d.root)+1)])]
     const reason=d.slope===0?d.fixed===0?'分子恆為零。':'分子為非零常數。':
@@ -436,6 +580,10 @@ const RiverReview=(()=>{
       <p>${reason}分母始終為正，${d.slope>0?'權重增加時分子上升':d.slope<0?'權重增加時分子下降':'分子不變'}。</p>
       <p>${sample.map(w=>readout(d,w)).join('<br>')}</p>
       <div class="coachActions">${batch[index+1]?boundButton('next','下一題','primary'):boundButton('menu','回練習','primary')}${boundButton('retry','重試')}</div>
+      ${boundSource?boundButton('fresh',g.origin?'同門檻再一手':'同門檻換新牌面','secondary wide'):''}
+      ${boundaryMath(r,d,a,b)}
+      ${streetLab(r)}
+      ${g.origin?boundPair(g,b)+boundButton('pairs','新題回查','secondary wide'):''}
       <small>首答 ${score([g.first])} · 重試 ${score(g.rows.filter(x=>x.retry&&!x.review))} · 間隔複習 ${score(g.rows.filter(x=>x.review))}${g.plan?' · 下次 '+g.plan.day:''}</small>
       ${board(r.spot)}<p>底池 ${r.spot.before} BB · 跟注 ${r.spot.call} BB</p>
       <details><summary>歷次作答 · ${g.rows.length} 次</summary>${g.rows.map(x=>`<p>${x.day} · ${x.review?'間隔複習':x.retry?'重試':'首答'} · ${boundText(x.choice)} · ${x.choice===correct?'吻合':'未吻合'}</p>`).join('')}</details>
@@ -462,18 +610,23 @@ const RiverReview=(()=>{
         review:ref??null,choice,correct:solve(q).correct,spot:q.spot,k:q.k,a:q.a,source:q.source}
       let group
       await changeAnswers(bounds,(rows,keys,store)=>{
-        const history=rows.filter(x=>x.id===row.id)
-        row.retry=!!history.length
-        group=boundaryScan([...history,row]).groups.get(row.id)
+        if (state.fresh) row.origin=state.fresh
+        row.retry=rows.some(x=>x.id===row.id)
+        group=boundaryScan([...rows,row]).groups.get(row.id)
         store.add(row)
       })
+      refreshBounds()
       if (active!==state || !modal.open || out!==$('#boundError')) return
       state.done=true
       showBound(row,group,index)
-    } catch {out.textContent='排程已變更或寫入失敗。請重開題目，原紀錄保留。'}
+    } catch {
+      refreshBlindHome()
+      out.textContent=state.fresh?'牌面已作答或寫入失敗。請重新選題，原紀錄保留。':'排程已變更或寫入失敗。請重開題目，原紀錄保留。'
+    }
     finally {state.busy=false}
   }
   async function boundCommand(op,n) {
+    if (op==='street') return compareStreet(n)
     if (['exact','between','none','all'].includes(op)) return submitBound(op)
     if (op==='next'||op==='retry') {
       if (active?.done) askBound(active.index+(op==='next'?1:0),op==='retry')
@@ -490,6 +643,7 @@ const RiverReview=(()=>{
     try {
       const {all,ready,groups}=boundaryScan(await answerJournal(bounds))
       if (!live()) return
+      if (op==='pairs') return boundReport(all,+n||0)
       const [focus,redo]=boundaryFocus(all)
       if (op==='menu'||op==='page') {
         boundHistory=all
@@ -502,6 +656,7 @@ const RiverReview=(()=>{
           ${redo.length?`<section><b>優先練習 · ${focus}</b>
             <p>共 ${all.length} 題，${redo.length} 題最近一次有這種誤判，涉及 ${new Set(redo.map(q=>keyOf(q.spot))).size} 個決策。按錯題數選最多的一類，同數選最近作答。樣本少，僅供選題。</p>
             ${boundButton('focus','重練這類錯題 · '+Math.min(10,redo.length),'primary wide')}</section>`:''}
+          ${all.some(g=>g.origin)?boundButton('pairs','同門檻權重新題回查','secondary wide'):''}
           ${boundButton('archive','五桌封存 · 練未答牌面','primary wide')}
           ${boundButton('personal','用我的反例練權重','secondary wide')}
           ${boundButton('examples','從八題算術範例開始','secondary wide')}
@@ -512,7 +667,10 @@ const RiverReview=(()=>{
       let queue=[]
       if (op==='focus') queue=redo.slice(0,10)
       if (op==='examples') queue=examples()
-      if (op==='due') queue=ready.map(g=>({...g.first,ref:g.plan.ref}))
+      if (op==='due') {
+        refreshBlindHome()
+        queue=ready.map(g=>({...g.first,ref:g.plan.ref}))
+      }
       if (op==='personal') {
         const data=scan(await answerJournal(db)),used=new Set()
         for (const g of data.all.sort((x,y)=>Number(missed(y))-Number(missed(x)))) {
@@ -522,20 +680,28 @@ const RiverReview=(()=>{
           if (queue.length===10) break
         }
       }
-      if (op==='archive') {
+      if (op==='archive'||op==='fresh') {
+        const src=op==='fresh'?all.flatMap(g=>g.rows).find(r=>r.uid===boundSource):null
+        if (op==='fresh') check(src && src.choice!==src.correct && !groups.get(src.id).origin)
+        let known=0,other=0,blocked=0
         const seen=new Set(all.map(g=>boardKey(g.first.spot)))
         await queryArchive({source:'random',street:'blind'},0,undefined,false,t=>{
           if (!live()) return false
           if (t.replay || t.exercise || t.tournament) return
           const s=riverSpot(t,riverIndex(t))
-          if (!s || seen.has(boardKey(s))) return
+          if (!s) return
+          if (seen.has(boardKey(s))) {known++;return}
+          if (src && src.spot.call*s.before!==s.call*src.spot.before) {other++;return}
           const {hole,board,before,call}=s
-          const q={spot:{hole,board,before,call},k:'AKo',a:'AA',source:'archive'}
-          try {solve(q)} catch {return}
+          const q={spot:{hole,board,before,call},k:src?.k||'AKo',a:src?.a||'AA',source:'archive',fresh:src?.uid}
+          try {solve(q)} catch {blocked++;return}
           queue.push(q)
           seen.add(boardKey(s))
-          if (queue.length===10) return false
+          if (src || queue.length===10) return false
         })
+        if (live() && src && !queue.length) return show('尚無同門檻權重新題',`<div class="riverWorkshop">
+          <p>五桌可重建的隨機單挑河牌 ${known+other+blocked} 手。公牌已練 ${known} 手，門檻不同 ${other} 手，缺合法組合 ${blocked} 手。</p>
+          <p>多練幾手五桌隨機局，遇到相同跟注門檻後再試。未寫入作答。</p>${boundButton('menu','回練習')}</div>`)
       }
       if (!live()) return
       batch=queue
@@ -596,6 +762,7 @@ const RiverReview=(()=>{
       }
     }
     if (format===db && additions.some(r=>r.origin)) scan(local.concat(additions),true)
+    if (format===bounds) boundaryScan(local.concat(additions))
     return {format,prior:canonical(local),additions,conflicts}
   }
   async function preview(file) {
@@ -633,7 +800,8 @@ const RiverReview=(()=>{
         for (const r of plan.additions) store.add(r)
       })
       if (out.token===token) out.textContent='已合併 '+plan.additions.length+' 筆。'
-      refreshBlindHome()
+      if (plan.format===bounds) refreshBounds()
+      else refreshBlindHome()
     } catch {if (out.token===token) out.textContent='資料已變更或寫入失敗。未合併，請重新預覽。'}
   }
   async function command(arg) {

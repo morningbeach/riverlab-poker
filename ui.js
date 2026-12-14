@@ -668,13 +668,16 @@ const OpponentArchive=(()=>{
           `<p>${opponentLabels[j]} · 無樣本</p>`
       }).join(''):'<p>這個篩選沒有已封存的隨機局。可換桌或放寬期間。</p>'}
       ${missing.length?action('detail-4-0','缺加注權證據 · '+missing.length+' 手','secondary wide'):''}
+      ${matched?action('save','匯出所有頁面機會 · JSON','secondary wide'):''}
+      <div id="oppSave" role="status"></div>
       <small>按本機完成日期，含今天。只讀已封存的六人隨機局，排除重打與情境。每項每手最多一次。盲注不算自願入池。缺加注權的步驟不推算加注機會，其他可驗證動作仍保留。樣本可能重疊，不能直接推論對手策略。</small></section>`)
   }
   async function load(who,seat,table,days,depth=0,players=0) {
     const now=Date.now(),start=new Date(now)
     start.setDate(start.getDate()-days+1)
     const from=days?localDay(start):'',to=days?localDay(new Date(now)):''
-    const data={who,seat,table,days,depth,players,matched:0,unknown:0,range:days?from+' 至 '+to:'不限日期',hands:0,missing:[],rows:[[],[],[],[]]}
+    report=null
+    const data={who,seat,table,days,depth,players,from,to,matched:0,unknown:0,range:days?from+' 至 '+to:'不限日期',hands:0,missing:[],rows:[[],[],[],[]]}
     show('五桌對手 · 完整封存','正在核對行動機會…')
     const anchor=$('#modal .content')
     try {
@@ -691,7 +694,7 @@ const OpponentArchive=(()=>{
           if (players && Math.min(ctx.players,4)!==players) return null
           if (depth && (ctx.depth<=20?20:ctx.depth<=50?50:100)!==depth) return null
           const a=t.log[step-1]
-          return {id,step,hit,start,ctx,position:pos(t,who),label:a.label,amount:a.amount}
+          return {id,step,hit,start,ctx,move:a.action,position:pos(t,who),label:a.label,amount:a.amount}
         }
         const missing=t.log.findIndex(a=>a.i===who && (a.s===0||a.s===1) && typeof a.canRaise!=='boolean')
         const absent=missing>=0 && evidence(missing+1,false)
@@ -709,6 +712,49 @@ const OpponentArchive=(()=>{
     } catch {
       if (modal.open && anchor===$('#modal .content')) show('五桌對手','封存讀取失敗，未顯示不完整統計。請檢查本機儲存空間。')
     }
+  }
+  // Export the displayed snapshot, including all pages. File-local hand numbers
+  // connect overlapping metrics without exporting session keys or any cards.
+  function saveReport() {
+    const out=$('#oppSave')
+    if (!out) return
+    const {who,seat,table,days,depth,players,from,to,hands,matched,rows,unknown,missing}=report
+    for (const [key,v] of Object.entries({Who:who,Seat:seat,Table:table,Days:days,Depth:depth,Players:players})) {
+      if ($('#opp'+key).value!==String(v)) return out.textContent='條件已變更，請先套用篩選。'
+    }
+    try {
+      const numbers=new Map(),items=[]
+      const metrics=rows.map((list,j)=>{
+        const metric=opponentLabels[j],seen=new Set()
+        let hits=0
+        for (const {id,start,step,hit,ctx,position,move,amount} of list) {
+          if (id.length!==4 || !id.every(Number.isSafeInteger) || !positions.includes(position) ||
+              !['raise','call','fold'].includes(move) || !Number.isFinite(amount)) throw Error()
+          const key=JSON.stringify(id)
+          if (!numbers.has(key)) numbers.set(key,numbers.size+1)
+          if (seen.has(key)) throw Error()
+          seen.add(key)
+          if (hit) hits++
+          items.push(JSON.stringify({metric,hand:numbers.get(key),day:localDay(new Date(id[0])),
+            table:id[2],number:id[3],position,start,step,move,amount,hit,context:ctx}))
+        }
+        return {metric,hits,opportunities:list.length}
+      })
+      if (numbers.size!==matched) throw Error()
+      downloadHands('riverlab-opportunities.json',items,{
+        format:'riverlab-opportunities',schema:1,version:riverlabVersion,source:'random',
+        filters:{opponent:seats[who],position:seat||null,table:table||null,days:days||null,from:from||null,to:to||null,
+          depthBB:({20:'<=20',50:'>20 and <=50',100:'>50'})[depth]||null,
+          players:players===4?'4-6':players?String(players):null},
+        handsBeforeContext:hands,matchedHands:matched,total:items.length,metrics,
+        unknownContextBeforeFilter:unknown,missingRaiseEvidenceHands:missing.length,
+        definitions:{hand:'檔內去重編號，同手可有多項指標',day:'本機完成日',start:'首次機會步驟，context 為該步驟前的狀態',
+          step:'判定命中與否的動作步驟，從 1 起算',amount:'單位 BB，加注記本街加至額，跟注記新增額',
+          depth:'行動者與最深在局對手的起始籌碼取較小值，單位 BB',players:'含行動者與未棄牌的全下者',
+          context:'paid 累計投入、left 餘額、before 底池、call 需跟額均為 BB，allIn 為已全下人數，證據不足時 context 為 null'}
+      })
+      out.textContent='已建立 '+matched+' 手 · '+items.length+' 項機會，不含任何牌張。'
+    } catch {out.textContent='無法核對整份資料，未匯出。請重新套用篩選。'}
   }
   function detail(j,offset) {
     const list=j===4?report.missing:report.rows[j]
@@ -730,6 +776,7 @@ const OpponentArchive=(()=>{
     if (op==='open') return load(1,'',0,7)
     if (op==='apply') return load(+$('#oppWho').value,$('#oppSeat').value,+$('#oppTable').value,+$('#oppDays').value,+$('#oppDepth').value||0,+$('#oppPlayers').value||0)
     if (!report) return
+    if (op==='save') return saveReport()
     if (op==='back') return render()
     if (op==='detail') return detail(j,n)
     if (op==='hand') {
@@ -931,7 +978,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -2407,6 +2454,7 @@ function setRaise(n, replace = true, el) {
 }
 window.addEventListener('focus', refreshBlindHome)
 document.addEventListener('input', (e) => {
+  if (e.target.matches?.('.streetLab input')) return RiverReview.command('bound-street-edit')
   if (e.target.matches?.('.riverBoundary input[data-boundary]')) return RiverReview.slide(e.target)
   if (e.target.matches?.('.weightLab input[type=range][data-weights]')) {
     const slider = e.target

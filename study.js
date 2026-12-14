@@ -328,6 +328,47 @@ const Study = (() => {
     let n = wins + ties + losses
     return { n, wins, ties, losses, groups, equity: n ? (wins + 0.5 * ties) / n : null }
   }
+  // Enumerate each final board once. Every compatible opponent holding has
+  // C(45,2) flop or 44 turn runouts. Weight the outcomes, not board averages.
+  function* streetEquities(hole,board,left,right,score) {
+    const known=new Set([...hole,...board])
+    if (hole.length!==2 || ![3,4].includes(board.length) || known.size!==hole.length+board.length ||
+        ![...known].every(c=>deck.includes(c))) throw Error('請核對當街可見牌。')
+    const ranges=[riverWeights(left),riverWeights(right)]
+    const remaining=deck.filter(c=>!known.has(c)),flop=board.length===3
+    const total=flop?remaining.length*(remaining.length-1)/2:remaining.length
+    const runs=flop?990:44
+    const keys=grid.filter(k=>ranges.some(r=>r.get(k)))
+    const groups=new Map(keys.map(k=>[k,{k,initial:combos[k].length,
+      n:combos[k].filter(pair=>pair.every(c=>!known.has(c))).length,win:0,tie:0,loss:0}]))
+    for (const range of ranges) {
+      if (!keys.some(k=>range.get(k)&&groups.get(k).n)) throw Error('有一組範圍沒有合法組合。')
+    }
+    let done=0
+    for (let i=0;i<remaining.length;i++) {
+      for (let j=flop?i+1:i;j<(flop?remaining.length:i+1);j++) {
+        const final=board.concat(flop?[remaining[i],remaining[j]]:[remaining[i]])
+        for (const x of river(hole,final,keys,score).groups) {
+          const g=groups.get(x.k)
+          g.win+=x.win
+          g.tie+=x.tie
+          g.loss+=x.loss
+        }
+        yield {done:++done,total}
+      }
+    }
+    return ranges.map(range=>{
+      const classes=[...groups.values()].filter(g=>range.get(g.k)).map(g=>{
+        if (g.win+g.tie+g.loss!==g.n*runs) throw Error('組合核對失敗。')
+        return {...g,weight:range.get(g.k)}
+      })
+      const sum=key=>classes.reduce((v,g)=>v+g.weight*g[key],0)
+      const n=classes.reduce((v,g)=>v+g.n,0),mass=sum('n')*runs
+      const wins=sum('win'),ties=sum('tie'),losses=sum('loss')
+      for (const g of classes) g.contribution=g.weight*(g.win+g.tie/2)/mass
+      return {model:'street-equity-1',runs,n,mass,wins,ties,losses,equity:(wins+ties/2)/mass,classes}
+    })
+  }
   function riverWeights(text) {
     if (typeof text!=='string'||text.length>3000) throw Error('請輸入最多 169 個牌類。')
     const weights=new Map()
@@ -615,7 +656,7 @@ const Study = (() => {
     grade,
     diagnose, opponentReport, opponentContext,
     river,
-    riverWeight, customRiver, riverChanges, riverWeights, riverBoundary, boundaryValue, boundaryAnswer,
+    riverWeight, streetEquities, customRiver, riverChanges, riverWeights, riverBoundary, boundaryValue, boundaryAnswer,
     compareRiver,
     icm,
     sixLesson,

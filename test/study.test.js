@@ -372,3 +372,43 @@ test('opponent context rebuilds all-in, raise-to, folded deep seat and street re
   delete t.p[0].initial
   assert.equal(S.opponentContext(t,1),null)
 })
+
+test('street equity checks both ranges against an independent holding-first enumeration with blockers and split pots',()=>{
+  const hole=['As','Ks']
+  for(const board of [['Ah','Kd','Qs'],['Ah','Kd','Qs','Jc']]) {
+    const text='AA:30 AKs:70 AKo:10'
+    const it=S.streetEquities(hole,board,text,'AA',E.evaluate)
+    let step,count=0
+    do {step=it.next();if (!step.done) count++} while(!step.done)
+    const [r,right]=step.value
+    assert.equal(count,board.length===3?1081:46)
+    assert.equal(r.runs,board.length===3?990:44)
+    assert.equal(right.n,1)
+    let wins=0,ties=0,losses=0,n=0
+    const known=[...hole,...board]
+    for(const [k,w] of S.riverWeights(text)) {
+      for(const pair of S.combos[k]) {
+        if (pair.some(c=>known.includes(c))) continue
+        n++
+        const deck=E.DECK.filter(c=>!known.includes(c)&&!pair.includes(c))
+        for(const [i,card] of deck.entries()) {
+          const end=board.length===4?[[]]:deck.slice(i+1).map(c=>[c])
+          for(const extra of end) {
+            const final=board.concat(card,extra)
+            const diff=E.evaluate(hole.concat(final))-E.evaluate(pair.concat(final))
+            if (diff>0) wins+=w
+            else if (!diff) ties+=w
+            else losses+=w
+          }
+        }
+      }
+    }
+    assert.ok(ties>0)
+    assert.deepEqual([r.n,r.wins,r.ties,r.losses,r.mass],[n,wins,ties,losses,wins+ties+losses])
+    close(r.equity,(wins+ties/2)/r.mass)
+    close(r.classes.reduce((s,c)=>s+c.contribution,0),r.equity)
+    assert.equal(r.classes[0].n,1)
+  }
+  for(const board of [['Ad','Ac','2s'],['As','Kd','2s'],['Ah','Kd','Qs','Js','Th']])
+    assert.throws(()=>S.streetEquities(hole,board,'AA','22',E.evaluate).next())
+})

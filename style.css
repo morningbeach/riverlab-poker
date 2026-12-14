@@ -3365,3 +3365,7 @@ nav button[data-do='nav:drill']:not(.selected) {
 .thresholdQuiz .coachActions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); margin:0; }
 .thresholdQuiz .coachActions button { min-width:0; height:auto; min-height:48px; padding-block:8px; white-space:normal; padding-inline:9px; }
 .thresholdQuiz #boundError:empty { display:none; }
+.streetLab label { display:grid; grid-template-columns:auto minmax(0,1fr); gap:12px; align-items:center; }
+.streetLab input { min-width:0; padding:8px; font-size:16px; min-height:44px; }
+.streetLab #streetResult:not(:empty) { display:grid; gap:8px; margin-top:12px; }
+.streetLab #streetResult { scroll-margin-top:76px; font-variant-numeric:tabular-nums; }
