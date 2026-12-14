@@ -3361,3 +3361,7 @@ nav button[data-do='nav:drill']:not(.selected) {
 .riverBoundary label { display:block; margin:10px 0; }
 .riverBoundary input[type=range] { display:block; width:100%; height:44px; margin:0; accent-color:var(--green); }
 .riverBoundary output { display:block; font-variant-numeric:tabular-nums; font-weight:700; }
+.thresholdQuiz #boundNumber { min-width:0; box-sizing:border-box; font-size:18px; padding:9px 12px; min-height:44px; }
+.thresholdQuiz .coachActions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); margin:0; }
+.thresholdQuiz .coachActions button { min-width:0; height:auto; min-height:48px; padding-block:8px; white-space:normal; padding-inline:9px; }
+.thresholdQuiz #boundError:empty { display:none; }

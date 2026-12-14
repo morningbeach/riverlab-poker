@@ -345,3 +345,30 @@ test('counter threshold matches exact re-enumeration at every allowed weight, wi
     assert.throws(()=>S.boundaryValue(d,-1))
   }
 })
+
+test('boundary classification keeps endpoints, decreasing lines, parallel and identically zero cases distinct',()=>{
+  for(const [fixed,slope,expected] of [
+    [-1200,54,'~22'],[54,-12,'~4'],[0,-1,'=0'],[-250,2.5,'=100'],
+    [99,-1,'=99'],[-101,1,'none'],[1,2,'none'],[1,0,'none'],[0,0,'all']
+  ]) assert.equal(S.boundaryAnswer({fixed,slope}),expected)
+})
+
+test('opponent context rebuilds all-in, raise-to, folded deep seat and street reset from public actions',()=>{
+  const t={btn:0,p:[45,100,50,20,200,30].map(initial=>({initial})),log:[]}
+  const add=(i,s,action,amount,before,call)=>t.log.push({i,s,action,amount,before,call})
+  add(3,0,'raise',20,1.5,1)
+  add(4,0,'fold',0,21.5,20)
+  add(5,0,'fold',0,21.5,20)
+  add(0,0,'fold',0,21.5,20)
+  add(1,0,'raise',40,21.5,19.5)
+  add(2,0,'call',39,61,39)
+  add(1,1,'raise',15,100,0)
+  add(2,1,'call',10,115,10)
+  assert.deepEqual(S.opponentContext(t,5),{depth:50,players:3,allIn:1,paid:.5,left:99.5,before:21.5,call:19.5})
+  assert.deepEqual(S.opponentContext(t,8),{depth:50,players:3,allIn:1,paid:40,left:10,before:115,call:10})
+  t.log[6].before=60
+  assert.equal(S.opponentContext(t,8),null)
+  assert.equal(S.opponentContext(t,1).players,6)
+  delete t.p[0].initial
+  assert.equal(S.opponentContext(t,1),null)
+})

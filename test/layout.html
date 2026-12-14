@@ -110,6 +110,18 @@
       requireCount('.syllabus > details', 4)
       for (const d of document.querySelectorAll('.syllabus details')) d.open = true
       fits('短課與反例')
+      await dispatch('recall:bound-examples')
+      requireCount('#boundNumber', 1)
+      requireCount('#modal [data-boundary]', 0)
+      const input = document.querySelector('#boundNumber')
+      input.focus()
+      input.value = '22'
+      fits('打平權重盲練')
+      const choices = document.querySelector('.thresholdQuiz .coachActions').querySelectorAll('button')
+      const [between, exact] = [...choices].map(x => x.getBoundingClientRect())
+      if (between.top !== exact.top || between.right > exact.left || exact.height < 44)
+        throw Error('打平權重按鈕應並排且方便觸控')
+      await dispatch('close')
       const hand = deal(4, 42, 100, 0, 'Ts Th 2h 4d 6c 8s 9d'.split(' '))
       for (const action of ['fold', 'fold', 'fold', 'call', 'fold', 'call', 'call', 'call', 'call', 'call'])
         act(hand, action)

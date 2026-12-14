@@ -176,6 +176,42 @@ const Study = (() => {
     state.history = state.history.slice(-3000)
     return true
   }
+  // Rebuild the public ledger just before a decision. Never read hole cards
+  // or use the stacks/fold flags after the hand was settled.
+  function opponentContext(t,step) {
+    if (t?.tournament || !Array.isArray(t?.log) || !Number.isInteger(step) || step<1 ||
+        step>t.log.length || !Array.isArray(t.p) || t.p.length!==6 ||
+        !Number.isInteger(t.btn) || t.btn<0 || t.btn>5) return null
+    const initial=t.p.map(p=>p?.initial)
+    if (!initial.every(x=>Number.isFinite(x)&&x>=1&&Number.isSafeInteger(x*2))) return null
+    const paid=Array(6).fill(0)
+    paid[(t.btn+1)%6]=.5
+    paid[(t.btn+2)%6]=1
+    const bets=paid.slice(),folded=new Set()
+    let street=0,price=1
+    for(let j=0;j<step;j++) {
+      const {i,s,action,amount,before,call}=t.log[j]||{}
+      if (!Number.isInteger(i)||i<0||i>5||folded.has(i)||paid[i]>=initial[i]||
+          !Number.isInteger(s)||s>3||s<street||s>street+1||(!j&&s!==0)) return null
+      if (s!==street) {street=s;price=0;bets.fill(0)}
+      const left=initial[i]-paid[i]
+      if (before!==paid.reduce((a,b)=>a+b,0)||call!==Math.min(left,price-bets[i])) return null
+      const increment=action==='raise'?amount-bets[i]:amount
+      if (!Number.isFinite(amount)||!Number.isInteger(amount*2)||increment>left||
+          !(action==='raise'&&amount>price||action==='call'&&amount===call||action==='fold'&&amount===0)) return null
+      if (j===step-1) {
+        const others=initial.filter((_,k)=>k!==i&&!folded.has(k))
+        if (!others.length) return null
+        return {depth:Math.min(initial[i],Math.max(...others)),players:others.length+1,
+          allIn:paid.filter((x,k)=>x===initial[k]&&!folded.has(k)).length,paid:paid[i],left,before,call}
+      }
+      if (action==='fold') folded.add(i)
+      if (action==='raise') price=amount
+      bets[i]+=increment
+      paid[i]+=increment
+    }
+    return null
+  }
   // One opportunity per opponent, metric and hand. Blinds are not log
   // actions. A missing raise flag is not evidence of a legal raise.
   function opponentReport(records) {
@@ -188,13 +224,14 @@ const Study = (() => {
       for (let i=1;i<=5;i++) {
         const mine=pre.filter(a=>a.i===i)
         if (!mine.length) continue
-        const record=(metric,action,hit)=>result[i-1][metric].push({index,step:t.log.indexOf(action)+1,hit})
+        const record=(metric,action,hit,start=action)=>result[i-1][metric].push({
+          index,step:t.log.indexOf(action)+1,hit,start:t.log.indexOf(start)+1})
         const paid=mine.find(a=>a.action==='raise'||(a.action==='call'&&a.amount>0))
         const entered=mine.find(a=>a.call>0||a.canRaise===true)
-        if (entered) record(0,paid||entered,!!paid)
+        if (entered) record(0,paid||entered,!!paid,entered)
         const raise=mine.find(a=>a.action==='raise')
         const opportunity=mine.find(a=>a.canRaise===true)
-        if (opportunity) record(1,raise||opportunity,!!raise)
+        if (opportunity) record(1,raise||opportunity,!!raise,opportunity)
         let raises=0
         for (const a of pre) {
           if (raises===1 && a.i===i && a.canRaise===true) {
@@ -344,6 +381,12 @@ const Study = (() => {
     const slope=x.edge/(2*x.weight)
     const root=slope===0?null:-fixed/slope
     return {fixed,base,slope,n:x.n,root:root!==null && root>=0 && root<=100?root:null}
+  }
+  function boundaryAnswer({fixed,slope}) {
+    if (!slope) return fixed===0?'all':'none'
+    const root=-fixed/slope
+    if (root<0 || root>100) return 'none'
+    return Number.isInteger(root)?'='+root:'~'+Math.floor(root)
   }
   function boundaryValue({fixed,base,slope,n},weight) {
     if (!Number.isInteger(weight)||weight<0||weight>100) throw RangeError('權重限 0 至 100 整數')
@@ -570,9 +613,9 @@ const Study = (() => {
     numbers,
     question,
     grade,
-    diagnose, opponentReport,
+    diagnose, opponentReport, opponentContext,
     river,
-    riverWeight, customRiver, riverChanges, riverWeights, riverBoundary, boundaryValue,
+    riverWeight, customRiver, riverChanges, riverWeights, riverBoundary, boundaryValue, boundaryAnswer,
     compareRiver,
     icm,
     sixLesson,

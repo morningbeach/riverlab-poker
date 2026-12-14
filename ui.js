@@ -644,17 +644,24 @@ const OpponentArchive=(()=>{
     `<option value="${v}"${v===value?' selected':''}>${name}</option>`).join('')}</select></label>`
   const action=(cmd,name,cls='secondary')=>btn('oppa:'+cmd,name,cls)
   function render() {
-    const {who,seat,table,days,rows,hands,missing,range}=report
+    const {who,seat,table,days,rows,hands,missing,range,depth,players,matched,unknown}=report
     show('五桌對手 · 完整封存',`<section class="riverWorkshop oppArchive">
       <div class="archiveFields">
         ${select('Who','對手',seats.slice(1).map((v,i)=>[i+1,v]),who)}
         ${select('Seat','對手位置',[['','全部'],...positions.map(v=>[v,v])],seat)}
         ${select('Table','桌號',[[0,'全部'],...[1,2,3,4,5].map(n=>[n,'桌 '+n])],table)}
         ${select('Days','完成日期',[[7,'近 7 天'],[30,'近 30 天'],[0,'不限日期']],days)}
+        ${select('Depth','有效起始深度',[[0,'全部'],[20,'≤20 BB'],[50,'>20 至 50 BB'],[100,'>50 BB']],depth)}
+        ${select('Players','決策前在局',[[0,'全部'],[2,'單挑'],[3,'三人'],[4,'四至六人']],players)}
       </div>
       ${action('apply','套用篩選','primary wide')}
       <p>${seats[who]} · ${seat||'所有位置'} · ${table?'桌 '+table:'所有桌'} · ${range}</p>
       <b>符合條件的隨機局 ${hands} 手</b>
+      <p>其中符合機會篩選 ${matched} 手 · ${rows.flat().length} 項機會</p>
+      ${unknown?`<p>缺少深度或投入證據 ${unknown} 項，${depth||players?'已排除':'僅計入不限深度與人數的統計'}。</p>`:''}
+      <details><summary>如何計算深度與人數？</summary>
+        <p>各項以本手第一次有機會時為準。在局人數含行動者與未棄牌的全下者。有效起始深度取行動者與當時仍在局的最深對手，兩者起始籌碼的較小值。</p>
+        <p>先依桌號、日期與位置選手牌，再依深度與人數篩選各項機會。自願入池和翻前加注看整手翻前是否發生，可能晚於首次機會。</p></details>
       ${hands?rows.map((list,j)=>{
         const hits=list.filter(x=>x.hit).length
         return list.length?action('detail-'+j+'-0',opponentLabels[j]+'　'+hits+' / '+list.length+' · '+Study.pct(hits/list.length),'secondary wide'):
@@ -663,11 +670,11 @@ const OpponentArchive=(()=>{
       ${missing.length?action('detail-4-0','缺加注權證據 · '+missing.length+' 手','secondary wide'):''}
       <small>按本機完成日期，含今天。只讀已封存的六人隨機局，排除重打與情境。每項每手最多一次。盲注不算自願入池。缺加注權的步驟不推算加注機會，其他可驗證動作仍保留。樣本可能重疊，不能直接推論對手策略。</small></section>`)
   }
-  async function load(who,seat,table,days) {
+  async function load(who,seat,table,days,depth=0,players=0) {
     const now=Date.now(),start=new Date(now)
     start.setDate(start.getDate()-days+1)
     const from=days?localDay(start):'',to=days?localDay(new Date(now)):''
-    const data={who,seat,table,days,range:days?from+' 至 '+to:'不限日期',hands:0,missing:[],rows:[[],[],[],[]]}
+    const data={who,seat,table,days,depth,players,matched:0,unknown:0,range:days?from+' 至 '+to:'不限日期',hands:0,missing:[],rows:[[],[],[],[]]}
     show('五桌對手 · 完整封存','正在核對行動機會…')
     const anchor=$('#modal .content')
     try {
@@ -675,15 +682,28 @@ const OpponentArchive=(()=>{
         if (!t.done || t.replay || t.exercise || t.tournament || !Array.isArray(t.log) ||
             (table && table!==t.id+1) || (seat && pos(t,who)!==seat) || t.completedAt>now) return
         data.hands++
-        const evidence=(step,hit)=>{
+        let matched=false
+        const contexts=new Map()
+        const evidence=(step,hit,start=step)=>{
+          if (!contexts.has(start)) contexts.set(start,Study.opponentContext(t,start))
+          const ctx=contexts.get(start)
+          if (!ctx && (players||depth)) return null
+          if (players && Math.min(ctx.players,4)!==players) return null
+          if (depth && (ctx.depth<=20?20:ctx.depth<=50?50:100)!==depth) return null
           const a=t.log[step-1]
-          return {id,step,hit,position:pos(t,who),label:a.label,amount:a.amount}
+          return {id,step,hit,start,ctx,position:pos(t,who),label:a.label,amount:a.amount}
         }
         const missing=t.log.findIndex(a=>a.i===who && (a.s===0||a.s===1) && typeof a.canRaise!=='boolean')
-        if (missing>=0) data.missing.push(evidence(missing+1,false))
+        const absent=missing>=0 && evidence(missing+1,false)
+        if (absent) data.missing.push(absent)
         Study.opponentReport([t])[who-1].forEach((entries,j)=>{
-          for (const item of entries) data.rows[j].push(evidence(item.step,item.hit))
+          for (const {step,hit,start} of entries) {
+            const row=evidence(step,hit,start)
+            if (!contexts.get(start)) data.unknown++
+            if (row) {data.rows[j].push(row);matched=true}
+          }
         })
+        if (matched) data.matched++
       })
       if (modal.open && anchor===$('#modal .content')) {report=data;render()}
     } catch {
@@ -696,9 +716,11 @@ const OpponentArchive=(()=>{
     show(seats[report.who]+' · '+title,`<section class="riverWorkshop">
       ${action('back','回篩選結果')}
       <p>第 ${offset+1}–${Math.min(offset+10,list.length)} 手，共 ${list.length} 手</p>
-      ${list.slice(offset,offset+10).map(({id,step,hit,position,label,amount},i)=>`<section>
+      ${list.slice(offset,offset+10).map(({id,step,hit,position,label,amount,ctx,start},i)=>`<section>
         <b>${localDay(new Date(id[0]))} · 桌 ${id[2]} · 第 ${id[3]} 手 · ${position}</b>
-        <p>步驟 ${step} · ${j===4?'缺加注權紀錄':(hit?'有':'未')+title} · ${esc(label)}${amount?' '+amount+' BB':''}</p>
+        <p>步驟 ${step} · ${j===4?'缺加注權紀錄':(hit?'有':'未')+title} · ${esc(label)}${amount?' '+esc(String(amount))+' BB':''}</p>
+        ${ctx?`<p>機會在步驟 ${start} · 有效 ${ctx.depth} BB · ${ctx.players} 人在局（已全下 ${ctx.allIn} 人）</p>
+          <small>決策前底池 ${ctx.before} BB · 已投入 ${ctx.paid} BB · 剩餘 ${ctx.left} BB · 需跟 ${ctx.call} BB</small>`:'<p>深度與投入無法核對</p>'}
         ${action('hand-'+j+'-'+(offset+i),'回看原手','secondary wide')}</section>`).join('')}
       <div class="coachActions">${offset?action('detail-'+j+'-'+(offset-10),'上一頁'):''}${offset+10<list.length?action('detail-'+j+'-'+(offset+10),'下一頁'):''}</div>
     </section>`)
@@ -706,7 +728,7 @@ const OpponentArchive=(()=>{
   async function command(arg) {
     const [op,metric,index]=arg.split('-'),j=+metric,n=+index
     if (op==='open') return load(1,'',0,7)
-    if (op==='apply') return load(+$('#oppWho').value,$('#oppSeat').value,+$('#oppTable').value,+$('#oppDays').value)
+    if (op==='apply') return load(+$('#oppWho').value,$('#oppSeat').value,+$('#oppTable').value,+$('#oppDays').value,+$('#oppDepth').value||0,+$('#oppPlayers').value||0)
     if (!report) return
     if (op==='back') return render()
     if (op==='detail') return detail(j,n)
@@ -717,7 +739,7 @@ const OpponentArchive=(()=>{
         const [t]=await routeHands([item.id])
         if (!modal.open || anchor!==$('#modal .content')) return
         const a=t?.log?.[item.step-1]
-        if (!a || a.i!==report.who || a.amount!==item.amount || a.label!==item.label ||
+        if (!a || JSON.stringify(Study.opponentContext(t,item.start))!==JSON.stringify(item.ctx) || a.i!==report.who || a.amount!==item.amount || a.label!==item.label ||
           JSON.stringify(journalId(t,item.id[1]))!==JSON.stringify(item.id)) throw Error()
         review(t,action('detail-'+j+'-'+(n-n%10),'回對手機會清單','secondary wide'))
       } catch {if (modal.open && anchor===$('#modal .content')) show('無法核對原手','封存已變動或無法讀取。')}
@@ -909,7 +931,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
