@@ -33,7 +33,7 @@ const RangeLesson = (() => {
       Object.hasOwn(labels,r.choice) && typeof r.expected === 'string' && Object.hasOwn(labels,r.expected)
   }
   function verify(r) {
-    if (!usable(r) || !['1.3.12','1.3.13','1.3.14','1.3.15','1.3.16'].includes(r.version)) return null
+    if (!usable(r) || !['1.3.12','1.3.13','1.3.14','1.3.15','1.3.16','1.3.17'].includes(r.version)) return null
     const { left, right, delta } = calculate(r)
     return left && right && r.evA === left.ev && r.evB === right.ev &&
       r.delta === delta && r.expected === choice(delta) ? r : null
@@ -147,7 +147,7 @@ const RangeLesson = (() => {
       ${q.feedback ? '<small>'+esc(q.feedback)+'</small>' : ''}
       ${q.remaining ? btn('weight:rangeDue','下一題複習 · 還有 '+q.remaining+' 手','primary wide') : ''}
       <div class="coachActions">${btn('weight:rangeNext','同尺度新題 →','primary')}${btn('weight:rangeRetry','原題重試','secondary')}</div>
-      ${q.returnList ? btn(q.returnList,'返回篩選紀錄','secondary wide') : ''}
+      ${q.returnList ? btn(q.returnList,q.returnList.startsWith('weight:pair-')?'返回異日錯因':'返回篩選紀錄','secondary wide') : ''}
       ${row.quiz ? `<div class="coachActions">${btn('weight:report','本組回顧','secondary')}${row.step<4?btn('weight:following','下一手解析 →','primary'):''}</div>` : ''}
       ${originPanel(q)}
       ${compareAttempts(q)}

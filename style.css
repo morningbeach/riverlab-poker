@@ -3282,3 +3282,6 @@ nav button[data-do='nav:drill']:not(.selected) {
 .checkScore { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; font-size: 14px; }
 .checkScore strong { white-space: nowrap; color: var(--green); }
 .routeReason small { display: block; padding-bottom: 12px; }
+.sixRanks { background: #122925; padding: 0 12px; border-radius: 12px; }
+.sixRanks > div { display: flex; justify-content: space-between; gap: 6px; padding-block: 6px; border-top: 1px solid var(--edge); }
+.sixRanks small { display: block; padding-block: 8px; }

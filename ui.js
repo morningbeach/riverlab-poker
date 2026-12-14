@@ -750,7 +750,7 @@ function displayFrame(i) {
 const blindFields = ['model', 'version', 'day', 'offset', 'id', 'index', 'at', 'hole', 'board', 'hero', 'opponent',
   'call', 'before', 'range', 'assumption', 'choice', 'retry', 'wins', 'ties', 'n', 'callEV', 'status', 'delayed', 'reviewOf', 'stage']
 function blindDateValid(r) {
-  if (!['1.3.10','1.3.11','1.3.12','1.3.13','1.3.14','1.3.15','1.3.16'].includes(r.version)) return r.day === undefined && r.offset === undefined
+  if (!['1.3.10','1.3.11','1.3.12','1.3.13','1.3.14','1.3.15','1.3.16','1.3.17'].includes(r.version)) return r.day === undefined && r.offset === undefined
   if (!Number.isInteger(r.offset) || r.offset < -840 || r.offset > 720) return false
   return new Date(r.at - r.offset * 60000).toISOString().slice(0, 10) === r.day
 }
@@ -788,7 +788,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -935,8 +935,79 @@ async function blindHistory(download = false) {
     ${btn('close', '關閉紀錄', 'primary wide')}</div>`)
 }
 let blindRun = null, blindPlan = []
+let routeReset
+function savedRouteAnswers(marker,records) {
+  return marker.times.map((at,i)=>{
+    const matches=records.filter(r=>r.at===at && JSON.stringify(r.id)===JSON.stringify(marker.ids[i]))
+    const r=matches[0]
+    if (matches.length!==1 || !validBlind(r) || r.retry) return null
+    const {hole,board,choice,range,call,before}=r
+    const {wins,ties,n,equity}=Study.river(hole,board,riverRanges[range],evaluate)
+    const total=before+call, ev=equity*total-call, edge=(2*wins+ties)*total-2*n*call
+    if (ev!==r.callEV || n!==r.n || wins!==r.wins || ties!==r.ties) return null
+    return {hole,board,choice,range,call,total,wins,ties,n,ev,edge,lower:choice==='call'?edge<0:edge>0}
+  })
+}
+function routeReportCard(marker,answers) {
+  routeReset=marker
+  const details=answers.map((r,i)=>{
+    const {choice,range,wins,ties,n,call,total,ev}=r
+    return `<details class="routeReason"><summary>第 ${i+1} 手 · ${choice==='call'?'跟注':'棄牌'} · ${r.lower?'再看一次':r.edge?'較高 EV':'等值'}</summary>
+      <div class="lessonCards"><div class="cards mini">${cards(r.hole)}</div><div class="cards mini">${cards(r.board)}</div></div>
+      <p>假設 ${riverRanges[range].join('、')}。門檻 ${call} ÷ ${total} ≈ ${Study.pct(call/total)}。</p>
+      <p>跟注 EV = (${wins} + ${ties} ÷ 2) ÷ ${n} × ${total} − ${call} ≈ ${ev.toFixed(3)} BB。棄牌 EV = 0。</p></details>`
+  }).join('')
+  show('常見路線 · 首答回看',`<div class="riverWorkshop">${routeLesson({answers})}${details}
+    <small>假設範圍等權枚舉，無抽水。原局 GTO 未評分。重新選題會取代本組連結，逐手答案仍在盲練紀錄。</small>
+    ${btn('routeRestart','重新選題','primary wide')}${btn('close','返回','secondary wide')}</div>`)
+}
+async function resumeRoute(marker,records,origin,active) {
+  const {ids,times}=marker
+  const missing=()=>{
+    routeReset=marker
+    show('常見路線暫停','<p>找不到完整封存或首答，未跳過任何題目。請確認使用原裝置。重新選題只會清除本組連結，保留既有答案。</p>'+
+      btn('routeRestart','放棄本組並重新選題','secondary wide')+btn('close','保留進度','primary wide'))
+  }
+  if (!Array.isArray(ids) || !ids.length || ids.length>5 || !Array.isArray(times) ||
+      times.length>ids.length || !ids.every(id=>Array.isArray(id) && id.length===4 && id.every(Number.isFinite))) return missing()
+  const answers=savedRouteAnswers(marker,records)
+  if (!answers.every(Boolean)) return missing()
+  if (times.length===ids.length) return routeReportCard(marker,answers)
+  const rows=await routeHands(ids)
+  if (!active()) return
+  if (ids.some((id,i)=>riverIndex(rows[i])<0)) return missing()
+  const line=riverLine(rows[0],riverIndex(rows[0]))
+  if (!line || rows.some(r=>riverLine(r,riverIndex(r))?.key!==line.key)) return missing()
+  const reason=`<details class="routeReason"><summary>接續常見路線 · 已答 ${times.length} / ${ids.length} 手</summary>
+    <p>沿用選題當時近 30 天最常見的單挑路線。此次不重新排序。</p>
+    <p>${line.line.map((s,j)=>streets[j]+' '+esc(s)).join('<br>')}</p></details>`
+  blindRun={marker,origin,reason,answers,range:answers.at(-1)?.range||0,
+    returnTo:page==='coach'?'教練':'原清單',batch:{rows,ids,offset:0}}
+  return presentBlind(times.length)
+}
+async function saveRouteAnswer(run,index,range,choice,spot) {
+  run.busy=true
+  const {hole,board,call,before,hero,opponent}=spot
+  const {n,wins,ties,equity}=Study.river(hole,board,riverRanges[range],evaluate)
+  const at=Date.now(),date=new Date(at)
+  const marker={...run.marker,times:[...run.marker.times,at]}
+  const record={model:'river-range-1',version:riverlabVersion,status:'unscored',
+    id:run.batch.ids[run.i],hole,board,call,before,hero,opponent,index,at,day:localDay(date),
+    offset:date.getTimezoneOffset(),range,assumption:riverRanges[range],choice,retry:false,n,wins,ties,callEV:equity*(before+call)-call}
+  const active=()=>modal.open && run===blindRun && run.origin===archiveView && $('#routePending')===target
+  const target=$('#routePending')
+  if (target) target.textContent='正在儲存首答…'
+  try {
+    await writeRoute(run.marker,marker,record)
+  } catch (error) {
+    if (active() && target) target.textContent=error.message
+    return
+  } finally { run.busy=false }
+  run.marker=marker
+  if (active()) return riverWorkshop(index,range,choice,true)
+}
 // Keep the caller's filters mounted while the independent 30-day sample runs.
-async function popularRiver() {
+async function popularRiver(replace) {
   if (modal.open || !['coach','history'].includes(page)) return
   const origin = archiveView, startPage = page
   const now = new Date(Date.now()), to = localDay(now)
@@ -948,6 +1019,10 @@ async function popularRiver() {
   try {
     while (syncing) await syncing
     if (!active()) return
+    const local=await readBlind()
+    if (!active()) return
+    if (!local.complete) throw Error('Unavailable')
+    if (local.route && !replace) return await resumeRoute(local.route,local.rows,origin,active)
     const {practice} = await queryArchive({street:'blind',routes:true,from,to,popular:true})
     if (!active()) return
     if (!practice) return show('常見路線',`<p>${from} 至 ${to} 沒有可重建、從翻牌起單挑且河牌能完整跟注的封存決策。</p>
@@ -957,7 +1032,11 @@ async function popularRiver() {
       <p>${from} 至 ${to} 的全部五桌封存。只看翻牌起單挑的可盲練決策，同一路線的相同底牌與公牌只取最新一次。</p>
       <p>${route.hero} 對 ${route.opponent} · 最常見路線<br>${route.line.map((s,j)=>streets[j]+' '+esc(s)).join('<br>')}</p>
       <p>${ties>1?ties+' 條路線並列，優先最近出現的。':''}取最新 ${rows.length} 手，依公開行動次序分組，不分金額。常見程度不代表弱點。</p></details>`
-    blindRun = {origin,reason,answers:[],range:0,returnTo:page==='coach'?'教練':'原清單',batch:{rows,ids,offset:0}}
+    const marker={kind:'river-practice-1',ids,times:[],token:Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)}
+    try { await writeRoute(replace,marker) }
+    catch (err) { if (active()) show('常見路線暫停','<p>'+esc(err.message)+'</p>'); return }
+    if (!active()) return
+    blindRun = {marker,origin,reason,answers:[],range:0,returnTo:page==='coach'?'教練':'原清單',batch:{rows,ids,offset:0}}
     presentBlind(0)
   } catch {
     if (active()) show('常見路線','<p>未能讀取完整封存，請稍後重試。原篩選保留。</p>')
@@ -1063,7 +1142,10 @@ function blindRecommendation(recent) {
   const { example } = pick
   return blindReason(pick) + riverTransfer(example, example.range, example.choice, example.callEV, true)
 }
-function blindHomeCard({ rows, complete, pending }) {
+function blindHomeCard({ rows, complete, pending, route }) {
+  const nextRoute = !route ? '近 30 天常見路線 · 最多 5 手' :
+    route.times?.length===route.ids?.length ? '常見路線 · 首答回看' :
+    '接續常見路線 · 已答 '+route.times?.length+' / '+route.ids?.length
   const recent = blindFirst(rows)
   const pick = complete && blindPick(recent)
   const { total, due } = blindReviews(rows)
@@ -1073,7 +1155,7 @@ function blindHomeCard({ rows, complete, pending }) {
     <p>從封存練跟棄。原牌只比較假設範圍，GTO 未評分。</p></div>
     <div class="coachActions">
       ${complete && total ? btn('homeRiver:due', '複習 ' + due.length + ' 手 →', 'primary') : ''}
-      ${btn('popularRiver','近 30 天常見路線 · 最多 5 手','secondary')}${btn('blindLibrary', '挑選手牌', 'secondary')}${btn('blindHistory', '紀錄與複習', 'secondary')}${btn('weight:start','權重短課','secondary')}${btn('weight:range','範圍短課','secondary')}${btn('weight:history','短課紀錄','secondary')}</div>
+      ${btn('popularRiver',nextRoute,'secondary')}${btn('blindLibrary', '挑選手牌', 'secondary')}${btn('blindHistory', '紀錄與複習', 'secondary')}${btn('weight:start','權重短課','secondary')}${btn('weight:range','範圍短課','secondary')}${btn('weight:history','短課紀錄','secondary')}</div>
     ${pick ? `<div class="riverTransfer">${blindReason(pick)}
       <p>同位置與比例的新題採 river-lp-1，BTN 全下，雙方各 6 組牌。</p>
       <div class="coachActions">${btn('homeRiver:guide', '逐手練 5 手', 'primary')}${btn('homeRiver:test', '盲測 5 手', 'secondary')}</div></div>` : ''}`
@@ -1204,7 +1286,7 @@ function weightLab({ hole, board, before, call, hero, index }, range, tableNo) {
     <p>river-weight-1 · 相對下注權重，逐組枚舉後再四捨五入。僅試算，不改作答或 GTO 評分。</p>
     ${btn('weight:table', '用這手練權重 →', 'secondary wide')}</details><div id="weightRound"></div>`
 }
-function riverWorkshop(index, range, choice) {
+function riverWorkshop(index, range, choice, committed=false) {
   const reviewItem = blindRun?.plan?.[blindRun.i]
   const original = reviewItem?.original
   const spot = original || riverSpot(reviewing, index)
@@ -1218,6 +1300,8 @@ function riverWorkshop(index, range, choice) {
   if (run) {
     if (original && (original.range !== range || original.index !== index || run.answered)) return
     if (run.busy || run.origin !== archiveView || !selected || (run.answered && answer)) return
+    if (run.marker && answer && !run.attempt && !committed)
+      return saveRouteAnswer(run,index,range,choice,spot)
     run.range = range
     run.answered = !!answer
   }
@@ -1241,14 +1325,19 @@ function riverWorkshop(index, range, choice) {
         lower ? `此假設下${choice === 'call' ? '棄牌' : '跟注'}多 ${+Math.abs(ev).toFixed(2)} BB。` :
           `此假設下${choice === 'call' ? '跟注' : '棄牌'}較好。`
       const at = Date.now(), date = new Date(at)
-      blindQueue.push({
-        model: 'river-range-1', version: riverlabVersion, status: 'unscored',
-        id: run.batch.ids[run.i], hole, board, call, before, hero, opponent, index,
-        at, day: localDay(date), offset: date.getTimezoneOffset(), range, assumption: selected, choice,
-        ...(original && { delayed: true, reviewOf: original.at, stage: reviewItem.stage }),
-        retry: !!original || run.attempt++ > 0, n, wins, ties, callEV: ev,
-      })
-      saved = flushBlind()
+      if (committed) {
+        run.attempt++
+        saved=Promise.resolve()
+      } else {
+        blindQueue.push({
+          model: 'river-range-1', version: riverlabVersion, status: 'unscored',
+          id: run.batch.ids[run.i], hole, board, call, before, hero, opponent, index,
+          at, day: localDay(date), offset: date.getTimezoneOffset(), range, assumption: selected, choice,
+          ...(original && { delayed: true, reviewOf: original.at, stage: reviewItem.stage }),
+          retry: !!original || run.attempt++ > 0, n, wins, ties, callEV: ev,
+        })
+        saved = flushBlind()
+      }
     }
     const verdict = !edge ? '兩者相同' : edge > 0 ? '跟注較高' : '棄牌較高'
     return `<section><b>${i ? '換個假設' : '你選了' + (choice === 'call' ? '跟注' : '棄牌')} · ${riverRanges[r].join('、')}</b>
@@ -1266,7 +1355,8 @@ function riverWorkshop(index, range, choice) {
     <div class="cards mini">${cards(hole)}</div><div class="cards mini">${cards(board)}</div>
     <p>下注前 ${before - call} BB，現在 ${before} BB。${run && !answer ? '先估算打平需要的權益。' : threshold}</p>
     ${run && answer ? `<b class="green">${feedback}</b><span>${original ? '首答 · ' + (original.choice === 'call' ? '跟注' : '棄牌') : '原牌動作 · ' + esc(reviewing.log[index].label)}　GTO 未評分</span>${next}<small id="blindSaved" role="status">儲存中…</small>` : ''}
-    ${last && answer && run.answers ? routeLesson(run) : ''}
+    ${run?.marker && !answer ? '<small id="routePending" role="status">首答存入本機後可中斷續練。</small>' : ''}
+    ${last && answer && run.answers ? routeLesson(run)+btn('routeReview','逐手回看首答','secondary wide') : ''}
     ${answer ? results + (original ? '' : btn(run ? cmd + '-' + (1 - range) : cmd, '換範圍再試', 'secondary wide')) : options + moves}
     <p>原牌 GTO 未評分。這裡只比較跟注與棄牌，不考慮加注。對手範圍是假設，扣除可見牌後逐組等權枚舉，EV 用完整權益計算。試算不計入成績。</p>
     ${answer ? weightLab(spot, range, original ? original.id?.[2] : reviewing?.id+1) + rangeCompare(spot) : ''}
@@ -1577,6 +1667,14 @@ async function dispatch(cmd, element) {
         history.replaceState(null, '', location.pathname + (location.search || '') + '#river-practice')
       page = 'history'
       return openArchive({ ...archiveView?.criteria, street: 'blind' })
+    case 'routeReview':
+      if (modal.open && blindRun?.marker && blindRun.answers.length===blindRun.batch.rows.length)
+        return routeReportCard(blindRun.marker,blindRun.answers)
+      return
+    case 'routeRestart':
+      if (!modal.open || !routeReset) return
+      modal.close()
+      return popularRiver(routeReset)
     case 'popularRiver': return popularRiver()
     case 'riverRoutes':
     case 'hideRoutes':

@@ -108,6 +108,7 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
       }
     },
     queryArchive: (...args) => context.queryArchive(...args),
+    routeStatus: () => select('#routePending').textContent,
     warning: () => select('#storageWarning').textContent,
     preview: file => context.previewDrills(file),
     audit: (...args) => context.auditDrills(...args),
@@ -4223,8 +4224,8 @@ test('popular route uses local 30 days, distinct visible deals, five latest and 
     await ui.send('blindNext')
   }
   await flush()
-  assert.equal(new Set(db.blind.map(r=>r.board.join())).size,5)
-  assert.deepEqual(db.blind.map(r=>r.id[3]),[56,6,5,4,3])
+  assert.equal(new Set(db.blind.filter(r=>r.model).map(r=>r.board.join())).size,5)
+  assert.deepEqual(db.blind.filter(r=>r.model).map(r=>r.id[3]),[56,6,5,4,3])
   assert.equal(ui.html(),page)
 })
 
@@ -4252,7 +4253,7 @@ test('popular route from coach handles no data, one distinct sample and tied rou
   assert.match(ui.dialog(),/你選棄牌。假設 AA、KK、QQ，跟注 EV/)
   await ui.send('blindNext')
   await flush()
-  assert.deepEqual(db.blind.map(r=>r.retry),[false,true])
+  assert.deepEqual(db.blind.filter(r=>r.model).map(r=>r.retry),[false,true])
 })
 
 test('range recheck is due after completion day, ignores same-day restarts, resumes overnight and compares five to five',async()=>{
@@ -4304,4 +4305,127 @@ test('range recheck is due after completion day, ignores same-day restarts, resu
   rows.at(-1).hole=rows[1].hole
   assert.equal(next.weight.rangePlan(rows).checks.pairs.length,0)
   assert.equal(next.weight.rangePlan(freshDB.weights.slice(0,-1)).checks.pairs.length,0)
+})
+
+test('route progress commits atomically, skips no answers and reopens a completed set without disclosing the marker',async()=>{
+  const db=drillDB()
+  seedBlind(db,2)
+  const entry=[...db.replays.values()][0]
+  const {deal,act}=require('../engine')
+  const hand=deal(4,1,100,0,'Ts Th 2h 4d 6c 8s 9s'.split(' '))
+  for(const a of ['fold','fold','fold','call','fold','call','call','call','call','call']) act(hand,a)
+  act(hand,'raise',2)
+  act(hand,'call')
+  entry.hand={...hand,completedAt:entry.id[0]}
+  async function open(){
+    const ui=app(new Map(),db)
+    ui.setTime(+new Date(2026,11,14,12))
+    await ui.send('nav:coach')
+    await ui.send('popularRiver')
+    return ui
+  }
+  const ui=await open(), other=await open()
+  assert.match(ui.dialog(),/1 \/ 2/)
+  db.failImport(true)
+  await ui.send('workshop:11-0-fold')
+  assert.match(ui.routeStatus(),/進度未寫入/)
+  assert.doesNotMatch(ui.dialog(),/原牌動作/)
+  assert.equal(db.blind.length,1)
+  db.failImport(false)
+  await ui.send('workshop:11-1-call')
+  await other.send('workshop:11-0-fold')
+  assert.match(other.routeStatus(),/其他分頁/)
+  assert.equal(db.blind.length,2)
+  const marker=db.blind.find(r=>r.kind)
+  assert.deepEqual(Object.keys(marker).sort(),['ids','kind','times','token'])
+  assert.equal(marker.times.length,1)
+  db.replays.delete(JSON.stringify(entry.id))
+  assert.match((await open()).dialog(),/找不到完整封存/)
+  db.replays.set(JSON.stringify(entry.id),entry)
+  const next=await open()
+  assert.match(next.dialog(),/2 \/ 2/)
+  assert.doesNotMatch(next.dialog(),/原牌動作|你選跟注/)
+  await next.send('workshop:11-1-fold')
+  const review=await open()
+  assert.match(review.dialog(),/常見路線 · 首答回看/)
+  assert.match(review.dialog(),/第 1 手 · 跟注/)
+  assert.match(review.dialog(),/第 2 手 · 棄牌/)
+  const file=await review.download('blindBackup')
+  assert.equal(file.total,2)
+  assert.doesNotMatch(JSON.stringify(file),/token|river-practice-1/)
+  await review.send('routeRestart')
+  assert.match(review.dialog(),/河牌盲練 · 1 \/ 2/)
+  assert.equal((await review.download('blindExport')).length,2)
+})
+
+test('paired range details keep the selected date through next hand, retry and missing source',async()=>{
+  const db=drillDB(),ui=app(new Map(),db)
+  ui.setTime(+new Date(2026,6,1,12))
+  await ui.send('weight:starter')
+  await ui.send('weight:pick-a')
+  for (const day of [1,3]) {
+    ui.setTime(+new Date(2026,6,day,12))
+    await ui.send('weight:rangeQuiz-0.5')
+    for(let i=0;i<5;i++) {
+      const q=db.weights.at(-1).questions[i]
+      const right=ui.range.record(ui.range.make(q,q),'a').expected
+      await ui.send('weight:q-'+i+'-'+(day===1?(right==='a'?'b':'a'):right))
+    }
+  }
+  const first=ui.round().match(/weight:pair-[a-z0-9-]+_[a-z0-9-]+_first/)[0]
+  const second=first.replace('_first','_second')
+  await ui.send(first)
+  assert.match(ui.round(),/首測 · 2026-07-01/)
+  assert.match(ui.round(),/吻合 0 \/ 5 · 等值誤判 \d 手 · 方向相反 \d 手/)
+  assert.equal(ui.round().match(/weight:open-/g).length,5)
+  await ui.send('weight:open-1')
+  await ui.send('weight:following')
+  assert.ok(ui.round().includes(first))
+  await ui.send('weight:rangeRetry')
+  await ui.send('weight:pick-a')
+  assert.match(ui.round(),/返回異日錯因/)
+  await ui.send(first)
+  assert.match(ui.round(),/吻合 0 \/ 5/)
+  await ui.send(second)
+  assert.match(ui.round(),/複測 · 2026-07-03/)
+  assert.match(ui.round(),/吻合 5 \/ 5/)
+  db.weights.splice(2,1)
+  await ui.send(first)
+  assert.match(ui.round(),/資料不完整/)
+  assert.doesNotMatch(ui.round(),/weight:open-/)
+})
+
+test('eliminated player can finish, reload standings, export and review the exit without rewriting the result',async()=>{
+  const key='riverlab-six-1'
+  const initial={model:'six-2',seed:3,depth:20,settings:{every:6,ante:0.5},
+    hands:[[[3,'fold',0],[4,'fold',0],[5,'fold',0],[0,'raise',19.5],[1,'fold',0],[2,'call',18.5]]]}
+  const store=new Map([[key,JSON.stringify(initial)]])
+  const ui=app(store)
+  await ui.send('six:open')
+  assert.match(ui.dialog(),/模擬至賽事結束/)
+  const set=store.set.bind(store)
+  store.set=(k,v)=>{if (k===key) throw Error('quota');return set(k,v)}
+  await ui.send('six:finish')
+  assert.match(ui.dialog(),/儲存失敗/)
+  assert.equal(store.get(key),JSON.stringify(initial))
+  store.set=set
+  await ui.send('six:finish')
+  assert.match(ui.dialog(),/最終名次 · 你第 6 名/)
+  assert.doesNotMatch(ui.dialog(),/six:finish|six:call|sixICM/)
+  const done=store.get(key), resume=app(store)
+  await resume.send('six:open')
+  assert.equal(resume.dialog(),ui.dialog())
+  const file=await resume.download('six:export')
+  assert.equal(file.complete,true)
+  assert.equal(file.standings.length,6)
+  assert.equal(file.standings.reduce((n,r)=>n+r.points,0),100)
+  assert.ok(file.rows.slice(1).every(r=>r.hole.length===0))
+  await resume.send('six:prices')
+  assert.match(resume.dialog(),/1 手 · 1 次/)
+  assert.match(resume.dialog(),/1 ÷ \(4.5 ＋ 1\) ≈ 18.2%/)
+  assert.doesNotMatch(resume.dialog(),/最終名次|冠軍|亞軍/)
+  await resume.send('six:view-1')
+  assert.match(resume.dialog(),/你已出局/)
+  assert.doesNotMatch(resume.dialog(),/最終名次/)
+  assert.equal(done,store.get(key))
 })

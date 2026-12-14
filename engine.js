@@ -111,6 +111,7 @@ function limits(t) {
     call,
     max,
     min: Math.min(max, t.price + t.increment),
+    ...(t.tournament && {eligible}),
     odds: call ? call / (eligible + call) : 0,
     raise:
       max > t.price &&
@@ -222,6 +223,7 @@ function act(t, action, to) {
     amount,
     before,
     call: l.call,
+    ...(t.tournament && i===0 && l.call>0 && {eligible:l.eligible}),
     odds: l.odds,
     canRaise: l.raise,
   })
@@ -462,9 +464,31 @@ function sixHand(seed,num,stacks,previousButton,previousBig,settings) {
   advance(t)
   return t
 }
+// Standings are derived from settled balances. Players eliminated on the
+// same deal share their occupied payout slots only when initial stacks tie.
+function sixStandings(t) {
+  const prior=t.exits || []
+  if (!t.done) return prior
+  const live=t.p.filter(p=>p.stack>0)
+  const out=t.p.filter(p=>p.initial && !p.stack).sort((a,b)=>b.initial-a.initial || a.id-b.id)
+  const results=[]
+  if (live.length===1) results.push({seat:live[0].id,hand:t.num,place:1,slot:1,tied:1,points:65})
+  for (let i=0;i<out.length;) {
+    let j=i+1
+    while (j<out.length && out[j].initial===out[i].initial) j++
+    const place=live.length+i+1, tied=j-i
+    const points=place===2 ? 35/tied : 0
+    for (let k=i;k<j;k++)
+      results.push({seat:out[k].id,hand:t.num,place,slot:live.length+k+1,tied,points})
+    i=j
+  }
+  return results.concat(prior)
+}
 function sixNext(t) {
-  if (!t.done || !t.tournament || !t.p[0].stack) throw Error('Cannot continue')
-  return sixHand(t.seed,t.num+1,t.p.map(p=>p.stack),t.btn,t.bb,t.settings)
+  if (!t.done || !t.tournament || t.p.filter(p=>p.stack).length<2) throw Error('Cannot continue')
+  const next=sixHand(t.seed,t.num+1,t.p.map(p=>p.stack),t.btn,t.bb,t.settings)
+  next.exits=sixStandings(t)
+  return next
 }
 function sixBots(t) {
   while (!t.done && t.turn!==0) {
@@ -494,4 +518,4 @@ function sixRestore(data,visit) {
   if (!t.done && t.turn!==0) throw Error('Incomplete decision')
   return t
 }
-if (typeof module!=='undefined') Object.assign(module.exports,{sixHand,sixNext,sixBots,sixRestore})
+if (typeof module!=='undefined') Object.assign(module.exports,{sixHand,sixNext,sixBots,sixRestore,sixStandings})

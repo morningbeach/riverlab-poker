@@ -518,13 +518,44 @@ function flushBlind() {
   })()
   return blindWriting
 }
+// Store only ordered archive keys and links to first answers. The marker
+// and the answer commit in one transaction, including the stale-tab check.
+const routeMarker = r=>r?.kind==='river-practice-1'
+async function writeRoute(previous,next,answer) {
+  let conflict=false
+  try {
+    await changeAnswers('riverlab-blind',(rows,keys,store)=>{
+      const i=rows.findIndex(routeMarker)
+      if (JSON.stringify(rows[i])!==JSON.stringify(previous) ||
+          (answer && rows.some(r=>r.at===answer.at && JSON.stringify(r.id)===JSON.stringify(answer.id)))) {
+        conflict=true
+        throw Error('Changed')
+      }
+      if (i>=0) store.delete(keys[i])
+      if (answer) store.add(answer)
+      if (next) store.add(next)
+    })
+  } catch {
+    throw Error(conflict?'其他分頁已變更進度，請重開常見路線。':'進度未寫入。請檢查儲存空間後重試。')
+  }
+}
+function routeHands(ids) {
+  return journalTransaction('readonly',tx=>{
+    const rows=Array(ids.length)
+    ids.forEach((id,i)=>{
+      const read=tx.objectStore('replays').get(id)
+      read.onsuccess=()=>{rows[i]=read.result?.hand}
+    })
+    return rows
+  })
+}
 async function readBlind() {
   while (blindWriting) await blindWriting
   // Take the pending snapshot before any later writer can start.
   const pending = blindQueue.slice()
   try {
     const rows = await answerJournal('riverlab-blind')
-    return { rows: rows.concat(pending).sort((a, b) => a?.at - b?.at), raw: rows,
+    return { route:rows.find(routeMarker), rows: rows.filter(r=>!routeMarker(r)).concat(pending).sort((a, b) => a?.at - b?.at), raw: rows,
       pending: pending.length, complete: true }
   } catch {
     return { rows: pending, pending: pending.length, complete: false }

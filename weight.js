@@ -161,14 +161,14 @@ const WeightLesson = (() => {
     for (const rows of sets.values()) {
       rows.sort((a,b)=>a.step-b.step)
       const root = rows[0], size = sizeOf(root)
-      if (rows.length!==5 || rows.some((r,i)=>r.step!==i || sizeOf(r)!==size ||
+      if (rows.length!==5 || !/^[a-z0-9-]{3,76}$/.test(root.quiz) || rows.some((r,i)=>r.step!==i || sizeOf(r)!==size ||
           r.started!==root.started || (i && r.at<rows[i-1].at)) ||
           !validDay(root.started) || !validDay(rows[4].day)) continue
       const keys = rows.map(boardKey)
       const repeated = keys.some(k=>seen.has(k)) || new Set(keys).size!==5
       keys.forEach(k=>seen.add(k))
       if (repeated) continue
-      const score = {root,size,correct:rows.filter(matches).length,day:rows[4].day,end:rows[4].at}
+      const score = {root,rows,size,correct:rows.filter(matches).length,day:rows[4].day,end:rows[4].at}
       const first = pending.get(size)
       if (first) {
         if (root.started>=first.date && root.at>=first.end) {
@@ -185,10 +185,48 @@ const WeightLesson = (() => {
     const waiting = [...pending.values()].sort((a,b)=>a.end-b.end)
     return {waiting,due:waiting.filter(x=>x.date<=today),pairs:pairs.reverse()}
   }
+  // Use both immutable set IDs. Newer exams must not shift the user's return link.
+  function pairLink({first,second},side) {
+    return 'pair-'+first.root.quiz+'_'+second.root.quiz+'_'+side
+  }
+  async function openPair(action) {
+    const target=$('#weightRound')
+    if (!modal.open || !target) return
+    const side=action.endsWith('_first')?'first':'second'
+    let raw
+    try { raw=await answerJournal(dbName) }
+    catch { return toast('讀取失敗，請重試。') }
+    if (!modal.open || target!==$('#weightRound')) return
+    const pair=rangePlan(raw).checks.pairs.find(p=>pairLink(p,side)===action)
+    current=null
+    journal=[]
+    returnList=null
+    modal.scrollTop=0
+    if (!pair || ![...pair.first.rows,...pair.second.rows].every(r=>RangeLesson.verify(r))) {
+      target.innerHTML='<p>這組資料不完整或已變更，請重新查看範圍紀錄。</p>'+btn('weight:ranges','回範圍紀錄','secondary wide')
+      return
+    }
+    const item=pair[side], name=side==='first'?'首測':'複測'
+    const other=side==='first'?'second':'first'
+    const {tie,direction}=RangeLesson.debrief(item.rows)
+    lessonTitle('異日對照 · '+name)
+    journal=item.rows
+    returnList='weight:'+action
+    target.innerHTML=`<section class="riverWorkshop weightClass">
+      <b>${name} · ${esc(item.root.started)} · ${sizeLabel(item.size)}</b>
+      <p>吻合 ${item.correct} / 5 · 等值誤判 ${tie} 手 · 方向相反 ${direction} 手</p>
+      ${journal.map((r,i)=>btn('weight:open-'+i,'第 '+(i+1)+' 手 · '+RangeLesson.labels[r.choice]+'　'+
+        (matches(r)?'吻合':r.choice==='tie'||r.expected==='tie'?'等值誤判':'方向相反')+' ›','weightEntry')).join('')}
+      ${btn('weight:'+pairLink(pair,other),'切換至'+(side==='first'?'複測':'首測')+' · '+esc(pair[other].root.started),'primary wide')}
+      <small>只列原本五手。重試不改分數。不同題面無法單憑吻合數判斷進步。GTO 未評分。</small>
+      ${btn('weight:ranges','回範圍紀錄','secondary wide')}</section>`
+  }
   function checkPair({first,second}) {
     const line = (name,r)=>`<p class="checkScore"><span>${name} · ${esc(r.root.started)}</span><strong>${r.correct} / 5</strong></p>`
     return `<div class="rangeReason"><b>異日對照 · ${sizeLabel(first.size)}</b><p>開始日期與吻合手數</p>
       ${line('首測',first)}${line('複測',second)}
+      <div class="coachActions">${btn('weight:'+pairLink({first,second},'first'),'首測錯因','secondary')}
+        ${btn('weight:'+pairLink({first,second},'second'),'複測錯因','secondary')}</div>
       <small>每組五手不同牌面，難度可能不同。只比較假設下的判斷，不能據此認定進步。</small></div>`
   }
   function checkPrompt({checks,sessions},compact) {
@@ -306,7 +344,7 @@ const WeightLesson = (() => {
   }
   function rangeReport(rows,raw) {
     const checks = rangePlan(raw).checks
-    const pair = checks.pairs.find(x=>x.second.root.quiz===rows[0].quiz)
+    const pair = checks.pairs.find(x=>x.second.root.quiz===rows[0].quiz || x.first.root.quiz===rows[0].quiz)
     const scheduled = checks.waiting.find(x=>x.size===sizeOf(rows[0]))
     lessonTitle('範圍 · 五手回顧')
     journal = rows
@@ -437,7 +475,7 @@ const WeightLesson = (() => {
     Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0,10) === s
   function verify(r) {
     const range = isRange(r)
-    if ((!range && !usable(r)) || r.status !== 'unscored' || !['1.3.10','1.3.11','1.3.12','1.3.13','1.3.14','1.3.15','1.3.16'].includes(r.version) ||
+    if ((!range && !usable(r)) || r.status !== 'unscored' || !['1.3.10','1.3.11','1.3.12','1.3.13','1.3.14','1.3.15','1.3.16','1.3.17'].includes(r.version) ||
         (!range && !['practice','table','target','blind'].includes(r.source)) || typeof r.retry !== 'boolean' ||
         r.at < 0 || r.at > Date.now() || Object.keys(r).some(k => !fieldsFor(r).includes(k)) ||
         !Number.isSafeInteger(2*r.before) || !Number.isSafeInteger(2*r.call)) return null
@@ -447,15 +485,15 @@ const WeightLesson = (() => {
       if (typeof r.id !== 'string' || !/^[a-z0-9-]{3,80}$/.test(r.id) ||
           !blindDateValid(r) || (r.retry ? typeof r.parent !== 'string' : 'parent' in r)) return null
       if (!r.retry && (r.source === 'blind' || (range && 'quiz' in r))) {
-        if (range && !['1.3.14','1.3.15','1.3.16'].includes(r.version)) return null
+        if (range && !['1.3.14','1.3.15','1.3.16','1.3.17'].includes(r.version)) return null
         if (!Number.isInteger(r.step) || r.step < 0 || r.step > 4 || typeof r.quiz !== 'string' ||
             r.id !== r.quiz + '-' + r.step || !validDay(r.basis) || !validDay(r.started) ||
             r.started < r.basis) return null
       } else if (['quiz','step','basis','started'].some(k => k in r)) return null
     }
-    if ('interval' in r && (!range || !r.retry || !['1.3.13','1.3.14','1.3.15','1.3.16'].includes(r.version) || !intervals.includes(r.interval))) return null
+    if ('interval' in r && (!range || !r.retry || !['1.3.13','1.3.14','1.3.15','1.3.16','1.3.17'].includes(r.version) || !intervals.includes(r.interval))) return null
     if (['tableNo','heroPos','decision'].some(k=>k in r) &&
-        (!range || !['1.3.14','1.3.15','1.3.16'].includes(r.version) || r.quiz || r.retry || !validOrigin(r))) return null
+        (!range || !['1.3.14','1.3.15','1.3.16','1.3.17'].includes(r.version) || r.quiz || r.retry || !validOrigin(r))) return null
     if (range) return RangeLesson.verify(r)
     const { equity, ev, threshold, crossing } = question(r, r.source, r.retry, r.weight).result
     const same = (x,y) => x === y || (Number.isFinite(x) && Number.isFinite(y) && Math.abs(x-y) <= 1e-7)
@@ -1003,6 +1041,7 @@ const WeightLesson = (() => {
       if (sample) return downloadHands('riverlab-range-sample.json',sample.rows.map(serialize),sample.header)
       return
     }
+    if (/^pair-[a-z0-9-]+_[a-z0-9-]+_(first|second)$/.test(action)) return openPair(action)
     if (action === 'trace') return traceRange()
     if (action==='repeatQuiz' && modal.open && journal[0]?.quiz && isRange(journal[0]))
       return openQuiz(sizeOf(journal[0]),true,journal[0])
@@ -1122,7 +1161,7 @@ const WeightLesson = (() => {
         const next = newComparison(hand)
         if (!next) return toast('找不到新題，請再試一次。')
         current = next
-      } else if (row && action === 'rangeRetry') current = RangeLesson.make(hand,row)
+      } else if (row && action === 'rangeRetry') current = {...RangeLesson.make(hand,row),returnList:current.returnList}
       else if (!row && action.startsWith('pick-')) {
         const result = RangeLesson.record(current,action.slice(5))
         if (!result) return

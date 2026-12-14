@@ -222,6 +222,75 @@ const Academy = (() => {
     return `<div class="sixLevel">盲注 ${small} / ${big} · 前注 ${ante} · ${info}<br>
       剩 ${+(t.p[0].stack/big).toFixed(2)} 個當前大盲 · 牌桌金額用起始 BB</div>`
   }
+  function standingsPanel(t) {
+    const rows=sixStandings(t)
+    const final=rows.length===6
+    const entrants=t.p.filter(p=>t.done?p.stack:p.initial).length
+    const mine=rows.find(r=>!r.seat)
+    const title=final?'最終名次':entrants>2?'距獎金圈還差 '+(entrants-2)+' 人出局':'剩餘玩家已進獎金圈'
+    const rank=r=>(r.tied>1?'並列':'')+'第 '+r.place+' 名'
+    return `<details class="sixRanks" ${final?'open':''}><summary>${title}${mine?' · 你'+rank(mine):''}</summary>
+      ${rows.map(r=>`<div class="${r.seat?'':'green'}"><span>${rank(r)} · ${seats[r.seat]}</span>
+        <b>${+r.points.toFixed(3)} 點</b></div>`).join('')}
+      <small>冠軍 65、亞軍 35 虛擬點。先按出局手次，再比手前籌碼，同手同碼平分所占名次的點數。顯示至小數三位。ICM 權益另計。</small>
+      ${mine && mine.hand<t.num ? btn('six:view-'+mine.hand,'回看我的出局手','secondary wide'):''}</details>`
+  }
+  // Select one decision per completed hand. No future cards, opponent holes,
+  // showdown results or subsequent bets enter the price calculation.
+  function priceReview() {
+    const picks=[]
+    let decisions=0
+    sixRestore(race,t=>{
+      if (!t.done || !t.p[0].initial) return
+      const calls=t.log.filter(a=>a.i===0 && a.call>0)
+      decisions+=calls.length
+      if (!calls.length) return
+      const a=calls.sort((x,y)=>y.call-x.call)[0]
+      picks.push({num:t.num,hole:t.p[0].hole,board:t.board.slice(0,[0,3,4,5][a.s]),role:t.p[0].role,a})
+    })
+    const examples=picks.sort((a,b)=>b.a.call-a.a.call || b.num-a.num).slice(0,3)
+    show('六人賽 · 跟注門檻',`<section class="riverWorkshop">
+      <b>${picks.length} 手 · ${decisions} 次面對下注或盲注</b>
+      <p>已結算的手牌各取一次最高跟注額，再取金額最大的三手。單位為起始 BB。金額只用來選題。</p>
+      ${examples.map(({num,hole,board,role,a})=>`<section>
+        <b>第 ${num} 手 · ${role} · ${streets[a.s]}</b>
+        <div class="lessonCards"><div class="cards mini">${cards(hole)}</div><div class="cards mini">${cards(board)}</div></div>
+        <p>底池 ${a.before}，其中你能爭取 ${a.eligible}。再跟 ${a.call}，平均拿回幾成底池才打平？</p>
+        <details class="routeReason"><summary>看算式與當時動作</summary>
+        <p>${a.call} ÷ (${a.eligible} ＋ ${a.call}) ≈ ${S.pct(a.odds)}。</p>
+        <p>${a.before>a.eligible?'有 '+(a.before-a.eligible)+' 超出你能爭取的部分。若用整池計算，會低估門檻。':'你可爭取目前全部底池。'}當時動作為${esc(a.label)}${a.amount?' '+a.amount:''}。</p>
+        <p>假設只拿回 ${S.pct(a.odds/2)}，平均淨值為 −${a.call/2} BB。</p>
+        ${btn(num===table.num?'six:open':'six:view-'+num,'回看本手','secondary wide')}</details>
+      </section>`).join('') || '<p>目前還沒有符合的決策。完成一手再回來。</p>'}
+      <small>只計算無抽水、跟注後不再下注或追加籌碼的打平門檻。多池用可爭取各池的合計期望份額。未估勝率、ICM 或 GTO 損失。</small>
+      ${btn('six:open','回到賽事','primary wide')}</section>`)
+  }
+  function persistRace(data,t) {
+    const hands = data.hands.slice()
+    hands[t.num-1] = t.log.map(a=>[a.i,a.action,a.amount])
+    const next = {...data,hands}
+    if (!raceSlot.write(next)) {
+      raceView(raceSlot.isCurrent() ? '儲存失敗，這次操作未生效。請釋放空間再試。' :
+        '存檔無法寫入或已由其他分頁變更。請重開後繼續，原檔保留。')
+      return false
+    }
+    race = next
+    table = t
+    return true
+  }
+  async function finishRace() {
+    // Yield between hands. Closing this dialog pauses at the last saved deal.
+    show('模擬剩餘賽事','<p id="raceProgress" role="status">逐手結算並儲存中…</p>'+btn('close','暫停並離開','secondary wide'))
+    const target=$('#raceProgress')
+    const active=()=>modal.open && target===$('#raceProgress')
+    while (table.p.filter(p=>p.stack).length>1) {
+      await new Promise(resolve=>setTimeout(resolve,0))
+      if (!active()) return
+      if (!persistRace(race,sixBots(sixNext(table)))) return
+      target.textContent='已存第 '+table.num+' 手 · 剩 '+table.p.filter(p=>p.stack).length+' 人'
+    }
+    if (active()) raceView()
+  }
   function raceView(note='',past=null) {
     const title = past ? '賽內回看' : '六人單桌賽'
     const warning = note || raceSlot.warning
@@ -229,15 +298,16 @@ const Academy = (() => {
     if (!table) return show(title,notice+`
       <p>選擇每人起始籌碼。每次決策自動存入本機，可隨時關閉續打。</p>
       ${sixOptions()}
-      <p>模擬練習至你出局或奪冠。無獎金，GTO 未評分。</p>`)
+      <p>前兩名各得 65、35 虛擬點。出局後可繼續模擬至結束。GTO 未評分。</p>`)
     const t = past || table, hero = t.p[0], count = t.p.filter(p=>p.stack).length
     const last = t.done && (!hero.stack || count===1)
     let actions
     if (t.done) {
-      actions = `<p><b>${!hero.stack?'你已出局':count===1?'你獲得冠軍':'本手結束'} · ${signed(t.net)} BB</b><br>
+      actions = `<p><b>${!hero.initial?'觀戰結算':(!hero.stack?'你已出局':count===1?'你獲得冠軍':'本手結束')+' · '+signed(t.net)+' BB'}</b><br>
         ${t.pots.filter(p=>!p.refund).map(p=>p.winners.map(i=>seats[i]).join('、')+' 分得底池 '+p.chips+' BB').join('<br>')}</p>
         ${past ? btn('six:open','回目前第 '+table.num+' 手','primary wide') :
-          btn(last?'six:new':'six:next',last?'另開新賽…':'下一手 →','primary wide')}`
+          (!hero.stack && count>1 ? btn('six:finish','模擬至賽事結束','primary wide') : '')+
+          btn(last?'six:new':'six:next',last?'另開新賽…':'下一手 →',last && count>1?'secondary wide':'primary wide')}`
     } else {
       const {call,raise,min,max} = limits(t)
       const lastBet = t.log.filter(a=>a.s===t.street && a.action==='raise').at(-1)
@@ -256,13 +326,15 @@ const Academy = (() => {
     }
     show(title,`<section class="sixGame">
       ${notice}
-      <div class="sixHead">第 ${t.num} 手 · ${streets[t.street]} · ${t.done?count:t.p.filter(p=>p.initial).length} 人 · ${hero.role}</div>
+      <div class="sixHead">第 ${t.num} 手 · ${streets[t.street]} · ${t.done?count:t.p.filter(p=>p.initial).length} 人 · ${hero.role||'觀戰'}</div>
       ${sixBanner(t)}
       <div class="sixFelt"><b>底池 ${pot(t)} BB</b>
         <div>${cards(t.board)}${card().repeat(5-t.board.length)}</div>
-        <div>${cards(hero.hole)}</div>你 · ${hero.stack} BB</div>
+        <div>${cards(hero.hole)}</div>${hero.initial?'你 · '+hero.stack+' BB':'你已出局'}</div>
       ${actions}
-      ${t.done ? prizeLesson(t) : ''}
+      ${standingsPanel(t)}
+      ${t.done && !past ? btn('six:prices','本賽短課 · 跟注門檻','secondary wide') : ''}
+      ${t.done && hero.initial ? prizeLesson(t) : ''}
       <div class="sixSeats">${t.p.filter(p=>p.initial).map(p=>`<div>
         <b>${seats[p.id]} · ${p.role}</b> ${p.stack} BB<br>
         ${t.done && t.show && !p.fold && p.id ? cards(p.hole) : esc(p.action)||'—'}</div>`).join('')}</div>
@@ -274,7 +346,7 @@ const Academy = (() => {
       </div>
       ${btn('close','暫停並離開','secondary wide')}
       ${btn('six:export','匯出本賽牌譜 · '+table.num+' 手','secondary wide')}
-      <small>已存本機 · ${t.level ? '金額以起始 BB 計。' : '固定盲注 0.5 / 1 BB。'}模擬對手，無獎金。GTO 未評分。匯出只含自己的底牌、已發公牌與公開紀錄。</small></section>`)
+      <small>已存本機 · ${t.level ? '金額以起始 BB 計。' : '固定盲注 0.5 / 1 BB。'}模擬對手，僅用虛擬點。GTO 未評分。匯出只含自己的底牌、已發公牌與公開紀錄。</small></section>`)
   }
   function raceCommand(arg) {
     if (arg==='open') {
@@ -285,6 +357,7 @@ const Academy = (() => {
       return raceView()
     }
     if (!modal.open) return
+    if (arg==='prices' && race && table.done) return priceReview()
     if (arg==='export' && race) {
       const rows = []
       sixRestore(race,t=>rows.push(JSON.stringify({
@@ -294,9 +367,10 @@ const Academy = (() => {
         hole:t.p[0].hole,board:t.board,actions:t.log,done:t.done,
         ...(t.done ? {pots:t.pots,balances:t.p.map(p=>p.stack)} : {}),status:'unscored',
       })))
-      return downloadHands('riverlab-six.json',rows,{model:race.model,depth:race.depth,unit:race.settings?'opening BB':'BB',hero:0,settings:race.settings})
+      return downloadHands('riverlab-six.json',rows,{model:race.model,depth:race.depth,unit:race.settings?'opening BB':'BB',hero:0,settings:race.settings,standings:sixStandings(table),complete:sixStandings(table).length===6})
     }
     const finished = table?.done && (!table.p[0].stack || table.p.filter(p=>p.stack).length===1)
+    if (arg==='finish' && finished && !table.p[0].stack) return finishRace()
     if (arg==='new' && finished) return show('另開新賽',`<p>選擇起始籌碼會取代本賽紀錄。可先匯出留存。</p>
       ${btn('six:export','先匯出本賽','secondary wide')}
       ${sixOptions()}
@@ -323,14 +397,7 @@ const Academy = (() => {
       try { act(t,move,amount) } catch { return }
     } else return
     sixBots(t)
-    const hands = data.hands.slice()
-    hands[t.num-1] = t.log.map(a=>[a.i,a.action,a.amount])
-    const next = {...data,hands}
-    if (!raceSlot.write(next)) return raceView(raceSlot.isCurrent() ?
-      '儲存失敗，這次操作未生效。請釋放空間再試。' : '存檔無法寫入或已由其他分頁變更。請重開後繼續，原檔保留。')
-    race = next
-    table = t
-    raceView()
+    if (persistRace(data,t)) raceView()
   }
   function icmPage() {
     const { stacks, prizes } = state,

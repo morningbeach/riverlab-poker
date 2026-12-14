@@ -276,3 +276,62 @@ test('six-2 stress: 500 staggered starts with blinds, antes, short stacks and si
     }
   }
 })
+
+test('six standings share only occupied prize slots on same-hand busts',()=>{
+  const {sixStandings}=require('../engine')
+  function rank(initial) {
+    return sixStandings({done:true,num:3,p:initial.map((v,id)=>({id,initial:v,stack:id?0:100}))})
+  }
+  const tie=rank([30,15,10,15,15,15])
+  assert.deepEqual(tie.map(r=>[r.place,r.points]),[[1,65],[2,8.75],[2,8.75],[2,8.75],[2,8.75],[6,0]])
+  const different=rank([30,15,10,20,15,10])
+  assert.deepEqual(different.map(r=>r.place),[1,2,3,3,5,5])
+  assert.equal(different[1].seat,3)
+  assert.equal(different[1].points,35)
+})
+
+test('500 seeded six-seat tournaments: complete placements, unique champion, conserved prizes and exact recovery',()=>{
+  const {sixHand,sixNext,sixRestore,sixStandings,limits,act}=require('../engine')
+  for(let seed=1;seed<=500;seed++) {
+    const settings={every:[0,6,12][seed%3],ante:seed%2?0.5:0}
+    const depth=[20,50,100][seed%3]
+    const data={seed,depth,model:'six-2',settings,hands:[]}
+    let t=sixHand(seed,1,Array(6).fill(depth),5,undefined,settings)
+    for(;;) {
+      assert.ok(t.num<120,'seed '+seed)
+      while (!t.done) {
+        const l=limits(t)
+        const move=t.num<=seed%14 ? 'fold' : l.raise?'raise': (t.num+t.turn+seed)%4===0?'fold':'call'
+        act(t,move,l.max)
+      }
+      data.hands.push(t.log.map(a=>[a.i,a.action,a.amount]))
+      assert.equal(t.p.reduce((n,p)=>n+p.stack,0),depth*6)
+      if(t.p.filter(p=>p.stack).length===1) break
+      const next=sixNext(t)
+      if (t.num===6) assert.deepEqual(sixNext(sixRestore(data)),next)
+      t=next
+    }
+    const result=sixStandings(t)
+    assert.equal(new Set(result.map(r=>r.seat)).size,6)
+    assert.equal(result.length,6)
+    assert.deepEqual(result.map(r=>r.slot),[1,2,3,4,5,6])
+    assert.equal(result.filter(r=>r.place===1).length,1)
+    assert.equal(t.p[result[0].seat].stack,depth*6)
+    assert.ok(Math.abs(result.reduce((n,r)=>n+r.points,0)-100)<1e-9)
+    assert.deepEqual(sixStandings(sixRestore(data)),result)
+  }
+})
+
+test('tournament lesson logs only the eligible amount at the instant of a short call',()=>{
+  const E=require('../engine')
+  const t=E.sixHand(41,1,[4,100,100,100,0,0],5)
+  E.act(t,'raise',20)
+  E.act(t,'call')
+  const r=t.log.at(-1)
+  assert.equal(r.before,21.5)
+  assert.equal(r.call,4)
+  assert.equal(r.eligible,5.5)
+  assert.equal(r.odds,4/9.5)
+  E.act(t,'raise',60)
+  assert.equal(r.eligible,5.5)
+})
