@@ -503,7 +503,7 @@ function sixBots(t) {
 }
 // Rebuild only from the seed and legal moves. Do not accept saved balances,
 // hole cards, winner names or positions as inputs.
-function sixRestore(data,visit) {
+function sixRestore(data,visit,beforeHero) {
   const {model,seed,depth,hands} = data
   const capacity=model==='nine-1'?9:6
   if ((model==='six-2' || model==='nine-1' ? !data.settings : model!=='six-1' || data.settings!==undefined) || ![20,50,100].includes(depth) || seed!==(seed>>>0) ||
@@ -514,6 +514,7 @@ function sixRestore(data,visit) {
     if (!Array.isArray(log)) throw Error('Invalid log')
     for (const [seat,action,amount] of log) {
       if (t.turn!==seat) throw Error('Wrong seat')
+      if (beforeHero && seat===0) beforeHero(t)
       act(t,action,amount)
       if (t.log.at(-1).amount!==amount) throw Error('Wrong amount')
     }

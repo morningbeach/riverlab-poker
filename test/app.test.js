@@ -108,6 +108,9 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
       }
     },
     queryArchive: (...args) => context.queryArchive(...args),
+    practicePreview: async data=>{const out=select("#practicePreview");out.innerHTML="";await vm.runInContext("PracticeBackup",context).preview({text:async()=>JSON.stringify(data)});return out.innerHTML||out.textContent},
+    practiceResult: ()=>select("#practicePreview").textContent,
+    practiceSave: ()=>select("#practiceSave").textContent,
     extraStatus: () => select('#extraNotice').textContent,
     priceValue: v=>{select('#priceValue').value=v},
     priceStatus: ()=>select('#priceStatus').textContent,
@@ -122,6 +125,7 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
     weight: vm.runInContext('WeightLesson', context),
     range: vm.runInContext('RangeLesson', context),
     round: () => select('#weightRound').innerHTML,
+    home: async ()=>{await context.refreshBlindHome();return select("#blindHome").innerHTML},
     blindCard: async () => context.blindHomeCard(await context.readBlind()),
     dialog: () => select('#modal').innerHTML,
     inspect: (hand) => context.review(hand),
@@ -4548,6 +4552,12 @@ test('price blind hides the action, validates percentages and resumes pending ha
   assert.doesNotMatch(JSON.stringify(file),/seed|deck|hole/)
   assert.equal(store.get('riverlab-six-1'),raw)
   assert.deepEqual(ui.game(),game)
+  delete db.prices[0].spots
+  await fresh.send('six:archive-6-0-0')
+  assert.match(fresh.dialog(),/首答 3 手 · 高估 0 · 低估 1 · 吻合 2/)
+  store.delete('riverlab-six-1')
+  await fresh.send('six:archive-6-0-0')
+  assert.match(fresh.dialog(),/另有 3 手缺少決策快照/)
 })
 
 test('nine-player event saves separately, restores after switching and exports only public actions plus hero',async()=>{
@@ -4618,4 +4628,217 @@ test('route practice history outlives route replacement and schedules missed han
   assert.match(ui.dialog(),/路線加練 · 2 \/ 5/)
   assert.match(ui.dialog(),/首答 0 \/ 1 · 重試 1 \/ 1 · 到期 3 \/ 4/)
   assert.equal(db.blind.length,0)
+})
+
+test('coach lists unfinished and due practice separately, refreshes at local midnight and chains oldest misses',async()=>{
+  const db=drillDB(), ui=app(new Map(),db)
+  const time=n=>ui.setTime(+new Date(2026,11,n))
+  time(14)
+  await ui.send('nav:coach')
+  assert.match(await ui.home(),/尚無加練紀錄/)
+  const question=day=>({hole:['2s','3c'],board:['4h','6h','8s','9s','Td'],
+    attempts:day?[{day,match:false,choice:'call'}]:[]})
+  for(const n of [13,14]) db.extras.push({id:'r'+n,range:0,step:0,size:1,choice:'call',
+    started:'2026-12-'+n,before:4.5,call:2,questions:[question('2026-12-'+n),...Array.from({length:4},()=>question())]})
+  assert.match(await ui.home(),/到期 1 手 · 未答 8 手/)
+  time(15)
+  assert.match(await ui.home(),/已按新日期更新 · 到期 2 手 · 未答 8 手/)
+  await ui.send('extra:due')
+  assert.doesNotMatch(ui.dialog(),/打平門檻/)
+  await ui.send('extra:fold')
+  assert.match(ui.dialog(),/下一手到期題 · 剩 1 手/)
+  assert.equal(db.extras.at(-1).id,'r13')
+  await ui.send('extra:due')
+  await ui.send('extra:call')
+  assert.match(ui.dialog(),/本次到期題已完成/)
+  await ui.send('close')
+  assert.match(await ui.home(),/到期 0 手 · 未答 8 手/)
+  await ui.send('extra:continue')
+  assert.match(ui.dialog(),/路線加練 · 2 \/ 5/)
+  assert.equal(db.blind.length,0)
+  const open=db.open.bind(db)
+  db.open=(name,v)=>{if(name==='riverlab-route-practice') throw Error('offline');return open(name,v)}
+  assert.match(await ui.home(),/無法讀取加練紀錄/)
+})
+
+test('price archive preserves six and nine seat first answers after replacement, retries blind by street, and redacts downloads',async()=>{
+  const E=require('../engine'),db=drillDB(),store=new Map()
+  for (const n of [6,9]) {
+    const settings={every:6,ante:0}
+    const t=E.sixHand(19,1,Array(n).fill(20),n-1,undefined,settings)
+    if(n===9) {
+      while(!t.street) E.act(t,'call')
+      E.act(t,'raise',4)
+    }
+    while(!t.done) E.act(t,'fold')
+    const key=n===9?'riverlab-nine-1':'riverlab-six-1'
+    store.set(key,JSON.stringify({model:n===9?'nine-1':'six-2',settings,seed:19,depth:20,
+      hands:[t.log.map(a=>[a.i,a.action,a.amount])]}))
+    const ui=app(store,db)
+    await ui.send(n===9?'six:open9':'six:open')
+    await ui.send('six:priceTest')
+    ui.priceValue(n===9?10:60)
+    await ui.send('six:priceSubmit')
+    assert.match(ui.dialog(),/如何算出可爭取/)
+    store.delete(key)
+  }
+  const ui=app(store,db)
+  await ui.send('six:archive-0-4-0')
+  assert.match(ui.dialog(),/首答 2 手 · 高估 1 · 低估 1 · 吻合 0/)
+  await ui.send('six:archive-9-0-0')
+  assert.match(ui.dialog(),/沒有符合條件/)
+  await ui.send('six:archive-9-1-0')
+  assert.match(ui.dialog(),/首答 1 手 · 高估 0 · 低估 1/)
+  const file=await ui.download('six:archiveExport')
+  assert.equal(file.rows[0].eligible,13)
+  assert.equal(file.rows[0].street,1)
+  assert.doesNotMatch(JSON.stringify(file),/seed|deck|hole|nine-1|board/)
+  await ui.send('six:again-0')
+  assert.match(ui.dialog(),/跨賽門檻重練/)
+  assert.doesNotMatch(ui.dialog(),/10%|23.5%|首答吻合|低估|4 ÷/)
+  ui.priceValue('23.5')
+  await ui.send('six:priceSubmit')
+  assert.match(ui.dialog(),/在容差內/)
+  assert.equal(db.prices.at(-1).answers.length,2)
+  assert.equal(store.has('riverlab-nine-1'),false)
+  await ui.send('six:archive-9-1-0')
+  assert.match(ui.dialog(),/首答 1 手 · 高估 0 · 低估 1/)
+  db.prices.at(-1).spots[1].totals[0]=3
+  await ui.send('six:archive-9-1-0')
+  assert.match(ui.dialog(),/金額不符/)
+  assert.doesNotMatch(ui.dialog(),/six:again-/)
+})
+
+test('practice backups validate, restore unanswered route questions and price snapshots, reject stale and duplicate merges',async()=>{
+  const db=drillDB()
+  seedBlind(db,1)
+  const event={model:'six-2',seed:3,depth:20,settings:{every:6,ante:0.5},
+    hands:[[[3,'fold',0],[4,'fold',0],[5,'fold',0],[0,'raise',19.5],[1,'fold',0],[2,'call',18.5]]]}
+  const source=app(new Map([['riverlab-six-1',JSON.stringify(event)]]),db)
+  const at=+new Date(2026,11,14,12)
+  source.setTime(at)
+  await source.send('nav:coach')
+  await source.send('popularRiver')
+  await source.send('workshop:11-0-call')
+  await source.send('extra:start')
+  await source.send('extra:fold')
+  await source.send('extra:retry')
+  await source.send('extra:call')
+  await source.send('six:open')
+  await source.send('six:priceTest')
+  source.priceValue('18.2')
+  await source.send('six:priceSubmit')
+  for (const kind of ['route','price']) {
+    const target=drillDB(),ui=app(new Map(),target)
+    ui.setTime(at+1000)
+    const entries=kind==='route'?target.extras:target.prices
+    await source.send('practice:'+kind)
+    const file=await source.download('practice:save')
+    assert.doesNotMatch(JSON.stringify(file),/token|seed|deck|"id"|six-2/)
+    assert.equal(file.total,1)
+    await ui.send('blindHistory')
+    await ui.send('practice:'+kind)
+    const bad=structuredClone(file)
+    if(kind==='route') bad.rows[0].questions[0].attempts[0].ev+=1
+    else bad.rows[0].spots[1].totals[0]+=1
+    for(const f of [bad,{...file,total:3},{...file,schema:2},{...file,seed:2}])
+      assert.match(await ui.practicePreview(f),/無法核對/)
+    assert.match(await ui.practicePreview(file),/新增 1 組/)
+    target.failImport(true)
+    await ui.send('practice:apply')
+    assert.match(ui.practiceResult(),/未覆蓋/)
+    assert.equal(entries.length,0)
+    target.failImport(false)
+    await ui.practicePreview(file)
+    entries.push({id:'changed'})
+    await ui.send('practice:apply')
+    assert.equal(entries.length,1)
+    entries.pop()
+    await ui.practicePreview(file)
+    await ui.send('practice:apply')
+    assert.match(ui.practiceResult(),/已合併 1 組/)
+    assert.match(await ui.practicePreview(file),/重複 1 組/)
+    await ui.send('practice:apply')
+    assert.equal(entries.length,1)
+    if(kind==='route') {
+      await ui.send('extra:continue')
+      assert.match(ui.dialog(),/路線加練 · 2 \/ 5/)
+      assert.match(ui.dialog(),/重試 [01] \/ 1/)
+    } else {
+      await ui.send('six:archive-6-0-0')
+      assert.match(ui.dialog(),/首答 1 手 · 高估 0 · 低估 0 · 吻合 1/)
+      await ui.send('six:again-0')
+      assert.doesNotMatch(ui.dialog(),/18.2%/)
+    }
+  }
+})
+
+test('coach cross-event missed queue moves within one event without stale retries or overwriting first answers',async()=>{
+  const E=require('../engine'),db=drillDB(),store=new Map()
+  const event={model:'six-1',seed:73,depth:50,hands:[]}
+  let t=E.sixHand(73,1,Array(6).fill(50),5)
+  for(let n=0;n<3;n++) {
+    while(!t.done) E.act(t,'fold')
+    event.hands.push(t.log.map(a=>[a.i,a.action,a.amount]))
+    t=E.sixNext(t)
+  }
+  store.set('riverlab-six-1',JSON.stringify(event))
+  const ui=app(store,db)
+  await ui.send('six:open')
+  await ui.send('six:priceTest')
+  ui.setTime(+new Date(2026,11,14,12))
+  for (const value of [90,40,0]) {
+    ui.priceValue(value)
+    await ui.send('six:priceSubmit')
+    await ui.send('six:priceNext')
+  }
+  await ui.send('close')
+  await ui.send('nav:coach')
+  assert.match(ui.html(),/跨賽紀錄與重練/)
+  await ui.send('six:archive-0-4-0')
+  assert.match(ui.dialog(),/從最近誤判連練 · 2 手/)
+  await ui.send(ui.dialog().match(/six:again-\d+/)[0])
+  assert.match(ui.dialog(),/第 3 手/)
+  ui.priceValue(40)
+  await ui.send('six:priceSubmit')
+  assert.match(ui.dialog(),/下一手誤判/)
+  const next=ui.dialog().match(/six:again-\d+/)[0]
+  await ui.send(next)
+  assert.doesNotMatch(ui.dialog(),/首答吻合|下一手誤判/)
+  ui.priceValue(40)
+  await ui.send('six:priceSubmit')
+  assert.doesNotMatch(ui.dialog(),/下一手誤判/)
+  assert.deepEqual(db.prices[0].answers.map(r=>r.value),[90,40,0,40,40])
+})
+
+test('scheduled route backup restores the due date, rejects early reviews and retains the original answer',async()=>{
+  const db=drillDB(), ui=app(new Map(),db)
+  ui.setTime(+new Date(2026,11,14,12))
+  const questions=['2s','2h','2c','2d','7h'].map(c=>({hole:[c,'3c'],board:['4h','6h','8s','9s','Td'],attempts:[]}))
+  db.extras.push({id:'local-only',started:'2026-12-14',model:'river-range-1',version:'1.3.18',
+    status:'unscored',range:0,step:0,size:2,choice:'fold',before:4.5,call:2,questions})
+  await ui.send('nav:coach')
+  await ui.send('extra:continue')
+  await ui.send('extra:call')
+  await ui.send('close')
+  ui.setTime(+new Date(2026,11,15,12))
+  await ui.send('extra:due')
+  await ui.send('extra:fold')
+  await ui.send('practice:route')
+  const file=await ui.download('practice:save')
+  const target=app(new Map(),drillDB())
+  target.setTime(+new Date(2026,11,16,12))
+  await target.send('blindHistory')
+  await target.send('practice:route')
+  const early=structuredClone(file)
+  early.rows[0].questions[0].attempts[1].day='2026-12-14'
+  assert.match(await target.practicePreview(early),/無法核對/)
+  await target.practicePreview(file)
+  await target.send('practice:apply')
+  await target.send('extra:list-0')
+  assert.match(target.dialog(),/下次複習 2026-12-18/)
+  target.setTime(+new Date(2026,11,18,12))
+  await target.send('extra:due')
+  await target.send('extra:fold')
+  assert.match(target.dialog(),/首答 0 \/ 1 · 重試 0 \/ 0 · 到期 2 \/ 2/)
 })

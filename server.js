@@ -21,6 +21,7 @@ const files = {
   '/trainer.js': 'trainer.js',
   '/range-lesson.js': 'range-lesson.js',
   '/weight.js': 'weight.js',
+  '/practice-backup.js': 'practice-backup.js',
   '/ui.js': 'ui.js',
   '/storage.js': 'storage.js',
   '/study.js': 'study.js',

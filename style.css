@@ -3289,3 +3289,9 @@ nav button[data-do='nav:drill']:not(.selected) {
 .priceTest input { padding: 12px; font-size: 18px; min-height: 46px; width: 100%; }
 .priceTest summary { padding-block: 12px; cursor: pointer; }
 .priceTest [role="alert"]:empty, #extraNotice:empty { display: none; }
+.priceArchive .coachActions button { flex: 1 1 72px; padding-inline: 6px; margin: 0; }
+.priceArchive > b { background: #142b25; padding: 12px; border-radius: 10px; line-height: 1.6; }
+.priceArchive .routeReason summary { font-variant-numeric: tabular-nums; }
+#practiceFile { display: block; width: 100%; min-width: 0; padding: 10px 0; }
+#practicePreview { overflow-wrap: anywhere; }
+.priceArchive .routeReason summary span { white-space: nowrap; }

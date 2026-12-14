@@ -750,7 +750,7 @@ function displayFrame(i) {
 const blindFields = ['model', 'version', 'day', 'offset', 'id', 'index', 'at', 'hole', 'board', 'hero', 'opponent',
   'call', 'before', 'range', 'assumption', 'choice', 'retry', 'wins', 'ties', 'n', 'callEV', 'status', 'delayed', 'reviewOf', 'stage']
 function blindDateValid(r) {
-  if (!['1.3.10','1.3.11','1.3.12','1.3.13','1.3.14','1.3.15','1.3.16','1.3.17','1.3.18'].includes(r.version)) return r.day === undefined && r.offset === undefined
+  if (['1.3.7','1.3.8','1.3.9'].includes(r.version)) return r.day === undefined && r.offset === undefined
   if (!Number.isInteger(r.offset) || r.offset < -840 || r.offset > 720) return false
   return new Date(r.at - r.offset * 60000).toISOString().slice(0, 10) === r.day
 }
@@ -788,7 +788,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -972,18 +972,48 @@ const RoutePractice=(()=>{
     return due
   }
   const today=()=>Date.parse(localDay(new Date(Date.now())))
-  async function list(offset=0) {
-    const target=$('#modal .content')
+  async function backlog() {
     const rows=(await answerJournal(db)).reverse()
-    if (!modal.open || target!==$('#modal .content')) return
     const queue=[]
+    let pending=0,unfinished
+    const day=today()
     rows.forEach((r,i)=>r.questions.forEach((q,j)=>{
+      if (!q.attempts.length) {
+        pending++
+        if (!unfinished) unfinished=r
+      }
       const due=schedule(q)
       if (due) queue.push({due,i,j})
     }))
     queue.sort((a,b)=>a.due-b.due)
-    const ready=queue.filter(x=>x.due<=today())
-    catalog={rows,next:ready[0]}
+    return {rows,queue,ready:queue.filter(x=>x.due<=day),pending,unfinished}
+  }
+  let lastDay,remaining=0
+  async function home() {
+    try {
+      const {rows,ready,pending,queue}=await backlog()
+      const day=today()
+      const changed=lastDay!==undefined && lastDay!==day
+      lastDay=day
+      const status=rows.length?'到期 '+ready.length+' 手 · 未答 '+pending+' 手':
+        '尚無加練紀錄。常見路線首答有誤時，可換新牌練習。'
+      return `<div class="riverTransfer"><b>路線加練</b>
+        <p>${changed?'已按新日期更新 · ':''}${status}</p>
+        ${ready.length?'<p>優先複習最早到期的跟棄誤判。與原牌分開計算。</p>':
+          queue.length?'<p>下次複習 '+new Date(queue[0].due).toISOString().slice(0,10)+'</p>':''}
+        ${rows.length?'<div class="coachActions">'+
+          (ready.length?btn('extra:due','連練到期題','primary'):'')+
+          (pending?btn('extra:continue','接續未答題',ready.length?'secondary':'primary'):'')+
+          btn('extra:list-0','加練紀錄','secondary')+'</div>':''}</div>`
+    } catch {
+      return '<p role="alert">無法讀取加練紀錄。'+btn('extra:refresh','重新讀取','secondary')+'</p>'
+    }
+  }
+  async function list(offset=0) {
+    const target=$('#modal .content')
+    const {rows,queue,ready}=await backlog()
+    if (!modal.open || target!==$('#modal .content')) return
+    catalog={rows}
     show('路線加練紀錄',`<section class="riverWorkshop">
       <b>共 ${rows.length} 組 · 排程中 ${queue.length} 手 · 到期 ${ready.length} 手</b>
       ${ready.length?btn('extra:due','盲測最早到期的一手','primary wide'):queue.length?'<p>下次複習 '+new Date(queue[0].due).toISOString().slice(0,10)+'</p>':''}
@@ -995,7 +1025,7 @@ const RoutePractice=(()=>{
       }).join('')}
       ${offset?btn('extra:list-'+(offset-10),'上一頁','secondary wide'):''}
       ${offset+10<rows.length?btn('extra:list-'+(offset+10),'下一頁','secondary wide'):''}
-      ${btn('blindHistory','返回盲練紀錄','secondary wide')}</section>`)
+      ${btn('practice:route','備份或還原加練','secondary wide')}${btn('blindHistory','返回盲練紀錄','secondary wide')}</section>`)
   }
   function resume(row,origin,reviewIndex) {
     session=row
@@ -1031,8 +1061,8 @@ const RoutePractice=(()=>{
       step:rows.indexOf(pick),size:rows.length,choice:pick.choice,range:pick.range,
       call:pick.call,before:pick.total-pick.call,questions}
   }
-  function compute(q) {
-    const {before,call,range}=session
+  function compute(q,record=session) {
+    const {before,call,range}=record
     const {n,wins,ties,equity}=Study.river(q.hole,q.board,riverRanges[range],evaluate)
     const edge=(2*wins+ties)*(before+call)-2*n*call
     return {n,wins,ties,ev:equity*(before+call)-call,expected:edge===0?'tie':edge>0?'call':'fold'}
@@ -1051,7 +1081,7 @@ const RoutePractice=(()=>{
       const {n,wins,ties,ev,expected}=compute(q)
       const alt=Study.river(q.hole,q.board,riverRanges[1-range],evaluate).equity*(before+call)-call
       body=`<b>${last.delayed?'到期盲測':last.retry?'重試':'首答'}選${answerLabel(last.choice)} · ${expected==='tie'?'跟棄等值':answerLabel(expected)+'較高'}</b>
-        ${delayed ? '' : !done ? btn('extra:next','下一手 →','primary wide') : '<p>本組完成 · 逐手回看</p><div class="coachActions">'+questions.map((x,i)=>btn('extra:view-'+i,(i+1)+' · '+(x.attempts[0].match?'吻合':'再看'),'secondary')).join('')+'</div>'}
+        ${delayed ? (remaining?btn('extra:due','下一手到期題 · 剩 '+remaining+' 手','primary wide'):'<p>本次到期題已完成</p>') : !done ? btn('extra:next','下一手 →','primary wide') : '<p>本組完成 · 逐手回看</p><div class="coachActions">'+questions.map((x,i)=>btn('extra:view-'+i,(i+1)+' · '+(x.attempts[0].match?'吻合':'再看'),'secondary')).join('')+'</div>'}
         ${last.retry?'<p>本手首答選'+answerLabel(q.attempts[0].choice)+'，重練不改首答。</p>':''}
         <p>打平門檻 ${call} ÷ ${before+call} ≈ ${Study.pct(call/(before+call))}。跟注 EV = (${wins} + ${ties} ÷ 2) ÷ ${n} × ${before+call} − ${call} ≈ ${ev.toFixed(3)} BB。棄牌 EV = 0。</p>
         <p>若對手改用 ${riverRanges[1-range].join('、')}，跟注 EV ≈ ${alt.toFixed(3)} BB。</p>
@@ -1069,13 +1099,25 @@ const RoutePractice=(()=>{
     retrying=retry
   }
   async function command(arg) {
-    if (busy || !modal.open) return
+    const fromHome=!modal.open && page==='coach'
+    if (busy || (!modal.open && !fromHome)) return
+    if (fromHome && arg==='refresh') return refreshBlindHome()
+    if (fromHome && !['due','continue','list-0'].includes(arg)) return
     busy=true
     try {
+      if (fromHome) show('路線加練','<p>正在核對進度…</p>')
       if (/^list-\d+$/.test(arg)) return await list(Number(arg.slice(5)))
-      if (arg==='due' && catalog?.next) {
-        const {i,j,due}=catalog.next
-        if (due<=today()) return resume(catalog.rows[i],null,j)
+      if (arg==='due' || arg==='continue') {
+        const target=$('#modal .content')
+        const {rows,ready,unfinished}=await backlog()
+        if (!modal.open || target!==$('#modal .content')) return
+        if (arg==='continue' && unfinished) return resume(unfinished,null)
+        if (arg==='due' && ready.length) {
+          const {i,j}=ready[0]
+          remaining=ready.length-1
+          return resume(rows[i],null,j)
+        }
+        refreshBlindHome()
         return await list()
       }
       if (/^resume-\d+$/.test(arg)) {
@@ -1116,14 +1158,16 @@ const RoutePractice=(()=>{
       next.questions[index].attempts.push({choice:arg,at,day:localDay(new Date(at)),delayed,retry:!!q.attempts.length,
         ...result,match:result.expected==='tie'||arg===result.expected})
       session=await writePractice(db,session,next)
+      refreshBlindHome()
       if (modal.open && target===$('#extraNotice')) draw()
     } catch (err) {
       const msg=err.message.startsWith('其他分頁')?err.message:'讀寫失敗，未跳題。請檢查本機空間後重試。'
-      if (arg==='start' || arg.startsWith('list-')) toast(msg)
+      if (fromHome && modal.open) show('路線加練','<p>無法讀取加練紀錄，請稍後再試。</p>')
+      else if (['start','due','continue'].includes(arg) || arg.startsWith('list-')) toast(msg)
       else if ($('#extraNotice')) $('#extraNotice').textContent=msg
     } finally { busy=false }
   }
-  return {command,invitation}
+  return {command,invitation,home,compute,schedule}
 })()
 function routeReportCard(marker,answers) {
   routeReset=marker
@@ -1337,14 +1381,18 @@ function blindHomeCard({ rows, complete, pending, route }) {
       <p>同位置與比例的新題採 river-lp-1，BTN 全下，雙方各 6 組牌。</p>
       <div class="coachActions">${btn('homeRiver:guide', '逐手練 5 手', 'primary')}${btn('homeRiver:test', '盲測 5 手', 'secondary')}</div></div>` : ''}`
 }
-let homeRequest = 0
+let homeRequest = 0, midnightTimer
 async function refreshBlindHome() {
   const target = $('#blindHome')
   if (!target || page !== 'coach') return
   const request = ++homeRequest
-  const data = await readBlind()
+  clearTimeout(midnightTimer)
+  const now=Date.now(), next=new Date(now)
+  next.setHours(24,0,0,0)
+  midnightTimer=setTimeout(refreshBlindHome,next.getTime()-now+50)
+  const [data,extra]=await Promise.all([readBlind(),RoutePractice.home()])
   if (request === homeRequest && target === $('#blindHome') && page === 'coach') {
-    target.innerHTML = blindHomeCard(data) + '<div id="weightNotice"></div>'
+    target.innerHTML = blindHomeCard(data) + extra + '<div id="weightNotice"></div>'
     await WeightLesson.notice()
   }
 }
@@ -1631,6 +1679,7 @@ async function dispatch(cmd, element) {
   let [key, arg] = cmd.split(':'),
     i = Number(arg),
     t = current()
+  if (key === 'practice') return PracticeBackup.command(arg)
   if (key === 'six') return Academy.raceCommand(arg)
   if (key === 'weight') return WeightLesson.command(arg)
   if (key.startsWith('coach.')) return Coach.command(key.slice(6), arg)
@@ -2002,6 +2051,7 @@ document.addEventListener('input', (e) => {
 })
 document.addEventListener('change', (e) => {
   if (e.target.matches?.('.rangeCompare select')) return updateRangeCompare(e.target)
+  if (e.target.id === 'practiceFile') return PracticeBackup.preview(e.target.files[0])
   if (e.target.id === 'weightFile') return WeightLesson.previewFile(e.target)
   if (e.target.id === 'blindFile') return showBlindCheck(e.target)
   if (e.target.id === 'previewFile') return showPreview(e.target)

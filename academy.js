@@ -245,22 +245,119 @@ const Academy = (() => {
   // showdown results or subsequent bets enter the price calculation.
   // The training journal stores answers independently of tournament progress.
   // Rebuild visible cards and the eligible pot from the original actions.
-  function priceQuestions() {
-    const picks=[]
+  function priceQuestions(event=race) {
+    const picks=[], contributions=new Map()
     let decisions=0
-    sixRestore(race,t=>{
+    sixRestore(event,t=>{
       if (!t.done || !t.p[0].initial) return
       const calls=t.log.filter(a=>a.i===0 && a.call>0)
       decisions+=calls.length
       if (!calls.length) return
       const a=calls.sort((x,y)=>y.call-x.call)[0]
-      picks.push({num:t.num,hole:t.p[0].hole,board:t.board.slice(0,[0,3,4,5][a.s]),role:t.p[0].role,a,step:t.log.indexOf(a)})
-    })
+      const step=t.log.indexOf(a)
+      picks.push({num:t.num,totals:contributions.get(step),hole:t.p[0].hole,board:t.board.slice(0,[0,3,4,5][a.s]),role:t.p[0].role,a,step})
+    },t=>contributions.set(t.log.length,t.p.map(p=>p.total)))
     return {picks,decisions}
   }
-  const priceId=()=>[race.model,race.seed,race.depth,race.settings?.every,race.settings?.ante].join('/')
+  const priceId=(event=race)=>[event.model,event.seed,event.depth,event.settings?.every,event.settings?.ante].join('/')
   const priceDb='riverlab-prices'
   let priceRecord,priceList,priceIndex,priceBusy=false,priceRetry=false
+  // Keep only information visible before the decision. The tournament ID
+  // includes the private seed, so it never enters a report or download.
+  let archiveMode=false,archiveIndex=0,archiveItems=[],archiveFilter=[0,4,0]
+  const classify=(value,exact)=>Math.abs(value-exact)<=0.05+1e-10?'吻合':value>exact?'高估':'低估'
+  function snapshot(q) {
+    const {num,step,role,hole,board,totals,a}=q
+    return {num,step,role,hole,board,totals,s:a.s,call:a.call}
+  }
+  function rebuild(spot,r,size) {
+    if (!spot || spot.step!==r.step || spot.num!==r.num || spot.call!==r.call ||
+        !Number.isSafeInteger(r.call*2) || r.call<=0 || !Number.isSafeInteger(r.num) || r.num<1 ||
+        !Array.isArray(spot.totals) || spot.totals.length!==size ||
+        spot.totals.some(v=>!Number.isSafeInteger(2*v)||v<0) ||
+        !['BTN','BTN/SB','SB','BB','UTG','UTG+1','UTG+2','LJ','HJ','CO'].includes(spot.role) ||
+        !Array.isArray(spot.hole) || spot.hole.length!==2 || !Array.isArray(spot.board) ||
+        !Number.isInteger(spot.s) || spot.board.length!==[0,3,4,5][spot.s]) return
+    const visible=[...spot.hole,...spot.board]
+    if (visible.some(c=>!DECK.includes(c)) || new Set(visible).size!==visible.length) return
+    const {call,totals,s}=spot,cap=totals[0]+call
+    const before=totals.reduce((n,x)=>n+x,0)
+    const eligible=totals.reduce((n,x)=>n+Math.min(x,cap),0)
+    if (before!==r.before || eligible!==r.eligible || !eligible) return
+    return {...spot,a:{s,call,eligible,before,odds:call/(eligible+call)}}
+  }
+  // v1.3.18 stored arithmetic alone. Reconstruct only if a matching,
+  // replayable event remains on this device, without mutating either slot.
+  function priorSpots(record,size) {
+    const key=size===9?'riverlab-nine-1':'riverlab-six-1'
+    for (const suffix of ['','-previous']) {
+      try {
+        const event=JSON.parse(localStorage.getItem(key+suffix))
+        if (event && priceId(event)===record.id)
+          return Object.fromEntries(priceQuestions(event).picks.map(q=>[q.num,snapshot(q)]))
+      } catch {}
+    }
+    return {}
+  }
+  async function priceArchive(arg) {
+    if (priceBusy) return
+    const match=/^archive-([069])-([0-4])-(\d+)$/.exec(arg)
+    if (!match) return
+    const [size,street,offset]=match.slice(1).map(Number)
+    priceBusy=true
+    show('跨賽門檻紀錄','<p>正在核對本機作答…</p>')
+    const anchor=$('#modal .content')
+    try {
+      const records=await answerJournal(priceDb)
+      if (!modal.open || anchor!==$('#modal .content')) return
+      const items=[]
+      let missing=0
+      for (const record of records) {
+        const model=record.id.split('/')[0]
+        const seats=model==='nine-1'?9:6
+        if (size && size!==seats) continue
+        let prior
+        for (const r of record.answers) {
+          if (r.retry) continue
+          const spot=record.spots?.[r.num] ?? (prior ||= priorSpots(record,seats))[r.num]
+          const q=rebuild(spot,r,seats)
+          if (!q || !Number.isFinite(r.value) || r.value<0 || r.value>100 || !Number.isFinite(r.at)) {missing++;continue}
+          if (street!==4 && street!==q.s) continue
+          const exact=q.a.odds*100
+          items.push({record,r,q,seats,exact,kind:classify(r.value,exact)})
+        }
+      }
+      items.sort((a,b)=>b.r.at-a.r.at || b.r.num-a.r.num)
+      archiveFilter=[size,street,offset]
+      archiveItems=items
+      const link=(n,s,i,label,active=false)=>btn('six:archive-'+n+'-'+s+'-'+i,label,active?'primary':'secondary')
+      const counts=['高估','低估','吻合'].map(k=>items.filter(x=>x.kind===k).length)
+      const wrong=items.findIndex(x=>x.kind!=='吻合')
+      show('跨賽門檻紀錄',`<section class="riverWorkshop priceTest priceArchive">
+        <div class="coachActions">${[0,6,9].map(n=>link(n,street,0,n?n+' 人':'全部賽事',size===n)).join('')}</div>
+        <div class="coachActions">${[4,0,1,2,3].map(s=>link(size,s,0,streets[s]||'所有街',street===s)).join('')}</div>
+        <b>首答 ${items.length} 手 · 高估 ${counts[0]} · 低估 ${counts[1]} · 吻合 ${counts[2]}</b>
+        ${missing?'<p>另有 '+missing+' 手缺少決策快照或金額不符，無法按街重算，未列入。</p>':''}
+        ${items.length?'':'<p>沒有符合條件的首答。請在賽事結算後完成門檻盲測，或放寬篩選。</p>'}
+        ${wrong<0?'':btn('six:again-'+wrong,'從最近誤判連練 · '+(counts[0]+counts[1])+' 手','primary wide')}
+        <small>每手取最高跟注額，按首次作答日期排序。容差 0.05 個百分點，重試不計入。只核對算術，GTO 未評分。</small>
+        ${items.slice(offset,offset+10).map(({seats,q,r,kind,exact},i)=>`<details class="routeReason">
+          <summary>${localDay(new Date(r.at))} · ${seats} 人 · <span>第 ${q.num} 手 · ${streets[q.s]}</span></summary>
+          <p>${q.role} · 首答 ${r.value}% · ${kind}。打平門檻 ${q.call} ÷ (${q.a.eligible} ＋ ${q.call}) ≈ ${S.pct(exact/100)}。</p>
+          ${priceProof(q)}${btn('six:again-'+(offset+i),'重練這手','secondary wide')}</details>`).join('')}
+        <div class="coachActions">${offset?link(size,street,offset-10,'上一頁'):''}
+        ${offset+10<items.length?link(size,street,offset+10,'下一頁'):''}</div>
+        ${items.length?btn('six:archiveExport','匯出篩選首答','secondary wide'):''}
+        ${btn('practice:price','備份或還原全部門檻作答','secondary wide')}</section>`)
+    } catch {
+      if (modal.open && anchor===$('#modal .content')) show('跨賽門檻紀錄','<p>無法讀取紀錄，請檢查本機儲存空間。</p>')
+    } finally { priceBusy=false }
+  }
+  function priceProof(q) {
+    const cap=q.totals[0]+q.a.call
+    return `<details><summary>如何算出可爭取的底池？</summary><p>各席已投入（你在第一位）共 ${q.a.before} BB，逐席最多計入你跟注後的 ${q.totals[0]} ＋ ${q.a.call} ＝ ${cap} BB。</p>
+      <p>${q.totals.join('、')} → ${q.totals.map(x=>Math.min(x,cap)).join(' ＋ ')} ＝ ${q.a.eligible} BB。</p></details>`
+  }
   function priceDraw(retry=false) {
     priceRetry=retry
     const q=priceList[priceIndex], {a,num,role,hole,board}=q
@@ -269,29 +366,32 @@ const Academy = (() => {
     const count=list=>list.filter(r=>r.match).length+' / '+list.length
     const first=attempts.filter(r=>!r.retry), again=attempts.filter(r=>r.retry)
     const done=first.length===priceList.length
+    const nextMiss=archiveMode?archiveItems.findIndex((x,i)=>i>archiveIndex && x.kind!=='吻合'):-1
     const result=last ? `<b>${last.retry?'重試':'首答'} ${last.value}% · ${last.match?'在容差內':last.value>100*a.odds?'估得偏高':'估得偏低'}</b>
       ${last.retry?'<p>本題首答 '+first.find(r=>r.num===num).value+'%，重試不改首答。</p>':''}
       <p>${a.call} ÷ (${a.eligible} ＋ ${a.call}) × 100% ≈ ${S.pct(a.odds)}。</p>
       <p>${a.before>a.eligible?'超出你可爭取的 '+(a.before-a.eligible)+' BB 不列入分母。':''}若只拿回所需份額的一半，平均淨值為 −${a.call/2} BB。</p>
-      ${!done?btn('six:priceNext','下一題 →','primary wide'):'<b>本賽已結算題目全部完成</b>'}
+      ${priceProof(q)}
+      ${archiveMode && nextMiss!==-1?btn('six:again-'+nextMiss,'下一手誤判 →','primary wide'):''}
+      ${archiveMode?'':!done?btn('six:priceNext','下一題 →','primary wide'):'<b>本賽已結算題目全部完成</b>'}
       ${btn('six:priceRetry','重試本題','secondary wide')}
-      ${done?'<details><summary>逐題回看 · '+first.length+' 手</summary>'+priceList.map((p,i)=>
+      ${!archiveMode && done?'<details><summary>逐題回看 · '+first.length+' 手</summary>'+priceList.map((p,i)=>
         btn('six:priceView-'+i,'第 '+p.num+' 手 · '+(first.find(r=>r.num===p.num)?.match?'吻合':'再練'),'secondary wide')).join('')+'</details>':''}`
       : `<label>打平需要拿回幾 %？
         <input id="priceValue" inputmode="decimal" autocomplete="off" placeholder="輸入 0 到 100"></label>
         <small>四捨五入到小數一位，與精確值相差不超過 0.05 個百分點即算吻合。</small>
         ${btn('six:priceSubmit',retry?'提交重試':'提交答案','primary wide')}`
-    show('門檻盲測 · '+(priceIndex+1)+' / '+priceList.length,`<section class="riverWorkshop priceTest">
+    show(archiveMode?'跨賽門檻重練':'門檻盲測 · '+(priceIndex+1)+' / '+priceList.length,`<section class="riverWorkshop priceTest">
       <b>第 ${num} 手 · ${role} · ${streets[a.s]}</b>
       <div class="lessonCards"><div class="cards mini">${cards(hole)}</div><div class="cards mini">${cards(board)}</div></div>
       <p>底池 ${a.before}，你能爭取 ${a.eligible}，跟注需 ${a.call} 起始 BB。</p>
       ${result}<p id="priceStatus" role="alert"></p>
-      <small>首答吻合 ${count(first)} · 重試吻合 ${count(again)}。每手取最高跟注額，僅計已結算手牌。假設無抽水、無後續下注，僅核對算術。GTO 未評分。</small>
-      ${attempts.length?btn('six:priceExport','匯出本賽盲測','secondary wide'):''}
-      ${btn(raceHome(),'返回賽事','secondary wide')}</section>`)
+      <small>${archiveMode?'跨賽重練不改首答。':'首答吻合 '+count(first)+' · 重試吻合 '+count(again)+'。'}每手取最高跟注額，僅計已結算手牌。假設無抽水、無後續下注，僅核對算術。GTO 未評分。</small>
+      ${!archiveMode && attempts.length?btn('six:priceExport','匯出本賽盲測','secondary wide'):''}
+      ${archiveMode?btn('six:archive-'+archiveFilter.join('-'),'返回篩選紀錄','secondary wide'):btn(raceHome(),'返回賽事','secondary wide')}</section>`)
   }
   async function priceCommand(arg) {
-    if (!modal.open || priceBusy || !table?.done) return
+    if (!modal.open || priceBusy || (!archiveMode && !table?.done)) return
     priceBusy=true
     const target=$('#priceStatus')
     try {
@@ -305,6 +405,7 @@ const Academy = (() => {
         priceRecord=rows.find(r=>r.id===id)
         if (priceRecord && priceRecord.answers.some(r=>!picks.some(p=>p.num===r.num && p.step===r.step && p.a.call===r.call && p.a.eligible===r.eligible)))
           return toast('賽事紀錄不一致，請重開最新存檔。')
+        archiveMode=false
         priceList=picks
         priceIndex=picks.findIndex(p=>!priceRecord?.answers.some(r=>r.num===p.num))
         if (priceIndex<0) priceIndex=picks.length-1
@@ -330,10 +431,19 @@ const Academy = (() => {
         return target.textContent='請輸入 0 到 100 的百分比，最多三位小數。'
       const value=Number(input)
       const answer={num,step,call:a.call,eligible:a.eligible,before:a.before,value,exact:a.odds*100,
-        match:Math.abs(value-a.odds*100)<=0.05+1e-10,retry:answered,at:Date.now(),version:riverlabVersion}
-      const next={id:priceId(),answers:[...rows,answer]}
-      priceRecord=await writePractice(priceDb,priceRecord,next)
-      if (modal.open && target===$('#priceStatus')) priceDraw()
+        match:classify(value,a.odds*100)==='吻合',retry:answered,at:Date.now(),version:riverlabVersion}
+      const spots={...priceRecord?.spots}
+      const answeredHands=new Set(rows.map(r=>r.num))
+      for (const item of priceList) if (item.num===num || answeredHands.has(item.num)) spots[item.num]=snapshot(item)
+      const next={id:priceRecord?.id || priceId(),spots,answers:[...rows,answer]}
+      const saved=await writePractice(priceDb,priceRecord,next)
+      if (modal.open && target===$('#priceStatus')) {
+        if (archiveMode) {
+          for (const item of archiveItems) if (item.record===priceRecord) item.record=saved
+        }
+        priceRecord=saved
+        priceDraw()
+      }
     } catch (err) {
       const text=err.message.startsWith('其他分頁')?err.message:'無法讀寫盲測紀錄，請檢查空間後重試。'
       if (target) target.textContent=text
@@ -443,7 +553,24 @@ const Academy = (() => {
       <small>已存本機 · ${t.level ? '金額以起始 BB 計。' : '固定盲注 0.5 / 1 BB。'}模擬對手，僅用虛擬點。GTO 未評分。匯出只含自己的底牌、已發公牌與公開紀錄。</small></section>`)
   }
   function raceCommand(arg) {
+    if (arg.startsWith('archive-')) return priceArchive(arg)
+    if (arg==='archiveExport' && modal.open && archiveItems.length)
+      return downloadHands('riverlab-price-history.json',archiveItems.map(({seats,r,q,kind,exact})=>
+        JSON.stringify({seats,hand:q.num,street:q.s,role:q.role,at:r.at,value:r.value,kind,exact,
+          before:q.a.before,eligible:q.a.eligible,call:q.a.call,totals:q.totals})),
+        {model:'price-1',unit:'opening BB',status:'unscored',tolerancePoints:0.05})
+    if (arg.startsWith('again-') && modal.open && !priceBusy) {
+      const item=archiveItems[Number(arg.slice(6))]
+      if (!item) return
+      archiveMode=true
+      archiveIndex=Number(arg.slice(6))
+      priceRecord=item.record
+      priceList=[item.q]
+      priceIndex=0
+      return priceDraw(true)
+    }
     if (arg==='open' || arg==='open9') {
+      archiveMode=false
       const size=arg==='open9'?9:6
       if (size!==capacity) {
         capacity=size
@@ -506,6 +633,7 @@ const Academy = (() => {
     return `<div class="studyGrid"><div class="panel box">
  ${btn('six:open','六人單桌賽 · 開始或續打 →','primary wide')}
  ${btn('six:open9','九人單桌賽 · 開始或續打 →','secondary wide')}
+ ${btn('six:archive-0-4-0','跨賽門檻紀錄與重練','secondary wide')}
  <div class="studyHeading">決賽桌 · 獎金權益<small>${stacks.length} 人剩餘</small></div>
  <form id="icmForm"><label>每人籌碼<input name="stacks" required value="${stacks.join(', ')}"></label>
  <label>各名次獎金<input name="prizes" required value="${prizes.join(', ')}"></label>
@@ -685,5 +813,5 @@ const Academy = (() => {
       toast(err.message)
     }
   })
-  return { renderPage, handle, raceCommand, ranges: state.ranges }
+  return { renderPage, handle, raceCommand, ranges: state.ranges, rebuild, priorSpots, classify }
 })()
