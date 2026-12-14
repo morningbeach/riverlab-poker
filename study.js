@@ -29,7 +29,7 @@ const Study = (() => {
   }
   // Missing classes have no assigned strategy. Never treat them as folds.
   function mixSummary(position,cells) {
-    if (!['BTN','BB','vsOpen','vsThree'].includes(position) || !cells || typeof cells!=='object' || Array.isArray(cells))
+    if (!['BTN','BB','vsOpen','vsThree','vsSmall'].includes(position) || !cells || typeof cells!=='object' || Array.isArray(cells))
       throw Error('Invalid range')
     const totals=position==='BTN'?[0,0]:[0,0,0]
     let covered=0

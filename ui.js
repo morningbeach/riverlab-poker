@@ -788,7 +788,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -1679,6 +1679,7 @@ async function dispatch(cmd, element) {
   let [key, arg] = cmd.split(':'),
     i = Number(arg),
     t = current()
+  if (key === 'mixCoach') return MixCoach.command(arg)
   if (key === 'practice') return PracticeBackup.command(arg)
   if (key === 'six') return Academy.raceCommand(arg)
   if (key === 'weight') return WeightLesson.command(arg)

@@ -475,7 +475,7 @@ const WeightLesson = (() => {
     Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0,10) === s
   function verify(r) {
     const range = isRange(r)
-    if ((!range && !usable(r)) || r.status !== 'unscored' || !['1.3.10','1.3.11','1.3.12','1.3.13','1.3.14','1.3.15','1.3.16','1.3.17','1.3.18','1.3.19','1.3.20','1.3.21'].includes(r.version) ||
+    if ((!range && !usable(r)) || r.status !== 'unscored' || !['1.3.10','1.3.11','1.3.12','1.3.13','1.3.14','1.3.15','1.3.16','1.3.17','1.3.18','1.3.19','1.3.20','1.3.21','1.3.22'].includes(r.version) ||
         (!range && !['practice','table','target','blind'].includes(r.source)) || typeof r.retry !== 'boolean' ||
         r.at < 0 || r.at > Date.now() || Object.keys(r).some(k => !fieldsFor(r).includes(k)) ||
         !Number.isSafeInteger(2*r.before) || !Number.isSafeInteger(2*r.call)) return null
@@ -485,15 +485,15 @@ const WeightLesson = (() => {
       if (typeof r.id !== 'string' || !/^[a-z0-9-]{3,80}$/.test(r.id) ||
           !blindDateValid(r) || (r.retry ? typeof r.parent !== 'string' : 'parent' in r)) return null
       if (!r.retry && (r.source === 'blind' || (range && 'quiz' in r))) {
-        if (range && !['1.3.14','1.3.15','1.3.16','1.3.17','1.3.18','1.3.19','1.3.20','1.3.21'].includes(r.version)) return null
+        if (range && !['1.3.14','1.3.15','1.3.16','1.3.17','1.3.18','1.3.19','1.3.20','1.3.21','1.3.22'].includes(r.version)) return null
         if (!Number.isInteger(r.step) || r.step < 0 || r.step > 4 || typeof r.quiz !== 'string' ||
             r.id !== r.quiz + '-' + r.step || !validDay(r.basis) || !validDay(r.started) ||
             r.started < r.basis) return null
       } else if (['quiz','step','basis','started'].some(k => k in r)) return null
     }
-    if ('interval' in r && (!range || !r.retry || !['1.3.13','1.3.14','1.3.15','1.3.16','1.3.17','1.3.18','1.3.19','1.3.20','1.3.21'].includes(r.version) || !intervals.includes(r.interval))) return null
+    if ('interval' in r && (!range || !r.retry || !['1.3.13','1.3.14','1.3.15','1.3.16','1.3.17','1.3.18','1.3.19','1.3.20','1.3.21','1.3.22'].includes(r.version) || !intervals.includes(r.interval))) return null
     if (['tableNo','heroPos','decision'].some(k=>k in r) &&
-        (!range || !['1.3.14','1.3.15','1.3.16','1.3.17','1.3.18','1.3.19','1.3.20','1.3.21'].includes(r.version) || r.quiz || r.retry || !validOrigin(r))) return null
+        (!range || !['1.3.14','1.3.15','1.3.16','1.3.17','1.3.18','1.3.19','1.3.20','1.3.21','1.3.22'].includes(r.version) || r.quiz || r.retry || !validOrigin(r))) return null
     if (range) return RangeLesson.verify(r)
     const { equity, ev, threshold, crossing } = question(r, r.source, r.retry, r.weight).result
     const same = (x,y) => x === y || (Number.isFinite(x) && Number.isFinite(y) && Math.abs(x-y) <= 1e-7)

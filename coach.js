@@ -215,6 +215,8 @@ const Coach = (() => {
       ${timeline ? `<section class="coachQueue" id="blindHome"><div><b>五桌河牌盲練</b>
         <p>用自己的牌練跟棄決策。只比較假設範圍，原牌不計 GTO 分數。</p></div>
         <div class="coachActions">${btn('blindLibrary', '挑選手牌', 'secondary')}${btn('blindHistory', '紀錄與複習', 'secondary')}</div></section>` : ''}
+      ${timeline ? '<section class="coachQueue"><div><b>五桌翻前 · 我的頻率</b><p>從相同位置、深度和尺度的牌譜選題。只對照自訂格，GTO 未評分。</p></div>'+
+        '<div class="coachActions">'+btn('mixCoach:blind','盲練頻率','primary')+btn('mixCoach:report','對照牌譜','secondary')+btn('mixCoach:history','作答紀錄','secondary')+'</div></section>' : ''}
       ${timeline ? '<section class="coachQueue"><div><b>錦標賽 · 跟注門檻</b><p>從完整賽與決賽練習的首答找出高估或低估的題目。</p></div>'+
         btn('six:archive-0-4-0','跨賽紀錄與重練','secondary')+'</section>' : ''}
       ${timeline ? followUp(timeline.due) : ''}

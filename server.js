@@ -25,6 +25,7 @@ const files = {
   '/ui.js': 'ui.js',
   '/storage.js': 'storage.js',
   '/study.js': 'study.js',
+  '/mix-coach.js': 'mix-coach.js',
   '/academy.js': 'academy.js',
   '/style.css': 'style.css',
 }

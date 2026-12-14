@@ -119,7 +119,7 @@ const Academy = (() => {
     if (!data || Object.keys(data).length!==2 || data.model!=='mix-1' ||
         !data.charts || typeof data.charts!=='object' || Array.isArray(data.charts)) return false
     for (const [id,chart] of Object.entries(data.charts)) {
-      if (!/^(BTN|BB|vsOpen|vsThree)-(20|50|100)$/.test(id)) return false
+      if (!/^(BTN|BB|vsOpen|vsThree|vsSmall)-(20|50|100)$/.test(id)) return false
       S.mixSummary(id.split('-')[0],chart)
     }
     return true
@@ -129,7 +129,8 @@ const Academy = (() => {
     BTN:['BTN 開池','前面全棄，BTN 開到 2.5 BB'],
     BB:['BB 防守','BTN 開到 2.5 BB，小盲棄牌，輪到 BB'],
     vsOpen:['BTN 對開池','CO 開到 2.5 BB，輪到 BTN'],
-    vsThree:['BTN 對再加注','BTN 開到 2.5 BB，小盲棄牌，BB 再加到 9 BB，輪到 BTN'],
+    vsSmall:['BTN 對 7.5 BB','BTN 開到 2.5 BB，小盲棄牌，BB 再加到 7.5 BB，輪到 BTN'],
+    vsThree:['BTN 對 9 BB','BTN 開到 2.5 BB，小盲棄牌，BB 再加到 9 BB，輪到 BTN'],
   }
   async function mixPreview(file) {
     const out=$('#mixPreview')
@@ -164,7 +165,15 @@ const Academy = (() => {
   }
   let mixed=mixSlot.load()||{model:'mix-1',charts:{}}, position='BTN', depth=20, hand='AA'
   const mixId=()=>position+'-'+depth
-  const mixActions=()=>position==='BTN'?['加注','棄牌']:[position==='vsThree'?'4-bet':'再加注','跟注','棄牌']
+  const mixActions=(spot=position)=>spot==='BTN'?['加注','棄牌']:[['vsSmall','vsThree'].includes(spot)?'4-bet':'再加注','跟注','棄牌']
+  function mixEdit(id,k) {
+    const [spot,d]=id.split('-')
+    if (!Object.hasOwn(mixSpots,spot) || !['20','50','100'].includes(d) || !S.grid.includes(k)) return
+    position=spot
+    depth=+d
+    hand=k
+    mixView()
+  }
   function mixView(message='') {
     const cells=mixed.charts[mixId()]||{}
     const {covered,frequencies}=S.mixSummary(position,cells)
@@ -186,6 +195,8 @@ const Academy = (() => {
       <b>涵蓋 ${covered} / 1,326 組 · 未設定 ${1326-covered} 組</b>
       ${covered?'<p>已設定組合的加權頻率<br>'+frequencies.map((f,i)=>actions[i]+' '+f.toFixed(2)+'%').join(' · ')+'</p>':''}
       <small>各格百分比乘花色組合數，加總後除以已設定組合數。對子 6 組、同花 4 組、非同花 12 組。mix-1 只存本機，不變更開池示範表或出題評分。GTO 未評分。</small>
+      ${btn('mixCoach:report','對照五桌牌譜','secondary wide')}
+      ${values?btn('mixCoach:manual-'+mixId()+'-'+hand,'練這格的頻率','secondary wide'):''}
       <details><summary>移轉全部自訂頻率</summary>
         ${Object.keys(mixed.charts).length?btn('lab.mix:export','下載頻率備份','secondary wide'):''}
         <label>預覽備份<input type="file" accept=".json,application/json" id="mixFile"></label>
@@ -527,8 +538,86 @@ const Academy = (() => {
         <p>吻合次數　首答 ${score(first)} · 重試 ${score(rows.filter(x=>x.retry&&!x.delayed))} · 異日 ${score(rows.filter(x=>x.delayed))}</p>
         ${ready.length?'<p>先練最早到期的首答錯題，同日到期先練較早作答的題目。</p>'+btn('six:due','複習到期門檻','primary wide'):
           queue.length?'<p>下次複習 '+queue[0].due+'</p>':''}
+        ${btn('six:reviews-0','回查換金額作答','secondary wide')}
         <small>隔 1、3、7 日再測，答錯回到隔日。只核對算式，重看題目可能影響結果。${rows.some(x=>!x.day)?'舊題缺時區，首答日按 UTC 換算。':''}</small></div>`
     } catch {return '<p role="alert">無法讀取換金額複習，請檢查本機紀錄。</p>'}
+  }
+  // Keep a local display marker, not a claim that the player read the answer.
+  // The review captures the evidence at submission; later views cannot change it.
+  const viewKey=a=>['riverlab-price-view',a.at,a.num,a.i,a.call,a.eligible].join('/')
+  const failedViews=new Set()
+  function noteView(first) {
+    const key=viewKey(first)
+    try {
+      localStorage.setItem(key,localDay(new Date(Date.now())))
+      failedViews.delete(key)
+    } catch { failedViews.add(key) }
+  }
+  function exposure(first,day,rows) {
+    if (rows.some(x=>x.num===first.num && x.i===first.i && x.day===day)) return 'seen'
+    const key=viewKey(first)
+    try {
+      if (failedViews.has(key)) return 'unknown'
+      const saved=localStorage.getItem(key)
+      if (saved===day) return 'seen'
+      return first.day?'unrecorded':'unknown'
+    } catch { return 'unknown' }
+  }
+  const exposureLabel={seen:'同日已顯示',unknown:'證據不足',unrecorded:'本機無同日紀錄'}
+  let historyItems=[]
+  function reviewStats(rows) {
+    const delayed=rows.filter(x=>x.delayed)
+    const seen=delayed.filter(x=>x.exposure==='seen')
+    const unknown=delayed.filter(x=>!x.exposure || x.exposure==='unknown')
+    const other=delayed.filter(x=>x.exposure==='unrecorded')
+    return '異日 '+delayed.length+' 次 · 同日已顯示 '+seen.length+' 次 · 本機無同日紀錄 '+other.length+' 次 · 證據不足 '+unknown.length+' 次'
+  }
+  async function reviewHistory(offset) {
+    show('換金額回查','核對本機作答…')
+    const anchor=$('#modal .content')
+    try {
+      const records=await answerJournal(priceDb)
+      if (!modal.open || anchor!==$('#modal .content')) return
+      const items=[]
+      for (const r of records) {
+        const groups=new Map()
+        for (const x of r.variants||[]) {
+          const key=x.num+'/'+x.i
+          if (!groups.has(key)) groups.set(key,[])
+          groups.get(key).push(x)
+        }
+        for (const rows of groups.values()) items.push({first:rows[0],rows})
+      }
+      historyItems=items.sort((a,b)=>b.rows.at(-1).at-a.rows.at(-1).at||b.first.at-a.first.at||a.first.i-b.first.i)
+      show('換金額回查',`<section class="riverWorkshop">
+        <b>${items.length} 題 · ${reviewStats(items.flatMap(x=>x.rows))}</b>
+        <small>按最後作答時間排序。展開答案或重試後，當天再測會標記。未記錄不代表沒看過，舊版缺證據列未知。日期沿用作答當地日。</small>
+        ${items.slice(offset,offset+10).map(({first:a,rows},i)=>btn('six:timeline-'+(offset+i),
+          (a.day||'日期未知')+' · 第 '+a.num+' 手 · 題 '+(a.i+1)+' · 異日 '+rows.filter(x=>x.delayed).length+' 次','secondary wide')).join('')}
+        <div class="coachActions">${offset?btn('six:reviews-'+(offset-10),'上一頁','secondary'):''}
+          ${items.length>offset+10?btn('six:reviews-'+(offset+10),'下一頁','secondary'):''}</div>
+        ${items.length?btn('six:reviewExport','匯出全部換金額作答','secondary wide'):''}</section>`)
+    } catch {if (modal.open && anchor===$('#modal .content')) show('換金額回查','無法讀取作答，請檢查本機儲存空間。')}
+  }
+  function showTimeline(i) {
+    if (!modal.open || !historyItems[i]) return
+    const {first:a,rows}=historyItems[i]
+    noteView(a)
+    show('第 '+a.num+' 手 · 換金額題 '+(a.i+1),`<section class="riverWorkshop">
+      <b>底池 ${a.before} BB · 可爭取 ${a.eligible} BB · 跟注 ${a.call} BB</b>
+      <p>${a.call} ÷ (${a.eligible} ＋ ${a.call}) ≈ ${a.exact.toFixed(3)}%</p>
+      ${rows.map(x=>`<section><b>${x.day||'日期未知'} · ${x.delayed?'異日複習':x.retry?'重試':'首答'}</b>
+        <p>${x.value}% · ${classify(x.value,x.exact)}${x.delayed?' · '+exposureLabel[x.exposure||'unknown']:''}</p></section>`).join('')}
+      <small>price-variant-1 · 容差 0.05 個百分點，只檢核算術。GTO 未評分。</small>
+      ${btn('six:reviews-'+(i-i%10),'返回回查','secondary wide')}</section>`)
+  }
+  function exportReviews() {
+    const rows=historyItems.flatMap(({rows},group)=>rows.map(x=>JSON.stringify({group:group+1,
+      hand:x.num,question:x.i+1,at:x.at,day:x.day??null,offset:x.offset??null,
+      type:x.delayed?'review':x.retry?'retry':'first',exposure:x.delayed?x.exposure||'unknown':null,
+      before:x.before,eligible:x.eligible,call:x.call,exact:x.exact,value:x.value,match:x.match,version:x.version})))
+    if (rows.length) downloadHands('riverlab-price-reviews.json',rows,
+      {model:'price-variant-1',status:'unscored',total:rows.length})
   }
   let reviewItem
   async function reviewCommand(arg) {
@@ -556,7 +645,7 @@ const Academy = (() => {
       if (value===undefined) return
       const {record,first,remaining}=reviewItem
       const at=Date.now(), date=new Date(at)
-      const answer={...first,value,match:classify(value,first.exact)==='吻合',retry:true,delayed:true,
+      const answer={...first,value,exposure:exposure(first,localDay(date),record.variants),match:classify(value,first.exact)==='吻合',retry:true,delayed:true,
         at,day:localDay(date),offset:date.getTimezoneOffset(),version:riverlabVersion}
       const variants=[...record.variants,answer]
       const item=S.variantSchedule(variants).find(x=>x.last===answer)
@@ -567,6 +656,7 @@ const Academy = (() => {
       const {call,eligible,exact}=answer
       show('異日複習 · '+classify(value,exact),`<section class="riverWorkshop">
         <b>本次 ${value}% · 首答 ${first.value}%</b>
+        <small>作答前的答案顯示紀錄 · ${exposureLabel[answer.exposure]}</small>
         <p>打平門檻 ${call} ÷ (${eligible} ＋ ${call}) ≈ ${exact.toFixed(3)}%</p>
         ${answer.match?'':priceLesson(answer,value)}
         <b>${item.due?'下次複習 '+item.due:'已完成三次間隔複習'}</b>
@@ -585,6 +675,7 @@ const Academy = (() => {
     const q=priceList[priceIndex], a=S.priceVariant(q.a,variantIndex)
     const attempts=(priceRecord.variants||[]).filter(x=>x.num===q.num)
     const last=!retry && attempts.filter(x=>x.i===variantIndex).at(-1)
+    if (last && last.day!==localDay(new Date(Date.now()))) noteView(attempts.find(x=>x.i===variantIndex))
     const score=flag=>{
       const rows=attempts.filter(x=>!x.delayed && x.retry===flag)
       return rows.filter(x=>x.match).length+' / '+rows.length
@@ -907,6 +998,9 @@ const Academy = (() => {
       <small>已存本機 · ${t.level ? '金額以起始 BB 計。' : '固定盲注 0.5 / 1 BB。'}模擬對手，僅用虛擬點。GTO 未評分。匯出只含自己的底牌、已發公牌與公開紀錄。</small></section>`)
   }
   function raceCommand(arg) {
+    if (/^reviews-\d+$/.test(arg)) return reviewHistory(+arg.slice(8))
+    if (/^timeline-\d+$/.test(arg)) return showTimeline(+arg.slice(9))
+    if (arg==='reviewExport' && modal.open) return exportReviews()
     if (arg==='due' || arg==='dueSubmit') return reviewCommand(arg)
     if (arg.startsWith('archive-')) return priceArchive(arg)
     if (arg==='archiveExport' && modal.open && archiveItems.length)
@@ -1181,5 +1275,5 @@ const Academy = (() => {
       toast(err.message)
     }
   })
-  return { mixPreview, reviewHome, renderPage, handle, raceCommand, ranges: state.ranges, rebuild, priorSpots, classify }
+  return { mixSpots, mixActions, mixEdit, mixCurrent:mixSlot.isCurrent, mixCharts:()=>mixed.charts, mixPreview, reviewHome, renderPage, handle, raceCommand, ranges: state.ranges, rebuild, priorSpots, classify }
 })()

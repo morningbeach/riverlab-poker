@@ -118,6 +118,7 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
     practiceResult: ()=>select("#practicePreview").textContent,
     practiceSave: ()=>select("#practiceSave").textContent,
     extraStatus: () => select('#extraNotice').textContent,
+    mixScan:vm.runInContext("MixCoach.scan",context),
     field:(id,value)=>{select('#'+id).value=value},
     result:id=>select('#'+id).innerHTML,
     priceValue: v=>{select('#priceValue').value=v},
@@ -692,10 +693,10 @@ function drillDB(abort = false) {
   const compare = (a, b) => typeof a !== typeof b ? (typeof a === 'number' ? -1 : 1)
     : a === b ? 0 : a < b ? -1 : 1
   let failPut = false
-  const imports = [], weights = [], extras=[], prices=[]
-  const journals = { 'riverlab-route-practice':extras, 'riverlab-prices':prices, 'riverlab-weight': weights, 'riverlab-imports': imports, 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops, 'riverlab-blind': blind }
+  const imports = [], weights = [], extras=[], prices=[], mixQuiz=[]
+  const journals = { 'riverlab-mix-quiz':mixQuiz, 'riverlab-route-practice':extras, 'riverlab-prices':prices, 'riverlab-weight': weights, 'riverlab-imports': imports, 'riverlab-drill': river, 'riverlab-push': pushes, 'riverlab-turn': turns, 'riverlab-flop': flops, 'riverlab-blind': blind }
   return {
-    entries: river, pushes, turns, flops, blind, imports, weights, extras, prices, replays: general.replays,
+    entries: river, mixQuiz, pushes, turns, flops, blind, imports, weights, extras, prices, replays: general.replays,
     failImport(value) { failPut = value },
     setAbort(value) { abort = value },
     open(name, version) {
@@ -5169,4 +5170,206 @@ test('opening and three-bet responses transfer only new cells after explicit pre
   assert.match(await target.mixPreview(file),/新增 0 格 · 相同 1 格 · 衝突 1 格/)
   file.rows[0].charts['vsThree-20'].AA=[80,21,0]
   assert.match(await target.mixPreview(file),/無法核對/)
+})
+
+function mixHand(line,action,amount,btn=0) {
+  const E=require('../engine'),t=E.deal(2,31,50,btn,['As','Kh'])
+  for (const v of line) E.act(t,v==='f'?'fold':v==='c'?'call':'raise',v)
+  assert.equal(t.turn,0)
+  E.act(t,action,amount)
+  while(!t.done) E.act(t,'fold')
+  t.completedAt=1750000000000
+  return t
+}
+function mixSeed(db,t) {
+  const id=[t.completedAt,1,t.id+1,t.num]
+  db.replays.set(JSON.stringify(id),{id,source:'random',position:t.btn?'BB':'BTN',hand:t})
+}
+test('mix coach verifies exact public preflop paths, depths and prices without using private cards or rewriting hands',()=>{
+  const ui=app()
+  for (const [line,btn,id] of [
+    [['f','f','f'],0,'BTN'],[['f','f',2.5],0,'vsOpen'],
+    [['f','f','f',2.5,'f'],4,'BB'],[['f','f','f',2.5,'f',7.5],0,'vsSmall'],
+    [['f','f','f',2.5,'f',9],0,'vsThree']]) {
+    const t=mixHand(line,'fold',0,btn),copy=structuredClone(t)
+    const rows=ui.mixScan(t)
+    assert.equal(rows.at(-1).id,id+'-50')
+    assert.equal(rows.at(-1).k,'AKo')
+    assert.deepEqual(t,copy)
+    for (const p of t.p.slice(1)) delete p.hole
+    assert.deepEqual(ui.mixScan(t),rows)
+    t.log[0].before++
+    assert.match(ui.mixScan(t).at(-1).reason,/不符/)
+  }
+  const t=mixHand(['f','f','f',2.5,'f'],'call',0,4)
+  t.p[4].initial=19
+  assert.match(ui.mixScan(t)[0].reason,/深度/)
+  t.p[4].initial=20
+  assert.equal(ui.mixScan(t)[0].id,'BB-20')
+  delete t.p[4].initial
+  assert.match(ui.mixScan(t)[0].reason,/快照/)
+  assert.match(ui.mixScan(mixHand(['f',2.5,'c'],'fold'))[0].reason,/多人/)
+  assert.match(ui.mixScan(mixHand(['f','f',3],'fold'))[0].reason,/尺度/)
+  assert.equal(ui.mixScan({...t,replay:true}).length,0)
+})
+test('five-table mix comparison reports per-cell denominators, excluded rows and public exports',async()=>{
+  const db=drillDB(),store=new Map([['riverlab-mix-1',JSON.stringify({model:'mix-1',charts:{'BTN-50':{AKo:[60,40]}}})]])
+  const ui=app(store,db)
+  for (let i=0;i<11;i++) {
+    const t=mixHand(['f','f','f'],i<5?'fold':'raise',2.5)
+    t.num=i+1
+    mixSeed(db,t)
+  }
+  mixSeed(db,mixHand(['f','f',2.5],'call'))
+  await ui.send('mixCoach:report')
+  assert.match(ui.dialog(),/封存 12 手 · 可比 11 次決策 · 1 格/)
+  assert.match(ui.dialog(),/加注　6 \/ 11 ＝ 54.5%.*差 -5.5 個百分點/)
+  assert.match(ui.dialog(),/未設定此格 1/)
+  await ui.send('mixCoach:cell-0')
+  assert.match(ui.dialog(),/下一頁/)
+  await ui.send('mixCoach:cell-0-8')
+  assert.match(ui.dialog(),/上一頁/)
+  const exportData=await ui.download('mixCoach:export')
+  assert.equal(exportData.rows.length,11)
+  assert.doesNotMatch(JSON.stringify(exportData),/hole|deck|seed|board/)
+  await ui.send('mixCoach:edit-1')
+  assert.match(ui.dialog(),/儲存 AKo/)
+})
+
+test('mix frequency quiz conceals settings until durable save and reuses immutable prior evidence on retry',async()=>{
+  const db=drillDB(),store=new Map()
+  const set=n=>store.set('riverlab-mix-1',JSON.stringify({model:'mix-1',charts:{'BTN-50':{AKo:[n,100-n]},'BB-50':{AKo:[25,50,25]}}}))
+  set(63)
+  mixSeed(db,mixHand(['f','f','f'],'fold'))
+  const bb=mixHand(['f','f','f',2.5,'f'],'call',0,4)
+  bb.num++
+  mixSeed(db,bb)
+  const ui=app(store,db)
+  await ui.send('mixCoach:blind')
+  assert.match(ui.dialog(),/頻率盲練 · 1 \/ 2.*BTN 開池/s)
+  assert.doesNotMatch(ui.dialog(),/63%|37%|棄牌 1|原牌 0/)
+  ui.field('mixGuess','-5')
+  await ui.send('mixCoach:submit')
+  assert.equal(db.mixQuiz.length,0)
+  ui.field('mixGuess','60')
+  db.setAbort(true)
+  await ui.send('mixCoach:submit')
+  assert.equal(db.mixQuiz.length,0)
+  db.setAbort(false)
+  await ui.send('mixCoach:submit')
+  assert.match(ui.dialog(),/偏低 3 個百分點/)
+  await ui.send('mixCoach:retry')
+  ui.field('mixGuess','63')
+  await ui.send('mixCoach:submit')
+  await ui.send('mixCoach:next')
+  assert.match(ui.dialog(),/BB 防守.*跟注頻率/s)
+  ui.field('mixGuess','50')
+  await ui.send('mixCoach:submit')
+  set(10)
+  const fresh=app(store,db)
+  await fresh.send('mixCoach:history')
+  assert.match(fresh.dialog(),/首答 1 \/ 2 · 重試 1 \/ 1/)
+  assert.match(fresh.dialog(),/目前設定不同/)
+  await fresh.send('mixCoach:retry-2')
+  fresh.field('mixGuess','63')
+  await fresh.send('mixCoach:submit')
+  assert.match(fresh.dialog(),/頻率吻合/)
+  await fresh.send('mixCoach:history')
+  const f=await fresh.download('mixCoach:exportQuiz')
+  assert.equal(f.total,4)
+  assert.deepEqual(f.rows[0].target,[63,37])
+  assert.equal(f.rows[0].retry,true)
+  assert.equal(db.replays.size,2)
+})
+test('manual mix quiz works without archive matches and never scores a configured cell as GTO',async()=>{
+  const db=drillDB(),ui=app(new Map([['riverlab-mix-1',JSON.stringify({model:'mix-1',charts:{'vsSmall-20':{QQ:[25,45,30]}}})]]),db)
+  await ui.send('mixCoach:blind')
+  assert.match(ui.dialog(),/手選頻率盲練/)
+  await ui.send('mixCoach:manual-vsSmall-20-QQ')
+  assert.match(ui.dialog(),/4-bet頻率/)
+  ui.field('mixGuess','25')
+  await ui.send('mixCoach:submit')
+  assert.equal(db.mixQuiz[0].status,'unscored')
+  assert.deepEqual(db.mixQuiz[0].counts,[0,0,0])
+})
+
+test('price review timeline freezes same-day exposure, flags missing evidence, redacts exports and validates backups',async()=>{
+  const db=drillDB(),event={model:'six-2',seed:3,depth:20,settings:{every:6,ante:0.5},
+    hands:[[[3,'fold',0],[4,'fold',0],[5,'fold',0],[0,'raise',19.5],[1,'fold',0],[2,'call',18.5]]]}
+  const store=new Map([['riverlab-six-1',JSON.stringify(event)]])
+  const ui=app(store,db)
+  ui.setTime(+new Date(2026,11,14,23,59))
+  await ui.send('six:open')
+  await ui.send('six:priceTest')
+  ui.priceValue(0)
+  await ui.send('six:priceSubmit')
+  await ui.send('six:priceVariant')
+  for(let i=0;i<2;i++) {
+    if (i) await ui.send('six:priceVariantNext')
+    ui.priceValue(0)
+    await ui.send('six:priceVariantSubmit')
+  }
+  ui.setTime(+new Date(2026,11,15))
+  await ui.send('six:reviews-0')
+  assert.doesNotMatch(ui.dialog(),/26.667/)
+  await ui.send('six:timeline-0')
+  assert.match(ui.dialog(),/26.667/)
+  for(const i of [0,1]) {
+    await ui.send('six:due')
+    ui.priceValue(0)
+    await ui.send('six:dueSubmit')
+    assert.equal(db.prices[0].variants.at(-1).exposure,i?'unrecorded':'seen')
+  }
+  const fresh=app(store,db)
+  fresh.setTime(+new Date(2026,11,16))
+  await fresh.send('six:reviews-0')
+  assert.match(fresh.dialog(),/異日 2 次 · 同日已顯示 1 次 · 本機無同日紀錄 1 次/)
+  const file=await fresh.download('six:reviewExport')
+  assert.equal(file.total,4)
+  assert.doesNotMatch(JSON.stringify(file),/seed|hole|board|deck|six-2/)
+  await fresh.send('practice:price')
+  const backup=await fresh.download('practice:save')
+  assert.match(await fresh.practicePreview(backup),/重複 1 組/)
+  backup.rows[0].variants[2].exposure='bad'
+  assert.match(await fresh.practicePreview(backup),/無法核對/)
+  db.prices[0].variants[2].version='1.3.21'
+  delete db.prices[0].variants[2].exposure
+  await fresh.send('six:reviews-0')
+  assert.match(fresh.dialog(),/證據不足 1 次/)
+})
+
+test('rolling preflop comparison uses observed weights and inclusive local dates, with independent group practice',async()=>{
+  const db=drillDB(),ui=app(new Map([['riverlab-mix-1',JSON.stringify({model:'mix-1',charts:{'BTN-50':{AKo:[60,40],AA:[90,10]}}})]]),db)
+  ui.setTime(+new Date(2026,2,13,12))
+  for (const [i,n] of [13,9,7,6,-16,-17].entries()) {
+    const t=mixHand(['f','f','f'],'fold')
+    if (!i) t.p[0].hole=['As','Ah']
+    t.completedAt=+new Date(2026,2,n,0,0)
+    t.num=i+1
+    mixSeed(db,t)
+  }
+  await ui.send('mixCoach:report-7')
+  assert.match(ui.dialog(),/2026-03-07 至 2026-03-13/)
+  assert.match(ui.dialog(),/可比 3 次決策/)
+  assert.match(ui.dialog(),/設定 70% · 差 -70.0/)
+  await ui.send('mixCoach:group-BTN-50')
+  ui.field('mixGuess','90')
+  await ui.send('mixCoach:submit')
+  assert.equal(db.mixQuiz[0].period.from,'2026-03-07')
+  await ui.send('mixCoach:report-30')
+  const file=await ui.download('mixCoach:export')
+  assert.equal(file.total,5)
+  assert.equal(file.period.from,'2026-02-12')
+  db.mixQuiz.push({...db.mixQuiz[0],k:'<bad>'})
+  await ui.send('mixCoach:history')
+  assert.match(ui.dialog(),/略過無法核對的作答 1 筆/)
+  assert.doesNotMatch(ui.dialog(),/<bad>/)
+})
+
+test('mix coach does not label a stale cross-tab chart as current',async()=>{
+  const store=new Map(),db=drillDB(),ui=app(store,db)
+  store.set('riverlab-mix-1',JSON.stringify({model:'mix-1',charts:{'BTN-50':{AKo:[65,35]}}}))
+  await ui.send('mixCoach:blind')
+  assert.match(ui.dialog(),/其他分頁/)
+  assert.equal(db.mixQuiz.length,0)
 })
