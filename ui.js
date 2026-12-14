@@ -722,7 +722,7 @@ function displayFrame(i) {
 const blindFields = ['model', 'version', 'day', 'offset', 'id', 'index', 'at', 'hole', 'board', 'hero', 'opponent',
   'call', 'before', 'range', 'assumption', 'choice', 'retry', 'wins', 'ties', 'n', 'callEV', 'status', 'delayed', 'reviewOf', 'stage']
 function blindDateValid(r) {
-  if (!['1.3.10','1.3.11','1.3.12','1.3.13'].includes(r.version)) return r.day === undefined && r.offset === undefined
+  if (!['1.3.10','1.3.11','1.3.12','1.3.13','1.3.14'].includes(r.version)) return r.day === undefined && r.offset === undefined
   if (!Number.isInteger(r.offset) || r.offset < -840 || r.offset > 720) return false
   return new Date(r.at - r.offset * 60000).toISOString().slice(0, 10) === r.day
 }
@@ -760,7 +760,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -1114,8 +1114,8 @@ function updateRangeCompare(select) {
   lab.querySelector('.rangeResult').innerHTML =
     rangeResult(Study.compareRiver(JSON.parse(lab.dataset.spot),weights('A'),weights('B'),evaluate))
 }
-function weightLab({ hole, board, before, call }, range) {
-  WeightLesson.prepare({ hole, board, before, call })
+function weightLab({ hole, board, before, call, hero, index }, range, tableNo) {
+  WeightLesson.prepare({ hole, board, before, call }, { tableNo, heroPos:hero, decision:index+1 })
   const pairs = Study.river(hole, board, riverRanges[0], evaluate)
   const ak = Study.river(hole, board, ['AKs', 'AKo'], evaluate)
   const describe = g => `${g.n} 組，贏 ${g.wins}、平 ${g.ties}、輸 ${g.losses}`
@@ -1190,7 +1190,7 @@ function riverWorkshop(index, range, choice) {
     ${run && answer ? `<b class="green">${feedback}</b><span>${original ? '首答 · ' + (original.choice === 'call' ? '跟注' : '棄牌') : '原牌動作 · ' + esc(reviewing.log[index].label)}　GTO 未評分</span>${next}<small id="blindSaved" role="status">儲存中…</small>` : ''}
     ${answer ? results + (original ? '' : btn(run ? cmd + '-' + (1 - range) : cmd, '換範圍再試', 'secondary wide')) : options + moves}
     <p>原牌 GTO 未評分。這裡只比較跟注與棄牌，不考慮加注。對手範圍是假設，扣除可見牌後逐組等權枚舉，EV 用完整權益計算。試算不計入成績。</p>
-    ${answer ? weightLab(spot, range) + rangeCompare(spot) : ''}
+    ${answer ? weightLab(spot, range, original ? original.id?.[2] : reviewing?.id+1) + rangeCompare(spot) : ''}
     ${transfer}
     ${original || (run && !answer) ? '' : btn('retry:' + index, '從原決策重打', 'secondary wide') +
       btn('summary', run ? '看原牌覆盤' : '回到覆盤', 'secondary wide')}

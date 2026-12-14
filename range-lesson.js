@@ -33,7 +33,7 @@ const RangeLesson = (() => {
       Object.hasOwn(labels,r.choice) && typeof r.expected === 'string' && Object.hasOwn(labels,r.expected)
   }
   function verify(r) {
-    if (!usable(r) || !['1.3.12','1.3.13'].includes(r.version)) return null
+    if (!usable(r) || !['1.3.12','1.3.13','1.3.14'].includes(r.version)) return null
     const { left, right, delta } = calculate(r)
     return left && right && r.evA === left.ev && r.evB === right.ev &&
       r.delta === delta && r.expected === choice(delta) ? r : null
@@ -79,6 +79,16 @@ const RangeLesson = (() => {
         <p>四種花色一對一替換。各類剩餘組數、勝平負和兩側權益相同。這是同一題的記憶測驗，不能據此判斷新題表現。</p>
       </details></div>`
   }
+  function originPanel({row,trace}) {
+    if (!row.tableNo) return row.version==='1.3.13'||row.version==='1.3.12' ? '<small>舊題 · 來源未知</small>' : ''
+    const title = '第 '+row.tableNo+' 桌 · '+esc(row.heroPos)+' · 第 '+row.decision+' 個動作'
+    if (!trace) return btn('weight:trace','回查 '+title,'secondary wide')
+    if (!Array.isArray(trace)) return '<p role="status">'+esc(trace)+'</p>'
+    return `<div class="rangeReason"><b>${title}</b>
+      <details open><summary>決策前的公開行動</summary>
+      ${trace.map(a=>'<p>'+esc(a.street)+' · '+esc(a.position)+' · '+esc(a.label)+'</p>').join('')}
+      <p>輪到你 · 底池 ${row.before} BB，跟注 ${row.call} BB。</p></details></div>`
+  }
   function render(q, back, pending) {
     const { hand:{hole,board,before,call}, a, b, result, row } = q
     const share = (units,n,w) => (100*n*w/units).toFixed(1)+'%'
@@ -89,10 +99,14 @@ const RangeLesson = (() => {
     }
     const table = `<div class="rangePair lessonPair"><b>每組權重${row?'<small>下列為佔比</small>':''}</b><b>A</b><b>B</b>
         ${result.rows.map((g,i)=>'<span>'+g.k+'</span>'+cell('a',g,i)+cell('b',g,i)).join('')}</div>`
+    const blind = Number.isInteger(q.blind)
     const lesson = row ? `<b>${row.choice===row.expected?'判斷吻合':'再算一次'} · 你選${labels[row.choice]}，結果${labels[row.expected]}</b>
       ${q.feedback ? '<small>'+esc(q.feedback)+'</small>' : ''}
       ${q.remaining ? btn('weight:rangeDue','下一題複習 · 還有 '+q.remaining+' 手','primary wide') : ''}
       <div class="coachActions">${btn('weight:rangeNext','同尺度新題 →','primary')}${btn('weight:rangeRetry','原題重試','secondary')}</div>
+      ${q.returnList ? btn(q.returnList,'返回篩選紀錄','secondary wide') : ''}
+      ${row.quiz ? `<div class="coachActions">${btn('weight:report','本組回顧','secondary')}${row.step<4?btn('weight:following','下一手解析 →','primary'):''}</div>` : ''}
+      ${originPanel(q)}
       ${compareAttempts(q)}
       ${explain(q)}
       ${rangeResult(result)}
@@ -105,10 +119,12 @@ const RangeLesson = (() => {
         ${result.rows.map(g=>`<p>${g.k} · ${g.original} → ${g.n} 組 · ${g.n ? '勝 '+g.win+' 平 '+g.tie+' 負 '+g.loss+' · '+(g.net/g.n).toFixed(3)+' BB' : '全被阻擋，略過'}。</p>`).join('')}
       </details>
       <small id="weightSave" role="status">${q.review ? '回看已存作答' : pending ? '正在儲存…' : '已存於本機短課紀錄'}</small>` :
-      `<b>哪個範圍讓你的跟注 EV 較高？</b><div class="coachActions">${Object.entries(labels).map(([k,v])=>btn('weight:pick-'+k,v,'secondary')).join('')}</div>`
+      `<b>哪個範圍讓你的跟注 EV 較高？</b><div class="coachActions">${Object.entries(labels).map(([k,v])=>btn((blind?'weight:q-'+q.blind+'-':'weight:pick-')+k,v,'secondary')).join('')}</div>`
     const target = $('#weightRound')
     target.innerHTML = `<section class="riverWorkshop weightClass rangeClass">
-      <b>河牌範圍 · A / B${q.state||row?.interval?' · 間隔複習':q.retry?' · 重練':''}</b>
+      ${blind ? '<b>範圍盲測 · '+(q.blind+1)+' / 5</b>' :
+        row?.quiz ? '<b>範圍盲測解析 · '+(row.step+1)+' / 5</b>' :
+        `<b>河牌範圍 · A / B${q.state||row?.interval?' · 間隔複習':q.retry?' · 重練':''}</b>`}
       <div class="lessonCards"><div aria-label="手牌" class="cards mini">${cards(hole)}</div><div aria-label="公牌" class="cards mini">${cards(board)}</div></div>
       <p>下注前 ${before-call} BB，對手下注 ${call} BB。只看跟棄，無抽水。</p>
       ${q.error && !row ? '<b role="alert">'+esc(q.error)+'</b>' : ''}
@@ -116,8 +132,9 @@ const RangeLesson = (() => {
       ${row ? '' : table}
       ${lesson}
       <small>river-compare-1 · 假設範圍逐組枚舉，EV 顯示至 0.001 BB。只比較跟注，兩者都可能不如棄牌。GTO 未評分。</small>
-      ${btn('weight:ranges','範圍紀錄與重練','secondary wide')}${back}</section>`
+      ${blind ? '<small role="status">已存 '+q.blind+' 手。完成五手才揭示解析。</small>'+btn('close','稍後繼續','secondary wide') :
+        btn('weight:ranges','範圍紀錄與重練','secondary wide')+back}</section>`
     modal.scrollTop = 0
   }
-  return { model, make, record, render, usable, verify }
+  return { model, make, record, render, usable, verify, labels }
 })()

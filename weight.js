@@ -1,10 +1,10 @@
-// A conditional exercise. Only the seven visible cards and the two amounts
-// can transfer from a real decision. No hidden cards or solver grades.
+// Conditional exercises use seven visible cards and two amounts. Range
+// lessons can also link a public table, position and action number.
 const WeightLesson = (() => {
-  let spot, current, queue = [], writing = null
+  let spot, origin, current, queue = [], writing = null
   const fields = ['id','parent','quiz','step','basis','started','day','offset','at','model','status','version','hole','board','before','call','weight','choice','retry','source','ev','equity','threshold','crossing','expected']
   const rangeFields = fields.filter(k => !['weight','ev','equity','threshold','crossing'].includes(k))
-    .concat(['a','b','evA','evB','delta','interval'])
+    .concat(['a','b','evA','evB','delta','interval','tableNo','heroPos','decision'])
   const isRange = r => r?.model === RangeLesson.model
   const fieldsFor = r => isRange(r) ? rangeFields : fields
   const dbName = 'riverlab-weight'
@@ -12,7 +12,8 @@ const WeightLesson = (() => {
   const dayOf = r => r.day || localDay(new Date(r.at))
   const boardKey = r => JSON.stringify([r.hole.slice().sort(), r.board.slice().sort()])
   const spotKey = r => JSON.stringify([boardKey(r), r.before, r.call])
-  const inFlight = r => r?.kind === 'weight-quiz'
+  const rangeActive = r => r?.kind === 'range-quiz'
+  const inFlight = r => rangeActive(r) || r?.kind === 'weight-quiz'
   const matches = r => r.choice === r.expected
   const choices = ['call','fold','tie']
   const labels = { call: '跟注', fold: '棄牌', tie: '等值' }
@@ -31,7 +32,7 @@ const WeightLesson = (() => {
     for (const r of first) unique.set(spotKey(r), r)
     const distinct = [...unique.values()].sort((a,b) => b.at - a.at)
     const picks = recommend(distinct)
-    const sessions = raw.filter(inFlight)
+    const sessions = raw.filter(r=>inFlight(r) && !rangeActive(r))
     const exams = all.filter(r => r.quiz)
     return { all, first, distinct, sessions, picks, pick:picks[0], exams }
   }
@@ -151,7 +152,7 @@ const WeightLesson = (() => {
     const ranges = raw.filter(RangeLesson.usable).sort((a,b)=>a.at-b.at)
     const first = new Map()
     for (const r of ranges) {
-      if (r.retry) continue
+      if (r.retry || r.quiz) continue
       const key = spotKey(r)
       if (!first.has(key)) first.set(key,r)
     }
@@ -168,18 +169,21 @@ const WeightLesson = (() => {
     }
     const topics = [...groups.values()].filter(g=>g.miss.length)
       .sort((a,b)=>b.miss.length-a.miss.length || b.miss[0].at-a.miss[0].at)
-    return { ...scheduleRanges(distinct,ranges), ranges:ranges.reverse(), topics, count:Math.min(30,distinct.length) }
+    return { distinct, sessions:raw.filter(rangeActive), ...scheduleRanges(distinct,ranges), ranges:ranges.reverse(), topics, count:Math.min(30,distinct.length) }
   }
   function rangePanel(plan, compact = false) {
     const { topics, count } = plan
     if (!count) return btn('weight:starter','入門題 · 加入 AK 後有何不同？','primary wide')
+    const resume = plan.sessions.map(s=>btn('weight:rangeQuiz-'+sizeOf(s.questions[0]),
+      '續答範圍盲測 · '+sizeLabel(sizeOf(s.questions[0]))+' · '+s.answers.length+' / 5','primary wide')).join('')
     const card = g => `<div class="lessonSize">
       <b>${sizeLabel(g.size)} · ${g.miss.length} / ${g.n} 手不符</b>
       <p>等值誤判 ${g.tie.length} 手 · 方向相反 ${g.direction.length} 手</p>
       <div class="coachActions">${btn('weight:focus-'+g.size,'同尺度新牌','primary')}
-        ${btn('weight:examples_'+g.size,'看錯題','secondary')}</div></div>`
+        ${btn('weight:examples_'+g.size,'看錯題','secondary')}</div>
+      ${plan.sessions.some(s=>sizeOf(s.questions[0])===g.size) ? '' : btn('weight:rangeQuiz-'+g.size,'範圍盲測 · 5 手新牌','secondary wide')}</div>`
     return `<b>範圍複習 · 最近 ${count} 個題面</b>
-      ${reviewPrompt(plan)}
+      ${resume}${reviewPrompt(plan)}
       <p>每題只看首次作答，按錯題數排序。樣本只用來選題。</p>
       ${compact?'':'<small>首次錯題隔天換花色。答對後隔 3、7 天再練，答錯回到隔天。原題重試不改排程。</small>'}
       ${topics.length ? card(topics[0]) : '<small>這批首答均吻合，可繼續換題。</small>'}
@@ -221,11 +225,53 @@ const WeightLesson = (() => {
     return { kind:'weight-quiz', id:uid(), basis:pick.day, started:localDay(new Date(Date.now())),
       questions, answers:[] }
   }
+  function rangeQuizInfo(raw,ratio) {
+    const plan = rangePlan(raw)
+    const active = plan.sessions.find(s=>sizeOf(s.questions[0])===ratio)
+    if (active) return active
+    const root = plan.topics.find(t=>t.size===ratio)?.miss[0]
+    if (!root) throw Error('Missing first miss')
+    const seen = new Set(raw.filter(r=>usable(r)||RangeLesson.usable(r)).map(boardKey))
+    for (const s of raw.filter(inFlight)) for (const q of s.questions) seen.add(boardKey(q))
+    const questions = []
+    while (questions.length<5) {
+      const q = newComparison(root,seen)
+      if (!q) throw Error('No fresh boards')
+      seen.add(boardKey(q.hand))
+      questions.push({...q.hand,a:q.a,b:q.b})
+    }
+    return {kind:'range-quiz',id:uid(),basis:root.day,started:localDay(new Date(Date.now())),questions,answers:[]}
+  }
+  function rangeQuestion({hole,board,before,call,a,b}) {
+    return {...RangeLesson.make({hole,board,before,call},{a,b}),retry:false}
+  }
+  function lessonTitle(text) {
+    const title = modal.querySelector?.('.heading h2')
+    if (title && !modal.querySelector('.weightLab')) title.textContent = text
+  }
+  function rangeReport(rows) {
+    lessonTitle('範圍 · 五手回顧')
+    journal = rows
+    returnList = null
+    current = null
+    const first = rows[0]
+    $('#weightRound').innerHTML = `<section class="riverWorkshop weightClass">
+      <b>範圍盲測 · 吻合 ${rows.filter(matches).length} / 5</b>
+      <p>${sizeLabel(sizeOf(first))} · 依 ${esc(first.basis)} 的錯題選題。這五手是新牌，與同題複習分開。單組結果不能推論進步。</p>
+      ${rows.map((r,i)=>btn('weight:open-'+i,'第 '+(i+1)+' 手 · '+RangeLesson.labels[r.choice]+'　'+(matches(r)?'吻合':'看解析')+' ›','weightEntry')).join('')}
+      <small>river-compare-1 · 無抽水，只比較跟注 EV。出題偏重 EV 有差異的牌面，不代表實際頻率。GTO 未評分。</small>
+      ${btn('weight:ranges','回範圍紀錄','secondary wide')}</section>`
+    modal.scrollTop = 0
+  }
   let quiz, busy = false
   function drawQuiz(message = '') {
     const target = $('#weightRound')
     if (!target || !modal.open) return
     const index = quiz.answers.length
+    if (rangeActive(quiz)) {
+      const q = rangeQuestion(quiz.questions[index])
+      return RangeLesson.render({...q,blind:index,error:message},'',false)
+    }
     const { hole, board, before, call, weight } = quiz.questions[index]
     target.innerHTML = `<section class="riverWorkshop weightClass">
       <b>權重盲測 · ${index + 1} / 5</b><progress value="${index}" max="5" aria-label="已存作答"></progress>
@@ -236,29 +282,33 @@ const WeightLesson = (() => {
       ${btn('close','稍後繼續','secondary wide')}</section>`
     modal.scrollTop = 0
   }
-  async function openQuiz(ratio) {
+  async function openQuiz(ratio, range = false) {
     if (busy || writing || queue.length) return toast('請先等候作答儲存或補存。')
     busy = true
     try {
       const raw = await answerJournal(dbName)
       const info = summary(raw)
-      const active = info.sessions.find(q => !ratio || sizeOf(q.questions[0]) === ratio)
+      const active = (range ? raw.filter(rangeActive) : info.sessions).find(q => !ratio || sizeOf(q.questions[0]) === ratio)
       const pick = info.picks.find(p => !ratio || p.ratio === ratio)
-      if (!active && !pick) return toast('目前沒有需要驗收的尺度。')
-      const session = active || startQuiz({ ...info, pick })
+      if (!range && !active && !pick) return toast('目前沒有需要驗收的尺度。')
+      const session = active || (range ? rangeQuizInfo(raw,ratio) : startQuiz({ ...info, pick }))
       if (!active) await changeAnswers(dbName, (rows,keys,store) => {
         if (JSON.stringify(rows) !== JSON.stringify(raw)) throw Error('Stale')
         store.add(session)
       })
       quiz = session
       current = null
-      show('短課 · 五手盲測','<div id="weightRound"></div>')
+      show(range ? '範圍 · 五手盲測' : '短課 · 五手盲測','<div id="weightRound"></div>')
       drawQuiz()
       notice()
     } catch { toast('無法開啟盲測，請確認儲存空間與其他分頁。') }
     finally { busy = false }
   }
   function examRows(session) {
+    if (rangeActive(session)) return session.questions.map((q,i)=>({
+      ...RangeLesson.record(rangeQuestion(q),session.answers[i].choice),...session.answers[i],
+      id:session.id+'-'+i,quiz:session.id,step:i,basis:session.basis,started:session.started
+    }))
     return session.questions.map(({ weight, ...hand }, i) => {
       const { equity, ev, threshold, crossing } = question(hand,'blind',false,weight).result
       return { ...hand, weight, ...session.answers[i], id:session.id + '-' + i,
@@ -268,6 +318,7 @@ const WeightLesson = (() => {
     })
   }
   function showReport(rows, raw) {
+    if (isRange(rows[0])) return rangeReport(rows)
     const { first, all, exams } = summary(raw)
     const r = rows[0]
     const same = x => x.call/(x.before-x.call) === r.call/(r.before-r.call)
@@ -290,7 +341,7 @@ const WeightLesson = (() => {
     modal.scrollTop = 0
   }
   async function answerQuiz(index, choice) {
-    if (!quiz || busy || !modal.open || !choices.includes(choice) || quiz.answers.length !== index) return
+    if (!quiz || busy || !modal.open || !(rangeActive(quiz) ? Object.hasOwn(RangeLesson.labels,choice) : choices.includes(choice)) || quiz.answers.length !== index) return
     busy = true
     const target = $('#weightRound')
     const next = { ...quiz, answers: [...quiz.answers, { choice, ...dateFields(Date.now()) }] }
@@ -325,7 +376,7 @@ const WeightLesson = (() => {
     Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0,10) === s
   function verify(r) {
     const range = isRange(r)
-    if ((!range && !usable(r)) || r.status !== 'unscored' || !['1.3.10','1.3.11','1.3.12','1.3.13'].includes(r.version) ||
+    if ((!range && !usable(r)) || r.status !== 'unscored' || !['1.3.10','1.3.11','1.3.12','1.3.13','1.3.14'].includes(r.version) ||
         (!range && !['practice','table','target','blind'].includes(r.source)) || typeof r.retry !== 'boolean' ||
         r.at < 0 || r.at > Date.now() || Object.keys(r).some(k => !fieldsFor(r).includes(k)) ||
         !Number.isSafeInteger(2*r.before) || !Number.isSafeInteger(2*r.call)) return null
@@ -334,13 +385,16 @@ const WeightLesson = (() => {
     } else {
       if (typeof r.id !== 'string' || !/^[a-z0-9-]{3,80}$/.test(r.id) ||
           !blindDateValid(r) || (r.retry ? typeof r.parent !== 'string' : 'parent' in r)) return null
-      if (!r.retry && r.source === 'blind') {
+      if (!r.retry && (r.source === 'blind' || (range && 'quiz' in r))) {
+        if (range && r.version !== '1.3.14') return null
         if (!Number.isInteger(r.step) || r.step < 0 || r.step > 4 || typeof r.quiz !== 'string' ||
             r.id !== r.quiz + '-' + r.step || !validDay(r.basis) || !validDay(r.started) ||
             r.started < r.basis) return null
       } else if (['quiz','step','basis','started'].some(k => k in r)) return null
     }
-    if ('interval' in r && (!range || !r.retry || r.version!=='1.3.13' || !intervals.includes(r.interval))) return null
+    if ('interval' in r && (!range || !r.retry || !['1.3.13','1.3.14'].includes(r.version) || !intervals.includes(r.interval))) return null
+    if (['tableNo','heroPos','decision'].some(k=>k in r) &&
+        (!range || r.version!=='1.3.14' || r.quiz || r.retry || !validOrigin(r))) return null
     if (range) return RangeLesson.verify(r)
     const { equity, ev, threshold, crossing } = question(r, r.source, r.retry, r.weight).result
     const same = (x,y) => x === y || (Number.isFinite(x) && Number.isFinite(y) && Math.abs(x-y) <= 1e-7)
@@ -378,6 +432,12 @@ const WeightLesson = (() => {
           group.some((q,i) => q.step !== i || q.started !== r.started || q.basis !== r.basis ||
             q.before !== r.before || q.call !== r.call || (i && q.at < group[i-1].at)))
         return '盲測未滿五手，或題面、順序及尺度不符。'
+      if (group.some(q=>isRange(q)!==isRange(r))) return '盲測模型不一致。'
+      if (isRange(r)) {
+        if (!rows.some(x=>isRange(x) && !x.retry && !x.quiz && !matches(x) && x.at<=r.at &&
+            x.day===r.basis && sizeOf(x)===sizeOf(r))) return '缺少範圍盲測的初答錯題。'
+        continue
+      }
       const evidence = (origins.get(r.call/(r.before-r.call)) || []).filter(x => x.at <= r.at)
       if (new Set(evidence.map(spotKey)).size < 2 || !evidence.some(x => dayOf(x) === r.basis))
         return '缺少盲測選題的初答紀錄，舊檔跨時區時請先核對日期。'
@@ -390,27 +450,36 @@ const WeightLesson = (() => {
   // The portable format numbers every question and answer. Export only
   // public cards, amounts, progress and dates; never serialize store metadata.
   function portable(s) {
-    return {id:s.id,basis:s.basis,started:s.started,answered:s.answers.length,
-      questions:s.questions.map(({hole,board,before,call,weight},step)=>({step,hole,board,before,call,weight})),
+    return {...(rangeActive(s) && {range:true}),id:s.id,basis:s.basis,started:s.started,answered:s.answers.length,
+      questions:s.questions.map(({hole,board,before,call,weight,a,b},step)=>
+        ({step,hole,board,before,call,...(rangeActive(s)?{a,b}:{weight})})),
       answers:s.answers.map(({at,day,offset,choice},step)=>({step,at,day,offset,choice}))}
   }
-  function checkSessions(sessions, local, provided, known, plan) {
+  function validRangeQuestion(q) {
+    if (!RangeLesson.usable({...q,at:0,model:RangeLesson.model,source:'range',status:'unscored',
+        choice:'a',expected:'a'})) return false
+    return Number.isFinite(rangeQuestion(q).result.delta)
+  }
+  function checkSessions(sessions, local, provided, known, plan, v4) {
     const seen = new Set(), sizes = new Set(), ids = new Set()
-    const closed = new Set()
+    const closed = new Set(), rangeSeen = new Set()
     const evidence = new Map()
     for (const r of known.values()) {
       if (r.quiz) closed.add(r.quiz)
-      if (!isRange(r)) seen.add(boardKey(r))
+      if (isRange(r)) rangeSeen.add(boardKey(r))
+      else seen.add(boardKey(r))
     }
     for (const r of provided.values()) {
-      if (isRange(r) || r.retry || r.quiz || matches(r)) continue
-      const size = sizeOf(r)
+      if (r.retry || r.quiz || matches(r)) continue
+      const size = r.model+'/'+sizeOf(r)
       if (!evidence.has(size)) evidence.set(size,[])
       evidence.get(size).push(r)
     }
     const only = (obj, keys) => obj && Object.keys(obj).every(k=>keys.includes(k))
     for (const s of sessions) {
-      if (!only(s,['id','basis','started','answered','questions','answers']) ||
+      const range = v4 && s?.range===true
+      const boards = range ? rangeSeen : seen
+      if (!only(s,[...(range?['range']:[]),'id','basis','started','answered','questions','answers']) ||
           typeof s.id !== 'string' || !/^[a-z0-9-]{3,76}$/.test(s.id) || ids.has(s.id) ||
           !validDay(s.basis) || !validDay(s.started) || s.started < s.basis ||
           !Array.isArray(s.questions) || s.questions.length!==5 ||
@@ -418,43 +487,44 @@ const WeightLesson = (() => {
         return '未完成盲測的編號、日期或筆數異常。'
       if (closed.has(s.id) || known.has(s.id)) return '盲測已完成或編號衝突。'
       ids.add(s.id)
-      const entry = {kind:'weight-quiz',id:s.id,basis:s.basis,started:s.started,questions:[],answers:[]}
+      const entry = {kind:range?'range-quiz':'weight-quiz',id:s.id,basis:s.basis,started:s.started,questions:[],answers:[]}
       for (const [i,q] of s.questions.entries()) {
-        if (!only(q,['step','hole','board','before','call','weight']) || q.step!==i ||
+        if (!only(q,['step','hole','board','before','call',...(range?['a','b']:['weight'])]) || q.step!==i ||
             !Number.isSafeInteger(q.before*2) || !Number.isSafeInteger(q.call*2) ||
-            !usable({...q,at:0,model:'river-weight-1',choice:'call',expected:'call'}) ||
+            !(range ? validRangeQuestion(q) : usable({...q,at:0,model:'river-weight-1',choice:'call',expected:'call'})) ||
             q.before!==s.questions[0].before || q.call!==s.questions[0].call ||
-            seen.has(boardKey(q)) || known.has(s.id+'-'+i))
+            boards.has(boardKey(q)) || known.has(s.id+'-'+i))
           return '盲測題面重複、順序、金額或權重異常。'
-        seen.add(boardKey(q))
-        const {hole,board,before,call,weight} = q
-        entry.questions.push({hole,board,before,call,weight})
+        boards.add(boardKey(q))
+        const {hole,board,before,call,weight,a,b} = q
+        entry.questions.push({hole,board,before,call,...(range?{a,b}:{weight})})
       }
       for (const [i,a] of s.answers.entries()) {
         if (!only(a,['step','at','day','offset','choice']) || a.step!==i ||
             !Number.isSafeInteger(a.at) || a.at<0 || a.at>Date.now() ||
-            (i && a.at<s.answers[i-1].at) || !choices.includes(a.choice) ||
+            (i && a.at<s.answers[i-1].at) || !(range ? ['a','b','tie'] : choices).includes(a.choice) ||
             !blindDateValid({...a,version:riverlabVersion})) return '盲測作答日期或順序異常。'
         const {choice,at,day,offset} = a
         entry.answers.push({choice,at,day,offset})
       }
       const size = sizeOf(entry.questions[0])
-      if (sizes.has(size)) return '檔案有兩組相同尺度的盲測。'
-      sizes.add(size)
-      const origin = (evidence.get(size)||[]).filter(r=>r.at<=(s.answers[0]?.at ?? Date.now()))
-      if (new Set(origin.map(spotKey)).size<2 || !origin.some(r=>dayOf(r)===s.basis))
+      const key = (range ? RangeLesson.model : 'river-weight-1')+'/'+size
+      if (sizes.has(key)) return '檔案有兩組相同尺度的盲測。'
+      sizes.add(key)
+      const origin = (evidence.get(key)||[]).filter(r=>r.at<=(s.answers[0]?.at ?? Date.now()))
+      if (new Set(origin.map(spotKey)).size<(range?1:2) || !origin.some(r=>dayOf(r)===s.basis))
         return '缺少未完成盲測的初答來源。'
-      const conflict = local.find(x=>x.id===s.id || sizeOf(x.questions[0])===size)
+      const conflict = local.find(x=>x.id===s.id || (x.kind===entry.kind && sizeOf(x.questions[0])===size))
       if (conflict) {
         if (JSON.stringify(portable(conflict))!==JSON.stringify(portable(entry)))
           return '本機已有同尺度或同編號的不同進度，請先完成原組。'
         plan.duplicate++
       } else plan.additions.push(entry)
-      plan.progress.push(sizeLabel(size)+' · 已答 '+s.answered+' / 5')
+      plan.progress.push((range?'範圍 ':'權重 ')+sizeLabel(size)+' · 已答 '+s.answered+' / 5')
     }
     for (const session of local) {
       if (closed.has(session.id) || known.has(session.id)) return '進行中的盲測與匯入紀錄衝突。'
-      if (!ids.has(session.id) && session.questions.some(q=>seen.has(boardKey(q))))
+      if (!ids.has(session.id) && session.questions.some(q=>(rangeActive(session)?rangeSeen:seen).has(boardKey(q))))
         return '匯入題面與其他未完成盲測重複。'
     }
     return ''
@@ -462,9 +532,10 @@ const WeightLesson = (() => {
   async function inspect(input, active = () => true, progress = () => {}) {
     const legacy = Array.isArray(input)
     const file = legacy ? input : input?.rows
-    const transfer = input?.schemaVersion === 3 && input.model === 'river-lessons-3'
+    const v4 = input?.schemaVersion===4 && input.model==='river-lessons-4'
+    const transfer = v4 || input?.schemaVersion === 3 && input.model === 'river-lessons-3'
     if (transfer && (!Array.isArray(input.sessions) || !input.sessions.length ||
-        input.sessions.length!==input.activeCount || input.excludedActive!==false)) throw Error('Invalid sessions')
+        (v4 && !input.sessions.some(s=>s?.range===true)) || input.sessions.length!==input.activeCount || input.excludedActive!==false)) throw Error('Invalid sessions')
     const mixed = transfer || input?.schemaVersion === 2 && input.model === 'river-lessons-2'
     if (!Array.isArray(file) || !file.length || (!legacy && (input.format !== 'riverlab-weight' ||
       (!mixed && (input.schemaVersion !== 1 || input.model !== 'river-weight-1')) || input.total !== file.length ||
@@ -498,7 +569,7 @@ const WeightLesson = (() => {
         plan.additions.push(clean)
       }
     }
-    if (transfer && !plan.issue) plan.issue = checkSessions(input.sessions,raw.filter(inFlight),provided,known,plan)
+    if (transfer && !plan.issue) plan.issue = checkSessions(input.sessions,raw.filter(inFlight),provided,known,plan,v4)
     plan.count = plan.additions.length
     if (plan.invalid || plan.conflict) plan.issue = '內容異常或同筆作答衝突，整批暫停。'
     else plan.issue ||= linkIssue([...provided.values()]) || linkIssue([...known.values()])
@@ -564,7 +635,47 @@ const WeightLesson = (() => {
     const ak = Study.river(hole, board, ['AKs','AKo'], evaluate)
     return { before, call, pairs, ak }
   }
-  function prepare({ hole, board, before, call }) {
+  function validOrigin(r) {
+    return Number.isInteger(r.tableNo) && r.tableNo>=1 && r.tableNo<=5 &&
+      Number.isSafeInteger(r.decision) && r.decision>0 && positions.includes(r.heroPos)
+  }
+  // Never persist a session ID or an opponent's cards in lesson history.
+  // Reconstruct the decision before offering a link, refusing ambiguous matches.
+  async function traceRange() {
+    const q = current, row = q?.row
+    if (!row || !validOrigin(row) || !modal.open) return
+    const target = $('#weightRound')
+    try {
+      const matches = await journalTransaction('readonly',(tx,reject)=>{
+        const found = []
+        const req = tx.objectStore('replays').index('position').openCursor(row.heroPos,'prev')
+        req.onsuccess = ()=>{
+          const cursor = req.result
+          if (!cursor) return
+          try {
+            const hand = cursor.value.hand
+            const index = row.decision-1
+            if (hand?.id+1===row.tableNo && hand.log?.[index]?.before===row.before &&
+                hand.log[index].call===row.call && hand.board?.join()===row.board.join() &&
+                hand.p?.[0]?.hole?.join()===row.hole.join()) {
+              const spot = riverSpot(hand,index)
+              if (spot && spot.hero===row.heroPos && spotKey(spot)===spotKey(row)) {
+                const frame = handFrame(hand,index)
+                found.push(frame.log.map(a=>({street:streets[a.s], position:pos(frame,a.i), label:a.label})))
+              }
+            }
+            if (found.length<2) cursor.continue()
+          } catch (error) { reject(error) }
+        }
+        return found
+      })
+      q.trace = matches.length===1 ? matches[0] : matches.length ?
+        '有多手符合，無法確認原局。仍可原題重試。' : '本機找不到相符的原局，仍可原題重試。'
+    } catch { q.trace = '無法讀取本機牌譜，仍可原題重試。' }
+    if (q===current && modal.open && target=== $('#weightRound')) render()
+  }
+  function prepare({ hole, board, before, call }, ref) {
+    origin = ref && validOrigin(ref) ? {tableNo:ref.tableNo,heroPos:ref.heroPos,decision:ref.decision} : null
     spot = { hole: [...hole], board: [...board], before, call }
   }
   function fresh() {
@@ -620,7 +731,7 @@ const WeightLesson = (() => {
     }
     return picks.sort((a,b) => b.misses-a.misses || b.at-a.at)
   }
-  let journal = [], suggested, reviewLinks
+  let journal = [], suggested, reviewLinks, returnList
   function newDeal(target) {
     // Mix challenging boundaries with hands where counting alone suffices.
     const focus = Math.random() < 0.75
@@ -644,30 +755,57 @@ const WeightLesson = (() => {
       for (const r of list) {
         const age = (today - Date.parse(dayOf(r))) / 86400000
         if (!(age >= 0 && age < days)) continue
-        const key = spotKey(r)
+        const key = category==='interval' ? r.parent : spotKey(r)
         if (seen.has(key)) continue
         seen.add(key)
         const ratio = sizeOf(r)
-        if (!groups.has(ratio)) groups.set(ratio, { first:[], retry:[], exam:[] })
+        if (!groups.has(ratio)) groups.set(ratio, { first:[], retry:[], interval:[], exam:[] })
         groups.get(ratio)[category].push(r)
       }
     }
     collect(info.distinct,'first')
-    collect(info.all.filter(r => r.retry),'retry')
-    collect(info.exams,'exam')
+    const all = info.ranges || info.all
+    collect(all.filter(r => r.retry && !r.interval),'retry')
+    if (info.ranges) collect(all.filter(r=>r.interval),'interval')
+    collect(info.exams || all.filter(r=>r.quiz),'exam')
     return groups
   }
   const categories = { first:'首答', retry:'重試', exam:'盲測' }
-  function reviewPanel(groups, days) {
+  const rangeCategories = { first:'首答', retry:'重試', interval:'間隔複習', exam:'新牌盲測' }
+  function reviewPanel(groups, days, compare) {
+    const prefix = compare ? 'window' : 'days'
     const card = ([ratio,group]) => `<div class="lessonSize"><b>${sizeLabel(ratio)}</b>
-      <div class="coachActions">${Object.entries(categories).map(([key,label]) => {
+      <div class="${compare?'rangeGrid':'coachActions'}">${Object.entries(compare ? rangeCategories : categories).map(([key,label]) => {
         const rows = group[key]
-        return rows.length ? btn('weight:days'+days+'_'+key+'_'+ratio,
+        return rows.length ? btn('weight:'+prefix+days+'_'+key+'_'+ratio,
           label+' '+rows.filter(matches).length+' / '+rows.length,'secondary') : '<small>'+label+' 0 手</small>'
       }).join('')}</div></div>`
     return `<b>近 ${days} 天 · 吻合手數 / 題面數</b>
-      <p>按作答當地日期，含今天。首答只取首次，重試與已完成盲測各取期間內同題最後一次。點數字看作答。樣本和題目不同，不能推論進步。</p>
-      ${[...groups].sort(([a],[b])=>a-b).map(card).join('') || '<p>這段期間尚無權重作答。</p>'}`
+      <small>點數字看作答。樣本與題目不同，不能推論進步。</small>
+      <details><summary>怎麼計算手數？</summary><p>按作答當地日期，含今天。首答只取首次，其餘各類取期間內同題最後一次。${compare?'間隔複習按原題合併，只列已完成的五手盲測。':''}</p></details>
+      ${[...groups].sort(([a],[b])=>a-b).map(card).join('') || '<p>這段期間尚無作答。</p>'}`
+  }
+  // Keep all pages in the same read snapshot as the visible counts.
+  function rangeSample(rows,days,category,size) {
+    const matched = rows.filter(matches).length
+    const choices = {a:0,b:0,tie:0}
+    let tieErrors = 0
+    for (const r of rows) {
+      choices[r.choice]++
+      if (!matches(r) && (r.choice==='tie' || r.expected==='tie')) tieErrors++
+    }
+    const directionErrors = rows.length-matched-tieErrors
+    return { rows, header:{format:'riverlab-range-sample',schemaVersion:1,appVersion:riverlabVersion,
+      model:RangeLesson.model,status:'unscored',asOf:localDay(new Date(Date.now())),days,
+      category,betToPot:size,total:rows.length,matched,choices,tieErrors,directionErrors,
+      deltaDefinition:'EV(call | B) − EV(call | A), BB',complete:false} }
+  }
+  function renderSample({header:h}) {
+    return `<div class="rangeReason"><b>判斷吻合 ${h.matched} / ${h.total}</b>
+      <p>你選 A 較高 ${h.choices.a} 手、B 較高 ${h.choices.b} 手、等值 ${h.choices.tie} 手。</p>
+      <p>等值誤判 ${h.tieErrors} 手 · 方向相反 ${h.directionErrors} 手</p>
+      <small>只比較假設下的跟注 EV，差值不代表你的損失。此清單不能還原進度。</small>
+      ${btn('weight:sample','匯出篩選結果 · '+h.total+' 手','secondary wide')}</div>`
   }
   async function history(filter, start = 0) {
     const target = $('#weightRound')
@@ -685,45 +823,52 @@ const WeightLesson = (() => {
     const plan = rangePlan(records)
     const { ranges } = plan
     reviewLinks = plan.links
+    const ongoing = records.filter(inFlight)
     const examples = filter.startsWith('examples_')
-    const compare = filter === 'ranges' || examples
+    const compare = filter === 'ranges' || examples || filter.startsWith('window')
     const { all, first, exams } = info
     suggested = info.pick
     const miss = first.filter(r => !matches(r))
     const [period, category, size] = filter.split('_')
-    const days = period === 'days7' ? 7 : period === 'days30' ? 30 : 0
-    const groups = days && recent(info,days)
+    const days = Number(period.match(/^(?:days|window)(7|30)$/)?.[1]) || 0
+    lessonTitle(compare ? '範圍 · 紀錄與複習' : '權重 · 紀錄與複習')
+    const groups = days && recent(compare ? plan : info,days)
     const topic = examples && plan.topics.find(g=>g.size===Number(category))
-    const rows = examples ? topic?.miss || [] : compare ? ranges : days ? groups.get(Number(size))?.[category] || [] :
+    const rows = examples ? topic?.miss || [] : days ? groups.get(Number(size))?.[category] || [] : compare ? ranges :
       filter === 'miss' ? miss : filter === 'exams' ? exams : all
+    target.sample = compare && category && rows.length ?
+      rangeSample(rows,days,examples?'miss':category,Number(examples?category:size)) : null
     function invitationForPeriod() {
-      if (!days) return invitation(info)
-      if (!category) return reviewPanel(groups,days)
-      return '<b>近 '+days+' 天 · '+sizeLabel(Number(size))+' · '+categories[category]+' '+rows.length+' 手</b>'
+      if (!days) return compare ? rangePanel(plan) : invitation(info)
+      if (!category) return reviewPanel(groups,days,compare)
+      return '<b>近 '+days+' 天 · '+sizeLabel(Number(size))+' · '+(compare?rangeCategories:categories)[category]+' '+rows.length+' 手</b>'
     }
     journal = rows.slice(start, start + 8)
+    returnList = compare && (days || examples) ? 'weight:'+filter+'-'+start : null
     current = null
     target.innerHTML = `<section class="riverWorkshop weightClass">
       ${compare ? `<b>範圍短課 · 共 ${ranges.length} 筆</b>
-        <p>比較兩種假設的跟注 EV。初答 ${ranges.filter(r=>!r.retry).length} 筆，重試另計。GTO 未評分。</p>` :
+        <p>比較兩種假設的跟注 EV。不同題面首答 ${plan.distinct.length} 手，重試、複習和盲測另計。GTO 未評分。</p>
+        <div class="coachActions">${[7,30].map(n=>btn('weight:window'+n,'近 '+n+' 天',days===n?'primary':'secondary','','aria-pressed="'+(days===n)+'"')).join('')}</div>` :
         `<b>權重短課 · 共 ${all.length} 筆</b>
         <p>初次作答 ${first.length} 筆，判斷不符 ${miss.length} 筆。重練及同牌換權重另計。只反映假設下的判斷，不能推論長期進步。</p>
         <div class="coachActions">${btn('weight:days7','近 7 天','secondary')}${btn('weight:days30','近 30 天','secondary')}</div>`}
-      ${examples ? '<b>'+sizeLabel(Number(category))+' · 首答錯題</b>' : compare ? rangePanel(plan) : invitationForPeriod()}
+      ${examples ? '<b>'+sizeLabel(Number(category))+' · 首答錯題</b>' : invitationForPeriod()}
+      ${target.sample ? renderSample(target.sample) : ''}
       ${!compare && !days && suggested ? btn('weight:target','同尺度換新牌 →','secondary wide') : ''}
       <div class="coachActions">${btn('weight:all','全部權重','secondary')}${btn('weight:miss','初答不符','secondary')}${btn('weight:exams','盲測','secondary')}${btn('weight:ranges','範圍 A/B','secondary')}</div>
       ${days && !category ? '' : journal.map((r,i) => btn('weight:open-' + i,
-        '<span>' + esc(dayOf(r)) + (compare ? ' · A/B · '+sizeLabel(sizeOf(r)) : ' · AK × ' + (r.weight/100).toFixed(2)) +
+        '<span>' + esc(dayOf(r)) + (compare ? (r.tableNo ? ' · 桌 '+r.tableNo+' '+esc(r.heroPos) : ' · A/B')+' · '+sizeLabel(sizeOf(r)) : ' · AK × ' + (r.weight/100).toFixed(2)) +
         (examples ? (r.choice==='tie'||r.expected==='tie' ? ' · 等值誤判' : ' · 方向相反') : r.interval ? ' · 間隔 '+r.interval+' 天' : r.retry ? ' · 重練' : r.quiz ? ' · 盲測' : '') + '</span><span>' + (r.expected === r.choice ? '吻合' : '不符') + ' ›</span>', 'weightEntry')).join('') || '<p>尚無符合的作答。</p>'}
       <div class="coachActions">
       ${start ? btn('weight:' + filter + '-' + (start - 8), '上一頁','secondary') : ''}
       ${start + 8 < rows.length ? btn('weight:' + filter + '-' + (start + 8), '下一頁','secondary') : ''}
       ${btn(compare ? 'weight:range' : 'weight:next','練新題','primary')}</div>
-      ${info.sessions.length ? `<p>未完成盲測 · ${info.sessions.map(s=>sizeLabel(sizeOf(s.questions[0]))+' 已答 '+s.answers.length+' / 5').join('、')}</p>
-        ${btn('weight:transfer','含未完成盲測備份 v3','primary wide')}` : ''}
+      ${ongoing.length ? `<p>未完成盲測 · ${ongoing.map(s=>(rangeActive(s)?'範圍 ':'權重 ')+sizeLabel(sizeOf(s.questions[0]))+' 已答 '+s.answers.length+' / 5').join('、')}</p>
+        ${btn('weight:transfer','含未完成盲測備份 v'+(plan.sessions.length?4:3),'primary wide')}` : ''}
       ${btn('weight:backup','下載短課備份 v'+(ranges.length?2:1),'secondary wide')}
       <details class="weightBackup"><summary>核對與合併短課備份</summary>
-        <p>在本機重算權益與 EV。v1、v2 只含已完成紀錄，v3 另含進行中的盲測。確認前關閉即可取消。</p>
+        <p>在本機重算權益與 EV。v1、v2 只含已完成紀錄，v3、v4 另含進行中的盲測。確認前關閉即可取消。</p>
         <input id="weightFile" type="file" accept=".json,application/json" aria-label="權重短課備份">
         <p id="weightCheck" role="status"></p></details>
       ${undo ? `<details><summary>撤回最新匯入 · ${undo.count} 筆</summary>
@@ -746,7 +891,11 @@ const WeightLesson = (() => {
   function render() {
     const target = $('#weightRound')
     if (!target || !current) return
-    if (current.a) return RangeLesson.render(current,back(),queue.length)
+    if (current.a) {
+      lessonTitle(current.row?.quiz ? '範圍 · 盲測解析' : current.state ? '範圍 · 間隔複習' : '短課 · 範圍差異')
+      return RangeLesson.render(current,back(),queue.length)
+    }
+    lessonTitle(current.row?.quiz ? '權重 · 盲測解析' : '短課 · 權重與跟棄')
     const { hand, source, data, weight, row } = current
     const credit = g => g.wins + g.ties / 2
     const { hole, board, before, call } = hand
@@ -788,6 +937,13 @@ const WeightLesson = (() => {
     if (note) note.textContent = queue.length ? '未寫入，請補存或匯出。' : '已存於本機短課紀錄'
   }
   async function command(action) {
+    if (action === 'sample' && modal.open) {
+      const sample = $('#weightRound')?.sample
+      if (sample) return downloadHands('riverlab-range-sample.json',sample.rows.map(serialize),sample.header)
+      return
+    }
+    if (action === 'trace') return traceRange()
+    if (action.startsWith('rangeQuiz-')) return openQuiz(Number(action.slice(10)),true)
     if (action === 'rangeDue') return openDue()
     if (action.startsWith('focus-')) return focusRange(Number(action.slice(6)))
     if (action === 'starter') {
@@ -828,8 +984,9 @@ const WeightLesson = (() => {
       if (action === 'transfer') {
         const sessions = rows.filter(inFlight).map(portable)
         if (!sessions.length) return toast('盲測狀態已變更，請重開紀錄。')
-        return downloadHands('riverlab-weight-v3.json',items,{
-          format:'riverlab-weight',schemaVersion:3,model:'river-lessons-3',total:items.length,
+        const v = sessions.some(s=>s.range) ? 4 : 3
+        return downloadHands('riverlab-weight-v'+v+'.json',items,{
+          format:'riverlab-weight',schemaVersion:v,model:'river-lessons-'+v,total:items.length,
           pending:pending.length,complete:true,excludedActive:false,activeCount:sessions.length,sessions,
         })
       }
@@ -851,7 +1008,7 @@ const WeightLesson = (() => {
         $('#weightRound').innerHTML = ''
         return
       }
-      if (op === 'all' || op === 'miss' || op === 'exams' || op === 'ranges' || /^days(7|30)(_(first|retry|exam)_[0-9.]+)?$/.test(op)) return history(op, Number(index) || 0)
+      if (op === 'all' || op === 'miss' || op === 'exams' || op === 'ranges' || /^window(7|30)(_(first|retry|interval|exam)_[0-9.]+)?$/.test(op) || /^days(7|30)(_(first|retry|exam)_[0-9.]+)?$/.test(op)) return history(op, Number(index) || 0)
       if ((op === 'report' || op === 'following') && current?.row?.quiz) {
         const item = current.row, target = $('#weightRound')
         const raw = await answerJournal(dbName)
@@ -875,6 +1032,7 @@ const WeightLesson = (() => {
         current.row = row
         if (row.interval) current.state = reviewLinks?.get(row.id)
         current.review = true
+        if (returnList) current.returnList = returnList
         return render()
       }
     }
@@ -887,6 +1045,7 @@ const WeightLesson = (() => {
     } else if (!modal.open || !$('#weightRound')) return
     else if (action === 'compare' && spot) {
       current = RangeLesson.make(spot)
+      current.origin = origin
     } else if (action === 'table' && spot) {
       const lab = $('.weightLab')
       if (lab) lab.open = false
@@ -904,7 +1063,7 @@ const WeightLesson = (() => {
         const result = RangeLesson.record(current,action.slice(5))
         if (!result) return
         if (current.state) return answerDue(current,result)
-        current.row = { ...result, id:uid(), ...dateFields(Date.now()) }
+        current.row = { ...result, ...current.origin, id:uid(), ...dateFields(Date.now()) }
         queue.push(current.row)
         render()
         return flush()

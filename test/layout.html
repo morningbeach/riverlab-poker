@@ -177,6 +177,14 @@
       fits('入門錯題解析')
       await dispatch('weight:ranges')
       fits('範圍複習選題')
+      await dispatch('weight:window7')
+      requireCount('.rangeGrid', 2)
+      fits('範圍七天分組')
+      await dispatch('weight:window30')
+      const firstRange = '#weightRound [data-do^="weight:window30_first_"]'
+      requireCount(firstRange, 2)
+      await dispatch(document.querySelector(firstRange).dataset.do)
+      fits('範圍首答回看')
       await dispatch('close')
       // Use the isolated memory journal and one synthetic archive row.
       archiveView = { criteria: { street: 'blind' }, ids: [[1000, 10, 5, 42]],
