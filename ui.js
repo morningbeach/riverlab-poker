@@ -635,6 +635,36 @@ function streetStats(playerHands) {
     <p>以各街的實際決策次數為分母，同一手可能行動多次。只計入你親自選擇的動作。一般牌桌沒有匹配的求解基準，未計算 GTO 頻率或 EV 損失。</p>
   </section>`
 }
+const opponentLabels=['自願入池','翻前加注','再加注','翻牌持續下注']
+function opponentPanel() {
+  const report=Study.opponentReport(records)
+  const cell=(rows,i,j)=>{
+    if (!rows.length) return '<span>無樣本</span>'
+    const hits=rows.filter(x=>x.hit).length
+    return btn('opp:'+i+'-'+j+'-0',Study.pct(hits/rows.length)+' · '+hits+' / '+rows.length,'secondary')
+  }
+  return `<section class="panel box opponentReport">
+    <div class="studyHeading">五桌對手 · 隨機局<small>次數 / 機會數</small></div>
+    <p>最近 500 手內的隨機局，合併各桌同名模擬對手，排除情境與重打。點比例可看每次機會。樣本少時波動大，不能據此認定打法。</p>
+    ${report.map((row,i)=>`<details><summary>${seats[i+1]} · 自願入池 ${row[0].filter(x=>x.hit).length} / ${row[0].length} 手</summary>
+      ${row.map((rows,j)=>`<div><span>${opponentLabels[j]}</span>${cell(rows,i,j)}</div>`).join('')}</details>`).join('')}
+    <p>每手每項最多計一次。入池須自願付費，盲注不算。翻前加注需有合法加注機會，再加注限面對一次加注且可再加。持續下注只計翻前最後加注者於翻牌首次行動前無人下注且可下注。缺加注權紀錄不推算。</p></section>`
+}
+function opponentDetail(arg) {
+  const [i,j,start]=arg.split('-').map(Number)
+  const rows=Study.opponentReport(records)[i]?.[j]
+  if (!rows?.length) return
+  const nav=(offset,label)=>btn('opp:'+i+'-'+j+'-'+offset,label,'secondary')
+  show(seats[i+1]+' · '+opponentLabels[j],`<div class="riverWorkshop">
+    <p>${rows.filter(r=>r.hit).length} / ${rows.length} 手 · 第 ${start+1}–${Math.min(start+10,rows.length)} 手</p>
+    ${rows.slice(start,start+10).map(({index,step,hit})=>{
+      const t=records[index],a=t.log[step-1]
+      return `<section><b>桌 ${t.id+1} · 第 ${t.num} 手 · ${pos(t,i+1)}</b>
+      <p>步驟 ${step} · ${hit?'有':'未'}${opponentLabels[j]} · ${esc(a.label)}${a.amount?' '+a.amount+' BB':''}</p>
+      ${btn('record:'+index,'回看原手','secondary wide')}</section>`
+    }).join('')}
+    <div class="coachActions">${start?nav(start-10,'上一頁'):''}${start+10<rows.length?nav(start+10,'下一頁'):''}</div></div>`)
+}
 function statsPage() {
   const pool = records.filter(
     (t) =>
@@ -686,6 +716,7 @@ function statsPage() {
    .join('')}</div>
 
  ${streetStats(playerHands)}
+ ${['random','all'].includes(statsScope)?opponentPanel():''}
  <p>上方依最近 500 手篩選。入池率和加注率以翻牌前親自決策的 ${preflop.length} 手為分母，排除預設動作和重打起點前的歷史。以下進階分析只看目前篩選中的隨機牌局。</p>
  <section class="panel box"><div class="studyHeading">翻牌前與持續下注<small>實際次數 / 機會數</small></div>
  <div class="metrics">${[
@@ -788,7 +819,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -1390,9 +1421,9 @@ async function refreshBlindHome() {
   const now=Date.now(), next=new Date(now)
   next.setHours(24,0,0,0)
   midnightTimer=setTimeout(refreshBlindHome,next.getTime()-now+50)
-  const [data,extra,prices,mix]=await Promise.all([readBlind(),RoutePractice.home(),Academy.reviewHome(),MixCoach.home()])
+  const [data,extra,prices,mix,review]=await Promise.all([readBlind(),RoutePractice.home(),Academy.reviewHome(),MixCoach.home(),RiverReview.home()])
   if (request === homeRequest && target === $('#blindHome') && page === 'coach') {
-    target.innerHTML = blindHomeCard(data) + mix + prices + extra + '<div id="weightNotice"></div>'
+    target.innerHTML = blindHomeCard(data) + review + mix + prices + extra + '<div id="weightNotice"></div>'
     await WeightLesson.notice()
   }
 }
@@ -1577,21 +1608,27 @@ const RiverCounter=(()=>{
   function reset() { quiz=null }
   function ask(q) {
     quiz=q
+    if (q.review) {
+      customSpot=q.spot
+      show('反例盲測 · '+q.review.progress,`<div class="riverWorkshop riverRecall">
+        ${RiverReview.board(q.spot)}<div id="customResult" aria-live="polite"></div></div>`)
+    }
     const {spot,changes,index}=q
     const {a,k,from,to}=changes[index]
     $('#customResult').innerHTML=`<section class="riverGuess">
       <b>只改一類 · ${k}　${from} → ${to}</b>
-      <p>以 A 為起點。假設 B 只改這個權重，其他牌不變。底池 ${spot.before} BB，跟注 ${spot.call} BB。你選哪個？</p>
-      <details><summary>核對起點 A</summary>${esc(a)}</details>
+      ${q.review?`<p>A　${esc(a)}</p><p>B 只改上方權重。底池 ${spot.before} BB，跟注 ${spot.call} BB。B 怎麼選？</p>`:
+        `<p>以 A 為起點。假設 B 只改這個權重，其他牌不變。底池 ${spot.before} BB，跟注 ${spot.call} BB。你選哪個？</p>
+        <details><summary>核對起點 A</summary>${esc(a)}</details>`}
       <div class="coachActions">${labels.map((x,i)=>btn('counter:'+i,x,'secondary')).join('')}</div>
       <small>提交後在本機記錄自己的牌、公牌、金額、範圍與答案，不含對手暗牌。只驗算假設，GTO 未評分。</small>
       <div id="counterError" role="status"></div></section>`
-    $('#customResult').scrollIntoView?.({block:'start'})
+    if (!q.review) $('#customResult').scrollIntoView?.({block:'start'})
   }
   async function command(arg) {
     const out=$('#customResult'),input=$('#customA')
-    if (!customSpot || !out || !input || !modal.open) return
-    if (arg==='start') {
+    if (!customSpot || !out || (!input && !quiz?.review) || !modal.open) return
+    if (arg==='start' && input) {
       reset()
       try {
         const changes=Study.riverChanges(customSpot,input.value,evaluate)
@@ -1604,7 +1641,7 @@ const RiverCounter=(()=>{
     if (!q || q.spot!==customSpot || q.busy) return
     const {spot,changes,index}=q
     if (q.done) {
-      if (arg==='retry'||arg==='next') ask({spot,changes,index:arg==='next'?(index+1)%changes.length:index})
+      if (arg==='retry'||arg==='next') ask({spot,changes,review:q.review?{...q.review,ref:null}:null,index:arg==='next'?(index+1)%changes.length:index})
       return
     }
     if (!/^[012]$/.test(arg)) return
@@ -1614,34 +1651,41 @@ const RiverCounter=(()=>{
     const correct=1+Math.sign(right.ev)
     const model='river-custom-1'
     const id=JSON.stringify([model,[...spot.hole].sort(),spot.board,spot.before,spot.call,a,b])
-    const row={model,id,spot,a,b,k,from,to,at:Date.now(),choice:+arg,correct,status:'unscored'}
-    let first,retries
+    const row={model,id,spot,a,b,k,from,to,at:Date.now(),choice:+arg,correct,status:'unscored',
+      uid:crypto.randomUUID?.() || Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)}
+    row.day=localDay(new Date(row.at))
+    row.offset=new Date(row.at).getTimezoneOffset()
+    let report
     try {
       await answerJournal(db)
       await changeAnswers(db,(rows,keys,store)=>{
-        const prior=rows.filter(r=>r?.id===id)
-        row.retry=prior.length>0
+        report=RiverReview.append(rows.filter(r=>r?.id===id),row,q.review)
         store.add(row)
-        first=prior[0]||row
-        retries=prior.concat(row).slice(1)
       })
     } catch {
       q.busy=false
-      if (q===quiz && out===$('#customResult')) $('#counterError').textContent='作答未存，請檢查儲存空間再試。'
+      if (q===quiz && out===$('#customResult')) $('#counterError').textContent=q.review?.ref?'排程已變更或儲存失敗。請重開到期題。':'作答未存，請檢查儲存空間再試。'
       return
     }
+    refreshBlindHome()
     if (quiz!==q || out!==$('#customResult') || !modal.open) return
     q.done=true
     q.busy=false
+    const {first,retries,reviews,plan}=report
     const missed=+arg!==correct
+    const threshold=spot.call/(spot.before+spot.call)
+    const gap=(right.equity-threshold)*100
+    const distance=Math.abs(gap)<0.001?'不到 0.001':String(+Math.abs(gap).toFixed(3))
     out.innerHTML=`<b>${missed?'再想一次':'判斷吻合'} · 你選${labels[+arg]}，B 為${labels[correct]}</b>
-      <p>${k}　${from} → ${to}。本題選擇${index?'接近跟棄門檻的變化':'讓跟注 EV 變動最大的調整'}，候選權重為 0、25、50、100。</p>
-      <p>同題首答 ${Number(first.choice===correct)} / 1 · 重試 ${retries.filter(x=>x.choice===correct).length} / ${retries.length}。同手重練不增加牌局樣本。</p>
-      <div class="coachActions">${btn('counter:retry','重試這題','secondary')}${changes.length>1?btn('counter:next','換個權重','secondary'):''}</div>
+      <p>${k}　${from} → ${to}。本題選擇${(q.review?q.review.rank:index)?'接近跟棄門檻的變化':'讓跟注 EV 變動最大的調整'}，候選權重為 0、25、50、100。</p>
+      <p>B 的攤牌權益${right.ev===0?'正好等於門檻':(right.ev>0?'高於':'低於')+'門檻 '+distance+' 個百分點'}。${missed?'先用跟注額除以跟注後底池，再比較勝加半平的比例。':''}</p>
+      <p>同題首答 ${Number(first.choice===correct)} / 1 · 重試 ${retries.filter(x=>x.choice===correct).length} / ${retries.length} · 間隔複習 ${reviews.filter(x=>x.choice===correct).length} / ${reviews.length}。同手重練不增加牌局樣本。</p>
+      <p>${plan?'下次複習 '+plan.day:reviews.length?'已完成三次間隔複習。':''}</p>
+      <div class="coachActions">${q.review?.actions||''}${btn('counter:retry','重試這題','secondary')}${changes.length>1?btn('counter:next','換個權重','secondary'):''}</div>
       ${customProof(spot,left,right,'calc')}`
     out.scrollIntoView?.({block:'start'})
   }
-  return {command,reset}
+  return {command,reset,review:(row,review)=>ask({spot:row.spot,changes:[row],index:0,review})}
 })()
 function clearCustomResult() {
   RiverCounter.reset()
@@ -1887,6 +1931,7 @@ async function dispatch(cmd, element) {
   let [key, arg] = cmd.split(':'),
     i = Number(arg),
     t = current()
+  if (key === 'recall') return RiverReview.command(arg)
   if (key === 'counter') return RiverCounter.command(arg)
   if (key === 'preset') return RiverPresets.command(arg)
   if (key === 'customRiver') return runCustomRiver(arg)
@@ -2063,6 +2108,7 @@ async function dispatch(cmd, element) {
       return review(reviewing)
     case 'review':
       return review(tables[i])
+    case 'opp': return opponentDetail(arg)
     case 'record':
       return review(records[i])
     case 'filter':
@@ -2263,6 +2309,11 @@ document.addEventListener('input', (e) => {
 })
 document.addEventListener('change', (e) => {
   if (e.target.matches?.('.rangeCompare select')) return updateRangeCompare(e.target)
+  if (e.target.id === 'riverFile') {
+    const file=e.target.files[0]
+    e.target.value=''
+    return RiverReview.preview(file)
+  }
   if (e.target.id === 'practiceFile') return PracticeBackup.preview(e.target.files[0])
   if (e.target.id === 'weightFile') return WeightLesson.previewFile(e.target)
   if (e.target.id === 'blindFile') return showBlindCheck(e.target)

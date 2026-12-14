@@ -314,3 +314,21 @@ test('river changes modify exactly one weight, prefer an EV swing then a boundar
   assert.ok(ev[1]<0 && Math.abs(ev[1])<0.1)
   assert.throws(()=>S.riverChanges({...spot,board:['Ad','Kd','Qd','Jd','Td']},'AA',E.evaluate),/不改變/)
 })
+
+test('opponent opportunities exclude blinds, closed raises, donk bets and replayed hands',()=>{
+  const move=(i,s,action,amount,call,canRaise=true)=>({i,s,action,amount,call,canRaise})
+  const t={log:[move(1,0,'call',1,1),move(2,0,'raise',3,1),move(3,0,'call',2,2,false),
+    move(1,0,'raise',9,2),move(2,0,'call',6,6),move(2,1,'call',0,0),move(1,1,'raise',3,0)]}
+  const copies=['tournament','exercise','replay'].map(k=>({...t,[k]:true}))
+  const result=S.opponentReport([t,...copies])
+  assert.deepEqual(result[0].map(xs=>xs.map(x=>x.hit)),[[true],[true],[true],[true]])
+  assert.deepEqual(result[0].map(xs=>xs[0].step),[1,4,4,7])
+  assert.deepEqual(result[1].map(xs=>xs.length),[1,1,0,0])
+  assert.deepEqual(result[2].map(xs=>xs.length),[1,0,0,0])
+  assert.deepEqual(result[3].map(xs=>xs.length),[0,0,0,0])
+  assert.deepEqual(result,S.opponentReport([{...t,p:[{hole:['As','Ad']}]}]))
+  const lead=t.log.slice(0,5).concat(move(2,1,'raise',2,0),move(1,1,'call',2,2))
+  assert.equal(S.opponentReport([{log:lead}])[0][3].length,0)
+  const bb=S.opponentReport([{log:[move(1,0,'call',0,0)]}])[0]
+  assert.deepEqual(bb.map(xs=>xs.map(x=>x.hit)),[[false],[false],[],[]])
+})

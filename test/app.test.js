@@ -119,6 +119,12 @@ function app(store = new Map(), indexedDB = journalDB(), timers) {
     practiceResult: ()=>select("#practicePreview").textContent,
     practiceSave: ()=>select("#practiceSave").textContent,
     extraStatus: () => select('#extraNotice').textContent,
+    riverPreview:async data=>{
+      const out=select('#riverPlan')
+      out.innerHTML=''
+      await vm.runInContext('RiverReview',context).preview({text:async()=>JSON.stringify(data)})
+      return out.innerHTML||out.textContent
+    },
     mixPlan:async data=>{
       const out=select('#mixPlan')
       out.innerHTML=''
@@ -5588,4 +5594,140 @@ test('single-class river predictions are concealed, local, atomic and distinct f
   assert.match(other.result('customResult'),/首答 0 \/ 1 · 重試 2 \/ 2/)
   assert.equal(db.blind.length,0)
   assert.equal(db.counter.length,4)
+})
+
+async function recordedCounter() {
+  const db=drillDB(),ui=app(new Map(),db)
+  ui.inspect(headsUpRiver())
+  await ui.send('workshop:11-0-call')
+  ui.field('customA','AA')
+  await ui.send('counter:start')
+  await ui.send('counter:0')
+  await ui.send('counter:retry')
+  await ui.send('counter:2')
+  await ui.send('counter:next')
+  await ui.send('counter:0')
+  return db
+}
+
+test('counter history groups public decisions, filters local dates and retries without exposing outcomes',async()=>{
+  const db=await recordedCounter(),ui=app(new Map(),db)
+  db.counter[0].at=db.counter[1].at=Date.now()-10*86400000
+  for (const r of db.counter.slice(0,2)) r.day=new Date(r.at-r.offset*60000).toISOString().slice(0,10)
+  db.counter.push({...db.counter[0],correct:0,retry:true,uid:'fake-id'})
+  await ui.send('recall:all')
+  assert.match(ui.dialog(),/1 個不同決策 · 2 題 · 重試 1 次/)
+  assert.match(ui.dialog(),/重試快照不符/)
+  await ui.send('recall:wrong')
+  assert.match(ui.dialog(),/1 個不同決策 · 1 題 · 重試 1 次/)
+  await ui.send('recall:days-7')
+  assert.match(ui.dialog(),/沒有符合/)
+  await ui.send('recall:days-30')
+  await ui.send('recall:proof-0')
+  assert.match(ui.dialog(),/跟棄選擇翻轉/)
+  await ui.send('recall:practice')
+  assert.match(ui.dialog(),/反例盲測/)
+  assert.match(ui.result('customResult'),/AKo　0 → 100/)
+  assert.doesNotMatch(ui.dialog()+ui.result('customResult'),/翻轉|判斷吻合|B 為|跟注 EV|重試|首答/)
+  await ui.send('counter:2')
+  assert.match(ui.result('customResult'),/判斷吻合/)
+  assert.equal(db.counter.at(-1).retry,true)
+  assert.equal(db.counter.length,5)
+})
+
+test('river backups reject forged EV, extra private fields, divergent answers, stale previews and failed transactions',async()=>{
+  const db=await recordedCounter(),source=app(new Map(),db)
+  for (const k of ['uid','day','offset','review']) delete db.counter[0][k] // 1.3.24 legacy
+  await source.send('recall:backup')
+  const file=await source.download('recall:save-counter')
+  assert.deepEqual(file.rows,db.counter)
+  const other=drillDB(),ui=app(new Map(),other)
+  await ui.send('recall:backup')
+  for (const edit of [r=>r.correct=0,r=>r.spot.hidden=['As','Ah'],r=>r.retry=true,r=>r.to=10]) {
+    const copy=structuredClone(file)
+    delete copy.sha256
+    edit(copy.rows[0])
+    const bytes=JSON.stringify(copy,(_,v)=>v && typeof v==='object'&&!Array.isArray(v)?
+      Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)
+    copy.sha256=require('node:crypto').createHash('sha256').update(bytes).digest('hex')
+    assert.match(await ui.riverPreview(copy),/未合併/)
+  }
+  assert.match(await ui.riverPreview({...file,sha256:''}),/未合併/)
+  assert.match(await ui.riverPreview(file),/新增 3 筆/)
+  other.counter.push({...db.counter[0],choice:2})
+  await ui.send('recall:merge')
+  assert.match(ui.statusText('riverPlan'),/未合併/)
+  assert.match(await ui.riverPreview(file),/同題作答分歧/)
+  other.counter[0].choice=0
+  assert.match(await ui.riverPreview(file),/新增 2 筆 · 重複 1 筆/)
+  other.failImport(true)
+  await ui.send('recall:merge')
+  assert.equal(other.counter.length,1)
+  other.failImport(false)
+  await ui.riverPreview(file)
+  await ui.send('recall:merge')
+  assert.deepEqual(other.counter,file.rows)
+  assert.match(await ui.riverPreview(file),/新增 0 筆 · 重複 3 筆/)
+  await ui.send('recall:practice')
+  await ui.send('counter:2')
+  assert.match(ui.result('customResult'),/重試 2 \/ 2/)
+})
+
+test('river preset transfer escapes names, skips conflicts and preserves quiz data',async()=>{
+  const db=await recordedCounter(),ui=app(new Map(),db)
+  db.presets.push(...['<img>','two','three'].map(name=>({model:'river-custom-1',name,a:'AA',b:'KK:50'})))
+  await ui.send('recall:backup')
+  const file=await ui.download('recall:save-presets')
+  db.presets.pop()
+  db.presets[0].b='AKs'
+  const plan=await ui.riverPreview(file)
+  assert.match(plan,/新增 1 筆 · 重複 1 筆 · 衝突略過 1 筆/)
+  assert.match(plan,/&lt;img&gt;/)
+  await ui.send('recall:merge')
+  assert.equal(db.presets[0].b,'AKs')
+  assert.equal(db.presets.length,3)
+  assert.equal(db.counter.length,3)
+})
+
+test('counter due reviews use civil days, guard against duplicate tabs, reset and survive backup',async()=>{
+  const db=await recordedCounter(),ui=app(new Map(),db),tab=app(new Map(),db)
+  const start=new Date(db.counter[0].at)
+  function day(n) {
+    const date=new Date(start)
+    date.setDate(date.getDate()+n)
+    ui.setTime(+date)
+    tab.setTime(+date)
+  }
+  day(1)
+  await ui.send('recall:due')
+  await tab.send('recall:due')
+  assert.match(ui.dialog(),/到期 · 1 \/ 1/)
+  await ui.send('counter:2')
+  await tab.send('counter:0')
+  assert.match(tab.statusText('counterError'),/排程已變更/)
+  assert.equal(db.counter.length,4)
+  await ui.send('counter:retry')
+  await ui.send('counter:0')
+  assert.equal(db.counter.at(-1).review,null)
+  day(3)
+  await ui.send('recall:due')
+  assert.doesNotMatch(ui.dialog(),/反例盲測/)
+  for (const [n,choice] of [[4,0],[5,2],[8,2],[15,2]]) {
+    day(n)
+    await ui.send('recall:due')
+    assert.match(ui.dialog(),/到期 · 1 \/ 1/)
+    await ui.send('counter:'+choice)
+  }
+  assert.match(ui.result('customResult'),/已完成三次間隔複習/)
+  assert.match(ui.result('customResult'),/間隔複習 4 \/ 5/)
+  await ui.send('recall:backup')
+  const file=await ui.download('recall:save-counter')
+  const copy=drillDB(),other=app(new Map(),copy)
+  other.setTime(+start+30*86400000)
+  await other.send('recall:backup')
+  assert.match(await other.riverPreview(file),/新增 9 筆/)
+  await other.send('recall:merge')
+  assert.deepEqual(copy.counter,db.counter)
+  await other.send('recall:due')
+  assert.doesNotMatch(other.dialog(),/反例盲測/)
 })

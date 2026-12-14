@@ -176,6 +176,44 @@ const Study = (() => {
     state.history = state.history.slice(-3000)
     return true
   }
+  // One opportunity per opponent, metric and hand. Blinds are not log
+  // actions. A missing raise flag is not evidence of a legal raise.
+  function opponentReport(records) {
+    const result=Array.from({length:5},()=>[[],[],[],[]])
+    records.forEach((t,index)=>{
+      if (t.replay || t.exercise || t.tournament || !Array.isArray(t.log)) return
+      const pre=t.log.filter(a=>a.s===0)
+      const last=pre.findLast(a=>a.action==='raise')
+      const flop=t.log.filter(a=>a.s===1)
+      for (let i=1;i<=5;i++) {
+        const mine=pre.filter(a=>a.i===i)
+        if (!mine.length) continue
+        const record=(metric,action,hit)=>result[i-1][metric].push({index,step:t.log.indexOf(action)+1,hit})
+        const paid=mine.find(a=>a.action==='raise'||(a.action==='call'&&a.amount>0))
+        const entered=mine.find(a=>a.call>0||a.canRaise===true)
+        if (entered) record(0,paid||entered,!!paid)
+        const raise=mine.find(a=>a.action==='raise')
+        const opportunity=mine.find(a=>a.canRaise===true)
+        if (opportunity) record(1,raise||opportunity,!!raise)
+        let raises=0
+        for (const a of pre) {
+          if (raises===1 && a.i===i && a.canRaise===true) {
+            record(2,a,a.action==='raise')
+            break
+          }
+          if (a.action==='raise') raises++
+          if (raises>=2) break
+        }
+        if (last?.i===i) {
+          const first=flop.find(a=>a.i===i)
+          if (first?.canRaise===true && first.call===0 &&
+              !flop.slice(0,flop.indexOf(first)).some(a=>a.action==='raise'))
+            record(3,first,first.action==='raise')
+        }
+      }
+    })
+    return result
+  }
   function diagnose(records, ranges) {
     const report = Object.fromEntries(spots.map((p) => [p, { opp: 0, raised: 0, diff: [] }]))
     let three = 0,
@@ -253,11 +291,7 @@ const Study = (() => {
     let n = wins + ties + losses
     return { n, wins, ties, losses, groups, equity: n ? (wins + 0.5 * ties) / n : null }
   }
-  // Relative weights are integer units per legal suit combination. Keep
-  // the numerator in half-pot units until the final division.
-  function customRiver({hole,board,before,call},text,score) {
-    if (!Number.isSafeInteger(before*2)||!Number.isSafeInteger(call*2)||!(before>call&&call>0))
-      throw Error('底池或跟注額無效。')
+  function riverWeights(text) {
     if (typeof text!=='string'||text.length>3000) throw Error('請輸入最多 169 個牌類。')
     const weights=new Map()
     for (const token of text.trim().split(/[\s,，、]+/).filter(Boolean)) {
@@ -268,6 +302,15 @@ const Study = (() => {
       if (parts[2]===undefined || +parts[2]>0) weights.set(parts[1],Number(parts[2]??100))
       else weights.set(parts[1],0)
     }
+    if (![...weights.values()].some(Boolean)) throw Error('沒有正權重的合法組合。請檢查阻擋牌與權重。')
+    return weights
+  }
+  // Relative weights are integer units per legal suit combination. Keep
+  // the numerator in half-pot units until the final division.
+  function customRiver({hole,board,before,call},text,score) {
+    if (!Number.isSafeInteger(before*2)||!Number.isSafeInteger(call*2)||!(before>call&&call>0))
+      throw Error('底池或跟注額無效。')
+    const weights=riverWeights(text)
     const keys=[...weights.keys()].filter(k=>weights.get(k)>0)
     const legal=river(hole,board,keys,score)
     if (!legal.n) throw Error('沒有正權重的合法組合。請檢查阻擋牌與權重。')
@@ -510,9 +553,9 @@ const Study = (() => {
     numbers,
     question,
     grade,
-    diagnose,
+    diagnose, opponentReport,
     river,
-    riverWeight, customRiver, riverChanges,
+    riverWeight, customRiver, riverChanges, riverWeights,
     compareRiver,
     icm,
     sixLesson,

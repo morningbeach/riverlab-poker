@@ -3335,3 +3335,20 @@ nav button[data-do='nav:drill']:not(.selected) {
 .customLesson .presets input { display:block; width:100%; min-width:0; box-sizing:border-box; font-size:16px; margin:6px 0; }
 .customLesson .presets summary { cursor:pointer; padding:8px 0; }
 #presetStatus:not(:empty) { margin:8px 0; color:var(--gold); }
+.riverRecall { min-width:0; overflow-wrap:anywhere; }
+.riverRecall .cards { gap:4px; margin:4px 0; }
+.riverRecall .card { width:clamp(32px,11vw,52px); height:clamp(46px,15vw,70px); }
+.riverRecall .coachActions { margin:10px 0; }
+.riverRecall summary { padding:10px 0; cursor:pointer; }
+.riverRecall input { display:block; width:100%; margin:8px 0; }
+.opponentReport details { border-top:1px solid var(--edge); padding-block:4px; }
+.opponentReport summary { cursor:pointer; padding:12px 0; }
+.opponentReport details div { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; margin:6px 0; }
+.opponentReport details button { font-variant-numeric:tabular-nums; min-height:44px; }
+.recallBoard { display:flex; align-items:center; justify-content:center; gap:10px; }
+.recallBoard .cards { display:flex; gap:2px; flex-wrap:nowrap; }
+.recallBoard .card { width:clamp(25px,8.5vw,46px); height:clamp(39px,12vw,62px); }
+.recallBoard .card b { font-size:clamp(14px,4vw,18px); }
+.recallBoard .card i { font-size:clamp(13px,4vw,17px); }
+.riverRecall .riverGuess { padding:10px; }
+.riverRecall .riverGuess p { margin:6px 0; }
