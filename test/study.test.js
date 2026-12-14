@@ -332,3 +332,16 @@ test('opponent opportunities exclude blinds, closed raises, donk bets and replay
   const bb=S.opponentReport([{log:[move(1,0,'call',0,0)]}])[0]
   assert.deepEqual(bb.map(xs=>xs.map(x=>x.hit)),[[false],[false],[],[]])
 })
+
+test('counter threshold matches exact re-enumeration at every allowed weight, with either slope and no crossing',()=>{
+  const spot={hole:['Ts','Th'],board:['2h','4d','6c','8s','9d'],before:4.5,call:2}
+  const calc=text=>S.customRiver(spot,text,E.evaluate)
+  for(const [base,key] of [['AA','AKo'],['AKo:10','AA'],['AA KK QQ','AKs'],['AA','KK']]) {
+    const d=S.riverBoundary(calc(base),calc(base+' '+key),key)
+    for(let w=0;w<=100;w++) close(S.boundaryValue(d,w),calc(base+' '+key+':'+w).ev)
+    if(base==='AA' && key==='AKo') close(d.root,1200/54)
+    if(base==='AKo:10') assert.ok(d.slope<0 && d.root>0)
+    if(key==='AKs') assert.equal(d.root,null)
+    assert.throws(()=>S.boundaryValue(d,-1))
+  }
+})

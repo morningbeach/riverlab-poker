@@ -332,6 +332,23 @@ const Study = (() => {
     return {raw,n:legal.n,wins,ties,losses,mass,classes,
       equity:(2*wins+ties)/(2*mass),ev:((2*wins+ties)*total-2*mass*call)/(2*mass)}
   }
+  // Existing class.edge is twice the weighted incremental call value.
+  // No EV interpolation: both numerator and denominator vary with weight.
+  function riverBoundary(a,b,k) {
+    const x=a.classes.find(c=>c.k===k)||b.classes.find(c=>c.k===k)
+    const rest=a.classes.filter(c=>c.k!==k)
+    if (!x?.n) return null
+    const fixed=rest.reduce((v,c)=>v+c.edge,0)/2
+    const base=rest.reduce((v,c)=>v+c.n*c.weight,0)
+    if (!base) return null
+    const slope=x.edge/(2*x.weight)
+    const root=slope===0?null:-fixed/slope
+    return {fixed,base,slope,n:x.n,root:root!==null && root>=0 && root<=100?root:null}
+  }
+  function boundaryValue({fixed,base,slope,n},weight) {
+    if (!Number.isInteger(weight)||weight<0||weight>100) throw RangeError('權重限 0 至 100 整數')
+    return (fixed+slope*weight)/(base+n*weight)
+  }
   // Change one class at a time. Evaluate all 990 holdings just once, then
   // adjust the integer equity numerator and denominator for each candidate.
   function riverChanges(spot,text,score) {
@@ -555,7 +572,7 @@ const Study = (() => {
     grade,
     diagnose, opponentReport,
     river,
-    riverWeight, customRiver, riverChanges, riverWeights,
+    riverWeight, customRiver, riverChanges, riverWeights, riverBoundary, boundaryValue,
     compareRiver,
     icm,
     sixLesson,

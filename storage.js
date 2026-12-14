@@ -339,7 +339,7 @@ function archiveDecisions(hand, street, bucket) {
 
 // Read a consistent snapshot. Simple pages use count/advance. Compound queries
 // scan matching index entries once and retain at most one page of replay data.
-async function queryArchive(criteria = {}, offset = 0, serialize, analyze = false) {
+async function queryArchive(criteria = {}, offset = 0, serialize, analyze = false, visit) {
   const { position, source, from, to } = criteria
   const number = (v) => v == null || v === '' ? null : Number(v)
   const blind = criteria.street === 'blind'
@@ -347,7 +347,7 @@ async function queryArchive(criteria = {}, offset = 0, serialize, analyze = fals
   const start = from ? archiveMidnight(from) : -Infinity
   const end = to ? archiveMidnight(to, true) : Infinity
   if (start >= end) throw RangeError('Invalid archive date range')
-  const fast = !serialize && !analyze && !(source && position) &&
+  const fast = !visit && !serialize && !analyze && !(source && position) &&
     !from && !to && depth == null && street == null
   return journalTransaction('readonly', (tx, reject) => {
     const store = tx.objectStore('replays')
@@ -440,11 +440,13 @@ async function queryArchive(criteria = {}, offset = 0, serialize, analyze = fals
           (!blind || includeRiver(hand,id)) &&
           ((street == null && !stats) || archiveDecisions(hand, street, stats?.[row.position]))
         ) {
-          if (blind && !serialize) {
+          if (blind && !serialize && !visit) {
             if (result.total === offset - 1) result.previous = id
             if (result.total >= offset && result.rows.length < archiveSize) result.ids.push(id)
           }
-          if (serialize) result.rows.push(serialize(hand, id[1]))
+          if (visit) {
+            if (visit(hand,id)===false) {result.total++;return}
+          } else if (serialize) result.rows.push(serialize(hand, id[1]))
           else if (result.total >= offset && result.rows.length < archiveSize) result.rows.push(hand)
           result.total++
         }

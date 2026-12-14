@@ -636,6 +636,95 @@ function streetStats(playerHands) {
   </section>`
 }
 const opponentLabels=['自願入池','翻前加注','再加注','翻牌持續下注']
+// Keep only public opportunity evidence and stable replay keys. Fetch a
+// complete replay only when its exact row is requested.
+const OpponentArchive=(()=>{
+  let report
+  const select=(key,title,choices,value)=>`<label>${title}<select id="opp${key}">${choices.map(([v,name])=>
+    `<option value="${v}"${v===value?' selected':''}>${name}</option>`).join('')}</select></label>`
+  const action=(cmd,name,cls='secondary')=>btn('oppa:'+cmd,name,cls)
+  function render() {
+    const {who,seat,table,days,rows,hands,missing,range}=report
+    show('五桌對手 · 完整封存',`<section class="riverWorkshop oppArchive">
+      <div class="archiveFields">
+        ${select('Who','對手',seats.slice(1).map((v,i)=>[i+1,v]),who)}
+        ${select('Seat','對手位置',[['','全部'],...positions.map(v=>[v,v])],seat)}
+        ${select('Table','桌號',[[0,'全部'],...[1,2,3,4,5].map(n=>[n,'桌 '+n])],table)}
+        ${select('Days','完成日期',[[7,'近 7 天'],[30,'近 30 天'],[0,'不限日期']],days)}
+      </div>
+      ${action('apply','套用篩選','primary wide')}
+      <p>${seats[who]} · ${seat||'所有位置'} · ${table?'桌 '+table:'所有桌'} · ${range}</p>
+      <b>符合條件的隨機局 ${hands} 手</b>
+      ${hands?rows.map((list,j)=>{
+        const hits=list.filter(x=>x.hit).length
+        return list.length?action('detail-'+j+'-0',opponentLabels[j]+'　'+hits+' / '+list.length+' · '+Study.pct(hits/list.length),'secondary wide'):
+          `<p>${opponentLabels[j]} · 無樣本</p>`
+      }).join(''):'<p>這個篩選沒有已封存的隨機局。可換桌或放寬期間。</p>'}
+      ${missing.length?action('detail-4-0','缺加注權證據 · '+missing.length+' 手','secondary wide'):''}
+      <small>按本機完成日期，含今天。只讀已封存的六人隨機局，排除重打與情境。每項每手最多一次。盲注不算自願入池。缺加注權的步驟不推算加注機會，其他可驗證動作仍保留。樣本可能重疊，不能直接推論對手策略。</small></section>`)
+  }
+  async function load(who,seat,table,days) {
+    const now=Date.now(),start=new Date(now)
+    start.setDate(start.getDate()-days+1)
+    const from=days?localDay(start):'',to=days?localDay(new Date(now)):''
+    const data={who,seat,table,days,range:days?from+' 至 '+to:'不限日期',hands:0,missing:[],rows:[[],[],[],[]]}
+    show('五桌對手 · 完整封存','正在核對行動機會…')
+    const anchor=$('#modal .content')
+    try {
+      await queryArchive({source:'random',from,to},0,undefined,false,(t,id)=>{
+        if (!t.done || t.replay || t.exercise || t.tournament || !Array.isArray(t.log) ||
+            (table && table!==t.id+1) || (seat && pos(t,who)!==seat) || t.completedAt>now) return
+        data.hands++
+        const evidence=(step,hit)=>{
+          const a=t.log[step-1]
+          return {id,step,hit,position:pos(t,who),label:a.label,amount:a.amount}
+        }
+        const missing=t.log.findIndex(a=>a.i===who && (a.s===0||a.s===1) && typeof a.canRaise!=='boolean')
+        if (missing>=0) data.missing.push(evidence(missing+1,false))
+        Study.opponentReport([t])[who-1].forEach((entries,j)=>{
+          for (const item of entries) data.rows[j].push(evidence(item.step,item.hit))
+        })
+      })
+      if (modal.open && anchor===$('#modal .content')) {report=data;render()}
+    } catch {
+      if (modal.open && anchor===$('#modal .content')) show('五桌對手','封存讀取失敗，未顯示不完整統計。請檢查本機儲存空間。')
+    }
+  }
+  function detail(j,offset) {
+    const list=j===4?report.missing:report.rows[j]
+    const title=opponentLabels[j]||'缺加注權證據'
+    show(seats[report.who]+' · '+title,`<section class="riverWorkshop">
+      ${action('back','回篩選結果')}
+      <p>第 ${offset+1}–${Math.min(offset+10,list.length)} 手，共 ${list.length} 手</p>
+      ${list.slice(offset,offset+10).map(({id,step,hit,position,label,amount},i)=>`<section>
+        <b>${localDay(new Date(id[0]))} · 桌 ${id[2]} · 第 ${id[3]} 手 · ${position}</b>
+        <p>步驟 ${step} · ${j===4?'缺加注權紀錄':(hit?'有':'未')+title} · ${esc(label)}${amount?' '+amount+' BB':''}</p>
+        ${action('hand-'+j+'-'+(offset+i),'回看原手','secondary wide')}</section>`).join('')}
+      <div class="coachActions">${offset?action('detail-'+j+'-'+(offset-10),'上一頁'):''}${offset+10<list.length?action('detail-'+j+'-'+(offset+10),'下一頁'):''}</div>
+    </section>`)
+  }
+  async function command(arg) {
+    const [op,metric,index]=arg.split('-'),j=+metric,n=+index
+    if (op==='open') return load(1,'',0,7)
+    if (op==='apply') return load(+$('#oppWho').value,$('#oppSeat').value,+$('#oppTable').value,+$('#oppDays').value)
+    if (!report) return
+    if (op==='back') return render()
+    if (op==='detail') return detail(j,n)
+    if (op==='hand') {
+      const item=(j===4?report.missing:report.rows[j])[n]
+      const anchor=$('#modal .content')
+      try {
+        const [t]=await routeHands([item.id])
+        if (!modal.open || anchor!==$('#modal .content')) return
+        const a=t?.log?.[item.step-1]
+        if (!a || a.i!==report.who || a.amount!==item.amount || a.label!==item.label ||
+          JSON.stringify(journalId(t,item.id[1]))!==JSON.stringify(item.id)) throw Error()
+        review(t,action('detail-'+j+'-'+(n-n%10),'回對手機會清單','secondary wide'))
+      } catch {if (modal.open && anchor===$('#modal .content')) show('無法核對原手','封存已變動或無法讀取。')}
+    }
+  }
+  return {command}
+})()
 function opponentPanel() {
   const report=Study.opponentReport(records)
   const cell=(rows,i,j)=>{
@@ -645,6 +734,7 @@ function opponentPanel() {
   }
   return `<section class="panel box opponentReport">
     <div class="studyHeading">五桌對手 · 隨機局<small>次數 / 機會數</small></div>
+    ${btn('oppa:open','完整封存 · 按桌、位置與日期查詢','secondary wide')}
     <p>最近 500 手內的隨機局，合併各桌同名模擬對手，排除情境與重打。點比例可看每次機會。樣本少時波動大，不能據此認定打法。</p>
     ${report.map((row,i)=>`<details><summary>${seats[i+1]} · 自願入池 ${row[0].filter(x=>x.hit).length} / ${row[0].length} 手</summary>
       ${row.map((rows,j)=>`<div><span>${opponentLabels[j]}</span>${cell(rows,i,j)}</div>`).join('')}</details>`).join('')}
@@ -819,7 +909,7 @@ async function auditBlind(input, active = () => true, progress = () => {}) {
     if (!validBlind(r) || r.status !== 'unscored' || r.index < 0 ||
         !Number.isSafeInteger(r.at) || r.at < 0 || r.at > now ||
         !r.id.every(n => Number.isSafeInteger(n) && n >= 0) ||
-        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25)$/.test(r.version) || !blindDateValid(r) ||
+        typeof r.version !== 'string' || !/^1[.]3[.](7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26)$/.test(r.version) || !blindDateValid(r) ||
         Object.keys(r).some(k => !blindFields.includes(k)) ||
         JSON.stringify(r.assumption) !== JSON.stringify(riverRanges[r.range]) ||
         (r.delayed === true ? !r.retry : ['delayed','reviewOf','stage'].some(k => k in r))) {
@@ -1641,7 +1731,7 @@ const RiverCounter=(()=>{
     if (!q || q.spot!==customSpot || q.busy) return
     const {spot,changes,index}=q
     if (q.done) {
-      if (arg==='retry'||arg==='next') ask({spot,changes,review:q.review?{...q.review,ref:null}:null,index:arg==='next'?(index+1)%changes.length:index})
+      if (arg==='retry'||arg==='next') ask({spot,changes,review:q.review?{...q.review,ref:null,fresh:null}:null,index:arg==='next'?(index+1)%changes.length:index})
       return
     }
     if (!/^[012]$/.test(arg)) return
@@ -1659,12 +1749,12 @@ const RiverCounter=(()=>{
     try {
       await answerJournal(db)
       await changeAnswers(db,(rows,keys,store)=>{
-        report=RiverReview.append(rows.filter(r=>r?.id===id),row,q.review)
+        report=RiverReview.append(rows,row,q.review)
         store.add(row)
       })
     } catch {
       q.busy=false
-      if (q===quiz && out===$('#customResult')) $('#counterError').textContent=q.review?.ref?'排程已變更或儲存失敗。請重開到期題。':'作答未存，請檢查儲存空間再試。'
+      if (q===quiz && out===$('#customResult')) $('#counterError').textContent=q.review?.fresh?'題目已變動或無法儲存，請重開短課。':q.review?.ref?'排程已變更或儲存失敗。請重開到期題。':'作答未存，請檢查儲存空間再試。'
       return
     }
     refreshBlindHome()
@@ -1677,11 +1767,12 @@ const RiverCounter=(()=>{
     const gap=(right.equity-threshold)*100
     const distance=Math.abs(gap)<0.001?'不到 0.001':String(+Math.abs(gap).toFixed(3))
     out.innerHTML=`<b>${missed?'再想一次':'判斷吻合'} · 你選${labels[+arg]}，B 為${labels[correct]}</b>
-      <p>${k}　${from} → ${to}。本題選擇${(q.review?q.review.rank:index)?'接近跟棄門檻的變化':'讓跟注 EV 變動最大的調整'}，候選權重為 0、25、50、100。</p>
+      <p>${k}　${from} → ${to}。${first.origin?'沿用來源錯題的跟注門檻與權重，換牌後重新列舉合法組合。':'本題選擇'+((q.review?q.review.rank:index)?'接近跟棄門檻的變化':'讓跟注 EV 變動最大的調整')+'，候選權重為 0、25、50、100。'}</p>
       <p>B 的攤牌權益${right.ev===0?'正好等於門檻':(right.ev>0?'高於':'低於')+'門檻 '+distance+' 個百分點'}。${missed?'先用跟注額除以跟注後底池，再比較勝加半平的比例。':''}</p>
       <p>同題首答 ${Number(first.choice===correct)} / 1 · 重試 ${retries.filter(x=>x.choice===correct).length} / ${retries.length} · 間隔複習 ${reviews.filter(x=>x.choice===correct).length} / ${reviews.length}。同手重練不增加牌局樣本。</p>
       <p>${plan?'下次複習 '+plan.day:reviews.length?'已完成三次間隔複習。':''}</p>
       <div class="coachActions">${q.review?.actions||''}${btn('counter:retry','重試這題','secondary')}${changes.length>1?btn('counter:next','換個權重','secondary'):''}</div>
+      ${!q.review && blindRun?'':RiverReview.follow(first)}${RiverReview.slider(first)}
       ${customProof(spot,left,right,'calc')}`
     out.scrollIntoView?.({block:'start'})
   }
@@ -1851,7 +1942,7 @@ function riverWorkshop(index, range, choice, committed=false) {
     })
   }
 }
-function review(t) {
+function review(t,returnAction='') {
   const workshop = riverIndex(t)
   blindRun = null
   reviewing = t
@@ -1869,7 +1960,7 @@ function review(t) {
   const decisions = t.log.filter((a) => !a.i && a.call)
   show(
     '手牌覆盤 · 桌 ' + pad(t.id + 1) + ' / #' + t.num,
-    `${workshop >= 0 ? btn('workshop:' + workshop, '我的教練 · 試算河牌跟注', 'secondary wide') : ''}<div class="cards">${cards(t.p[0].hole)}　${cards(t.board)}</div>
+    `${returnAction}${workshop >= 0 ? btn('workshop:' + workshop, '我的教練 · 試算河牌跟注', 'secondary wide') : ''}<div class="cards">${cards(t.p[0].hole)}　${cards(t.board)}</div>
  ${btn('frame:0', '逐步重播 ' + icon('arrow'), 'secondary wide')}
  <h3>${signed(t.net)} BB · ${t.winners.map((i) => seats[i]).join('、')} 勝出</h3>
  ${corrected ? `<p class="green">上方為舊版結算。依最佳五張牌重新計算，應為 ${signed(corrected.netBB)} BB · ${corrected.winners.map(i => seats[i]).join('、')} 勝出。重播採新規則，原帳面紀錄保留。</p>` : ''}
@@ -2108,6 +2199,7 @@ async function dispatch(cmd, element) {
       return review(reviewing)
     case 'review':
       return review(tables[i])
+    case 'oppa': return OpponentArchive.command(arg)
     case 'opp': return opponentDetail(arg)
     case 'record':
       return review(records[i])
@@ -2293,6 +2385,7 @@ function setRaise(n, replace = true, el) {
 }
 window.addEventListener('focus', refreshBlindHome)
 document.addEventListener('input', (e) => {
+  if (e.target.matches?.('.riverBoundary input[data-boundary]')) return RiverReview.slide(e.target)
   if (e.target.matches?.('.weightLab input[type=range][data-weights]')) {
     const slider = e.target
     slider.setAttribute('aria-valuetext', +slider.value / 100 + ' 倍')
